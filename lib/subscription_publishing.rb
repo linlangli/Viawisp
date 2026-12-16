@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require 'openssl'
+require_relative 'client_auth'
 
 module PilotSubscriptionPublishing
+  include PilotClientAuth
   DEFAULT_PUBLISHING_ORIGIN = 'https://mihomo.offerpilot.life'
   API_PATH = '/api/v1/subscriptions'
   ID_PATTERN = /\A[0-9a-f]{32}\z/
@@ -36,9 +38,13 @@ module PilotSubscriptionPublishing
   end
 
   def publishing_request(method, id: nil, payload: nil, route: nil, key: nil)
-    settings = publishing_settings
-    uri = publishing_origin(settings['url'])
-    raise '请先在「配置订阅服务器」填写实际服务器地址和管理密钥。' if uri.host.end_with?('.invalid') || !publishing_key?(settings['key'])
+    settings = access_settings
+    uri = publishing_origin(settings.fetch('url'))
+    token = client_token(uri, settings, route)
+    server_request(uri, token, method, id: id, payload: payload, route: route, key: key)
+  end
+
+  def server_request(uri, token, method, id: nil, payload: nil, route: nil, key: nil)
     raise '服务器返回了无效的订阅编号。' if id && !id.match?(ID_PATTERN)
 
     http = Net::HTTP.new(uri.host, uri.port, nil)
@@ -49,8 +55,8 @@ module PilotSubscriptionPublishing
     http.write_timeout = 20
     path = id ? "#{API_PATH}/#{id}" : API_PATH
     path = "/api/v2/#{route}" if route
-    request = Net::HTTPGenericRequest.new(method, !payload.nil?, method != 'DELETE', path,
-                                          {'Authorization' => "Bearer #{settings.fetch('key')}", 'Accept' => 'application/json'})
+    request = Net::HTTPGenericRequest.new(method, !payload.nil?, method != 'HEAD', path,
+                                          {'Authorization' => "Bearer #{token}", 'Accept' => 'application/json'})
     request['Idempotency-Key'] = key if key
     if payload
       request['Content-Type'] = 'application/json'
@@ -61,6 +67,9 @@ module PilotSubscriptionPublishing
       detail = JSON.parse(response.body) rescue {}
       code = detail['detail'].to_s
       code = 'request_failed' unless code.match?(/\A[a-z_]+\z/)
+      if response.code == '401'
+        raise 'API v2 HTTP 401，密钥无效或已过期，请在本机运行 mihomo-pilot setup 重新输入密钥。'
+      end
       raise "API v2 HTTP #{response.code} (#{code})"
     end
     case response.code.to_i

@@ -26,6 +26,12 @@ include PilotProfile
 
 HELP = <<~TEXT
   mihomo-pilot  更新订阅、查看地址、导出文件
+  mihomo-pilot auth login|logout operator|admin [--server HTTPS_URL]
+  mihomo-pilot setup [--server HTTPS_URL]  验证密钥并按权限配置 Agent
+  mihomo-pilot uninstall  移除本安装的 Agent 集成
+  mihomo-pilot auth status|migrate  查看本机接入状态或迁移旧密钥到钥匙串
+  mihomo-pilot mcp  启动本地 stdio MCP 服务
+  mihomo-pilot skill install|remove [agents|claude|all]  管理 Agent Skill
   mihomo-pilot advanced  打开原有高级管理菜单
   mihomo-pilot source list | apply --file FILE | remove ID
   mihomo-pilot profile list | get ID | validate --file FILE | apply --file FILE | preview ID [--wait]
@@ -50,9 +56,14 @@ HELP = <<~TEXT
 TEXT
 
 command = ARGV.shift
+if command == 'mcp' || command == 'skill'
+  abort HELP if command == 'mcp' && !ARGV.empty?
+  abort HELP if command == 'skill' && !%w[install remove].include?(ARGV.first)
+  exec 'node', File.expand_path("../agent/#{command}.mjs", __dir__), *ARGV
+end
 advanced = command == 'advanced' || ENV['PILOT_MENU'] == 'advanced'
 command = nil if command == 'advanced'
-remote = %w[source profile subscription job history rollback doctor].include?(command)
+remote = %w[setup uninstall auth source profile subscription job history rollback doctor].include?(command)
 interactive = command.nil? && STDIN.tty? && STDOUT.tty?
 if (command.nil? && !interactive) || %w[-h --help help].include?(command)
   puts HELP
@@ -65,6 +76,7 @@ abort HELP unless remote || interactive || %w[engine build sync sub status sched
 options = {}
 begin
   OptionParser.new do |parser|
+    parser.on('--server URL') { |v| options[:server] = v } if %w[setup auth].include?(command)
     parser.on('--json') { options[:json] = true } if remote || command == 'status'
     parser.on('--minutes N', Integer) { |v| options[:minutes] = v } if command == 'schedule'
     parser.on('-o FILE', '--output FILE') { |v| options[:output] = v } if remote || command == 'build'
@@ -372,6 +384,12 @@ begin
       summary['preferred'] = preferred.slice('name', 'purity') if preferred
       write_private(File.join(STATE, 'summary.json'), JSON.generate(summary))
     end
+  elsif %w[setup uninstall].include?(command)
+    abort HELP unless ARGV.empty?
+    require_relative '../lib/setup'
+    PilotSetup.run(command, options[:server])
+  elsif command == 'auth'
+    auth_command(ARGV, options[:server])
   elsif remote
     require_relative '../lib/remote'
     PilotRemote.new.command(command, ARGV, options)

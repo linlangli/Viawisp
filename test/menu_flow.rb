@@ -55,6 +55,7 @@ Dir.mktmpdir('pilot-flow-') do |dir|
   # Route the fixed third-party probe URLs to the local HTTP fixture.
   fixture = File.join(dir, 'fixture.rb')
   File.write(fixture, <<~CODE)
+    require #{File.join(project, 'test/keychain_stub').inspect}
     TracePoint.new(:call) do |event|
       next unless event.method_id == :run_pipeline
       event.disable
@@ -62,6 +63,16 @@ Dir.mktmpdir('pilot-flow-') do |dir|
       Object.const_set(:AI_TEST_URL, '#{url}/ai')
       Object.const_set(:IPPURE_URL, '#{url}/ippure')
       Object.const_set(:EXIT_IP_URL, '#{url}/trace')
+    end.enable
+    # Keep every sync test isolated from other running desktop clients.
+    TracePoint.new(:end) do |event|
+      next unless event.self.to_s == 'PilotMihomoClients'
+      event.disable
+      PilotMihomoClients.prepend(Module.new do
+        def running_mihomo_clients
+          super.select { |client| client[:root] == #{home.inspect} }
+        end
+      end)
     end.enable
   CODE
   initial = File.join(home, 'initial.yaml')
@@ -422,21 +433,8 @@ Dir.mktmpdir('pilot-flow-') do |dir|
     running = JSON.parse(Net::HTTP.new('127.0.0.1', controller_port, nil).get('/proxies').body).fetch('proxies')
     raise 'Clash 中保留了失效节点' if running.keys.any? { |name| name.include?('测试来源 |') }
     raise '空分组应拒绝连接' unless %w[应用代理 自动切换].all? { |name| running.fetch(name)['all'] == ['REJECT'] }
-    detection_fixture = File.join(dir, 'discovery.rb')
-    File.write(detection_fixture, <<~RUBY)
-      TracePoint.new(:end) do |event|
-        next unless event.self.to_s == 'PilotMihomoClients'
-        event.disable
-        PilotMihomoClients.prepend(Module.new do
-          def running_mihomo_clients
-            super.select { |client| client[:root] == #{home.inspect} }
-          end
-        end)
-      end.enable
-    RUBY
     no_configured_port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
-    detected_env = env.merge('TERM' => 'dumb', 'OFFERPILOT_API_PORT' => no_configured_port.to_s,
-                             'RUBYOPT' => "#{env.fetch('RUBYOPT')} -r#{detection_fixture}")
+    detected_env = env.merge('TERM' => 'dumb', 'OFFERPILOT_API_PORT' => no_configured_port.to_s)
     initial_bytes = File.binread(initial)
     [true, false].each do |running_kernel|
       unless running_kernel

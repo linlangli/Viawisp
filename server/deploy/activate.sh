@@ -2,6 +2,9 @@
 # Runs as the deployment user from a new, private staging directory.
 set -euo pipefail
 umask 022
+input=$PWD/.deploy-input
+helper=/usr/local/sbin/mihomo-pilot-env
+pending=0
 sha=${1:?missing commit}
 [[ $sha =~ ^[0-9a-f]{40}$ ]]
 root=/opt/mihomo-pilot
@@ -27,16 +30,36 @@ switch() {
   mv -Tf "$link" "$current"
 }
 restart() {
-  sudo -n systemctl restart mihomo-pilot-control.service mihomo-pilot-worker.service
+  sudo -n systemctl restart mihomo-pilot-subscriptions.service mihomo-pilot-control.service mihomo-pilot-worker.service
 }
 healthy() {
   local status
+  systemctl is-active --quiet mihomo-pilot-subscriptions.service || return 1
   systemctl is-active --quiet mihomo-pilot-worker.service || return 1
   systemctl is-active --quiet mihomo-pilot-control.service || return 1
   # The private health endpoint must reject anonymous requests.
   status=$(curl -q --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' \
     http://127.0.0.1:8766/api/v2/health) || return 1
-  [[ $status == 401 ]]
+  [[ $status == 401 ]] || return 1
+  python3 -I - "$input" <<'PYTHON'
+import http.client, json, sys
+keys = json.load(open(sys.argv[1]))
+def check(port, path, key, expected):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
+    try:
+        conn.request("GET", path, headers={"Authorization": "Bearer " + keys[key]})
+        if conn.getresponse().status != expected:
+            sys.exit(1)
+    finally:
+        conn.close()
+try:
+    check(8765, "/api/v1/subscriptions", "PILOT_SUBSCRIPTION_ADMIN_KEY", 200)
+    check(8766, "/api/v2/sources", "PILOT_SUBSCRIPTION_ADMIN_KEY", 200)
+    check(8766, "/api/v2/health", "PILOT_OPERATOR_KEY", 200)
+    check(8766, "/api/v2/sources", "PILOT_OPERATOR_KEY", 403)
+except Exception:
+    sys.exit(1)
+PYTHON
 }
 cleanup() {
   local code=$?
@@ -44,6 +67,9 @@ cleanup() {
   set +e
   rm -f -- "$link"
   if (( code != 0 )); then
+    if (( pending )); then
+      sudo -n "$helper" rollback || echo 'Environment rollback needs operator attention' >&2
+    fi
     if [[ $(readlink "$current") == "$release" ]]; then
       if [[ -n $previous ]]; then
         echo 'Activation failed. Restoring the previous release.' >&2
@@ -51,6 +77,7 @@ cleanup() {
       else
         sudo -n systemctl stop mihomo-pilot-control.service mihomo-pilot-worker.service
         rm -f -- "$current"
+        sudo -n systemctl restart mihomo-pilot-subscriptions.service
       fi
     fi
     if [[ $(readlink "$current") != "$release" ]]; then rm -rf -- "$release"; fi
@@ -69,12 +96,16 @@ if [[ -x $root/runtime/bin/python3 ]]; then python=$root/runtime/bin/python3; fi
 .venv/bin/python -m pip check
 (cd server && ../.venv/bin/python -B -c 'import control, worker, uvicorn')
 ruby bin/mihomo-pilot --version
+sudo -n "$helper" apply < "$input"
+pending=1
 switch "$release"
 restart
 for attempt in {1..20}; do
   if healthy; then
     sleep 3
     if healthy; then
+      sudo -n "$helper" commit
+      pending=0
       echo "Active release: $sha"
       exit 0
     fi

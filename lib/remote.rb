@@ -16,6 +16,7 @@ class PilotRemote < PilotMenu
   end
 
   def entries
+    return publishing_request('GET') if @interactive && access_settings['v1']
     v2('GET', 'subscriptions')
   rescue RuntimeError => error
     raise unless error.message.start_with?('API v2 HTTP 404 ')
@@ -108,6 +109,10 @@ class PilotRemote < PilotMenu
     action = menu(title,
                   ['更新订阅', '查看订阅地址', '导出订阅文件'], 0, home: true)
     exit unless action
+    settings = access_settings
+    origin = publishing_origin(settings.fetch('url'))
+    role = menu_role(settings)
+    login_access(origin, role) unless keychain_access(origin, role, :exists)
     list = entries
     raise '暂无订阅，请由 Agent 创建。' if list.empty?
     labels = list.map do |row|
@@ -170,7 +175,11 @@ class PilotRemote < PilotMenu
     raise '此操作不支持预演' if opts[:dry] && [resource, action] != ['profile', 'migrate']
     raise '参数过多' if args.size > 2
     file = opts[:file]
-    data = YAML.safe_load(File.read(file), permitted_classes: [], permitted_symbols: [], aliases: false) if file
+    data = if file == '-'
+             JSON.parse(STDIN.read)
+           elsif file
+             YAML.safe_load(File.read(file), permitted_classes: [], permitted_symbols: [], aliases: false)
+           end
     result = case [resource, action]
              when ['source', 'list'], ['profile', 'list']
                v2('GET', "#{resource}s")

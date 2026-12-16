@@ -102,12 +102,10 @@ module PilotSubscriptionAddressMenu
   end
 
   def configure_subscription_server(origin)
-    address = publishing_origin(ask("输入订阅服务器地址（当前 #{origin}）"))
-    raise '请填写实际服务器地址。' if address.host.end_with?('.invalid')
-    key = ask('输入服务器管理密钥，输入时隐藏', secret: true)
-    raise '管理密钥应为 43 位 URL 安全令牌。' unless publishing_key?(key)
-
-    write_private(publishing_settings_path, JSON.pretty_generate({'url' => address.to_s, 'key' => key}))
+    print "输入订阅服务器地址（回车使用 #{origin}）："
+    STDOUT.flush
+    address = read_line
+    login_access(address.empty? ? origin : publishing_origin(address), 'admin')
     puts '订阅服务器设置已保存。'
     pause
   end

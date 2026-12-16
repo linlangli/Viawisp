@@ -1,13 +1,13 @@
 # mihomo-pilot
 
-通过固定链接分发 Mihomo 配置。日常操作使用极简菜单，Agent 通过非交互 CLI 管理来源和策略。原有本地生成、同步和发布命令仍然可用。
+通过固定链接分发 Mihomo 配置。日常操作使用极简菜单，Agent 通过本地 MCP 或非交互 CLI 管理来源和策略。原有本地生成、同步和发布命令仍然可用。
 
 ## 日常使用
 
-运行 `mihomo-pilot` 后选择更新订阅、查看订阅地址或导出订阅文件。查看支持复制和二维码，导出下载服务器已发布的 YAML，不会重新测速或覆盖已有文件。设备刷新原链接后取得最新版本。首次配置服务器请运行 `mihomo-pilot advanced`，打开「订阅地址管理 → 配置订阅服务器」。
+运行 `mihomo-pilot` 后选择更新订阅、查看订阅地址或导出订阅文件。查看支持复制和二维码，导出下载服务器已发布的 YAML，不会重新测速或覆盖已有文件。设备刷新原链接后取得最新版本。默认连接 `https://mihomo.offerpilot.life`。首次运行安装向导输入密钥，之后自动从 macOS 钥匙串读取。
 
-- v1 服务仍可使用。新版菜单在 v2 列表返回 404 时读取 v1，只更新能通过本地绑定或发布标识确定来源的订阅。更新由本机执行。
-- v2 服务部署后，先由管理员迁移并绑定旧链接。更新由服务器执行，退出终端不取消已提交的任务。未绑定的旧链接仍由原本机发布者通过 v1 更新，管理员可在验证后逐条切换。
+- v1 服务仍可使用。仅有 v1 的服务器使用 `mihomo-pilot auth login admin` 接入，菜单会进入 v1 兼容模式，只更新能通过本地绑定或发布标识确定来源的订阅。更新由本机执行。
+- v2 服务部署后，先由管理员迁移并绑定旧链接。更新由服务器执行，退出终端不取消已提交的任务。未绑定的旧链接仍由原本机发布者使用管理权限通过 v1 更新，管理员可在验证后逐条切换。
 - Agent 命令默认输出 JSON。参阅 [Agent 操作指南](skills/mihomo-pilot/SKILL.md) 与 [服务器迁移步骤](server/README.md)。订阅 ID、配置 ID 和下载令牌用途不同，请勿将下载令牌作为管理参数。
 
 ```sh
@@ -17,17 +17,48 @@ mihomo-pilot subscription update ID --wait
 mihomo-pilot subscription export ID -o ~/Downloads/personal.yaml
 ```
 
-## 从源码安装
+## 一键安装
 
-客户端需要 npm 和 Ruby 2.6 或更新版本。本地检测还需要系统 curl 和 Mihomo 内核。npm 直接安装可执行的 Ruby 脚本，无需构建或安装 Ruby gem。在项目目录执行：
+需要 macOS、Node.js 20+、npm、Ruby 2.6+ 和可写的 npm 全局目录。先安装希望接入的 Codex CLI 或 Claude Code。仅用日常菜单时无需安装 Agent。本地检测另需系统 curl 和 Mihomo 内核。
+
+**当前源码**。在仓库根目录运行以下命令。脚本安装锁定的依赖，将 CLI 链接到项目并启动向导。请保留源码目录。
 
 ```sh
-npm install --global .
-mihomo-pilot --version
-mihomo-pilot --help
+bash install.sh
 ```
 
-也可以直接运行 `./bin/mihomo-pilot`。安装只增加 `mihomo-pilot` 命令，原有 `clash_merge` 快捷命令可以继续使用。
+**npm 发行版**。从 0.1.0-beta.6 起，新用户可运行 `npx mihomo-pilot@next setup` 安装预发布版。向导会将临时包安装到 npm 全局目录，避免 MCP 随 npx 缓存清除而失效。已有当前版 CLI 时直接运行 `mihomo-pilot setup`。单独执行 npm install 不会更改 Agent 配置。
+
+1. 确认终端显示的服务器。首次默认使用 `https://mihomo.offerpilot.life`，之后沿用当前地址。自建服务可运行 `mihomo-pilot setup --server https://sub.example.com`，源码安装也支持相同参数。
+2. 在本机终端粘贴管理员私下提供的一把 API 密钥。输入隐藏，留空取消。向导通过只读接口验证并识别权限，成功后存入钥匙串。不要把密钥发到聊天、放进命令行或写入 MCP 配置。
+3. 操作密钥只配置普通用户菜单。管理密钥启用管理员菜单权限，并列出检测到的 Agent。输入 `codex`、`claude` 或用逗号分隔，回车选择全部，0 跳过。向导安装所选 [Skill](skills/mihomo-pilot/SKILL.md) 并注册用户级 stdio MCP。已有其他来源的同名配置会保留。
+4. 新开 Agent 会话，试试“检查 Mihomo Pilot 服务并列出订阅，不显示下载链接”。日常使用只需运行 `mihomo-pilot`。
+
+| 密钥 | 适用对象 | 权限 |
+|---|---|---|
+| 操作密钥 | 普通用户 | 查看本实例所有订阅、导出、更新已绑定订阅 |
+| 管理密钥 | 管理员与可信 Agent | 日常操作、来源与策略管理、创建订阅、绑定和版本回滚 |
+
+选择普通用户模式不会自动撤销这台 Mac 已有的管理权限。把设备交给其他人之前，请移除 Agent 集成并退出管理员角色。v1 只有管理密钥，向导会保留 v1 兼容菜单，升级到 v2 后再配置 Agent。
+
+## 密钥、更新与卸载
+
+- `mihomo-pilot auth status` 只显示当前服务器、角色是否已配置、迁移状态和 v1 标记。管理员可用 `mihomo-pilot doctor` 检查在线服务。
+- 密钥到期或收到 401 时，重新运行 `mihomo-pilot setup` 输入新密钥。客户端不会从服务器或 GitHub 读取密钥，也不会自动重放失败的请求。只更新单个角色可用 `mihomo-pilot auth login operator` 或 `mihomo-pilot auth login admin`。
+- 钥匙串按服务器、数据目录和角色隔离。旧版 `subscription-server.json` 中的 key 会在首次请求时验证并迁移，也可运行 `mihomo-pilot auth migrate`。写入并回读成功后，配置只保留地址和模式。迁移失败会保留旧文件。若旧密钥已过期，先将旧文件移到私密位置再运行向导。
+- `mihomo-pilot uninstall` 移除选定 Agent 中指向本安装的 MCP 和 Skill，保留 CLI、数据和密钥。分别用 `mihomo-pilot auth logout admin`、`mihomo-pilot auth logout operator` 删除本机密钥，必要时加 `--server` 指定旧服务器。最后可执行 `npm uninstall -g mihomo-pilot`。
+- 服务端使用 [GitHub production 环境 Secrets](server/README.md#github-actions-自动部署) 注入凭据。数据加密密钥只在服务端使用，不能当作客户端密钥。
+
+## 手动接入 Agent
+
+若向导未发现 Agent，安装对应 CLI 后可重新运行向导。仅需修复 Skill 时，使用 `mihomo-pilot skill install agents` 或 `mihomo-pilot skill install claude`。链接目录分别为 `~/.agents/skills` 和 Claude 配置目录下的 `skills`。也可手动注册 MCP。
+
+```sh
+codex mcp add mihomo-pilot -- "$(command -v mihomo-pilot)" mcp
+claude mcp add --scope user --transport stdio mihomo-pilot -- "$(command -v mihomo-pilot)" mcp
+```
+
+其他 stdio 客户端的 command 设为 mihomo-pilot 的绝对路径，args 设为 `["mcp"]`。进程需要能找到 node 和 ruby。MCP 不监听端口，普通请求直接通过 HTTPS 调用 API。来源和订阅 URL 可能含凭据，只在必要时获取。敏感来源优先通过 `mihomo-pilot source apply --file FILE` 私下导入。
 
 ## 高级管理与本地同步
 
@@ -160,7 +191,7 @@ mihomo-pilot schedule remove
 - **更新订阅地址**。选择已有地址，发布最新配置。URL 保持有效，客户端刷新同一个地址即可。未通过校验的配置不会上传，服务器会完整替换已发布的文件。
 - **删除订阅地址**。撤销下载链接。设备已经下载的配置仍保留在设备上。
 - **查看或复制订阅地址**。可以显示或复制 URL，安装 `qrencode` 后也可以显示二维码。
-- **配置订阅服务器**。默认服务器为 `https://mihomo.offerpilot.life`。部署后填写实际 HTTPS 根地址和管理密钥。设置保存在当前数据目录的 `subscription-server.json`，权限为 0600。
+- **配置订阅服务器**。回车沿用当前地址，或输入自建服务的 HTTPS 根地址。该入口验证管理密钥并存入 macOS 钥匙串。
 
 发布版包含节点、策略组、分流规则和规则集。客户端负责本机 DNS、监听端口和控制器设置。远程规则集使用 URL，发布版会移除其本机缓存路径。使用本地文件的规则集需要先改成可从设备访问的 HTTP(S) 规则集，或改成内联规则。生成与更新操作和本机 ClashX 的同步各自执行。手机和电脑可以独立设置刷新时间，Mac 离线时服务器仍提供最近一版。
 
@@ -168,7 +199,7 @@ mihomo-pilot schedule remove
 
 ## 打包
 
-`npm pack --dry-run` 查看清单，`npm pack` 生成可安装的 tarball。发布清单仅包含 CLI、运行所需的 Ruby 文件、公开基础模板、README 和包元数据。首版支持 macOS ClashX Meta；其他客户端可以自行验证导入 build 导出的 YAML。
+`npm pack --dry-run` 查看清单，`npm pack` 生成可安装的 tarball。发布清单包含 CLI、Ruby 模块、安装向导、Skill、MCP 服务、公开基础模板、README 和包元数据。部署脚本与服务端环境文件不会打包。首版支持 macOS ClashX Meta；其他客户端可以自行验证导入 build 导出的 YAML。
 
 ## 用 Git 标签发布到 npm
 
@@ -177,6 +208,8 @@ mihomo-pilot schedule remove
 npm 的 Trusted Publisher 配置为 GitHub 用户 linlangli、仓库 mihomo-pilot、工作流 publish.yml、环境 npm-production。
 
 ## 验证
+
+`npm test` 验证 MCP 调用与 Skill 链接。用 `ruby test/client_auth.rb` 检查向导、权限和迁移，用 `python3 test/deploy_test.py` 检查部署注入和回滚。这些测试使用临时配置和模拟密钥。
 
 `ruby test/policies.rb` 运行不依赖网络的策略测试。`MIHOMO_CORE=/path/to/mihomo ruby test/menu_flow.rb` 用临时目录、本地订阅服务和真实内核验证交互菜单、缓存重测、预演、加载和回退。推送 main、提交 PR 以及发版时都会运行这些测试。
 

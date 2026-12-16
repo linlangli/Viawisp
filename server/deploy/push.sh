@@ -6,7 +6,7 @@ if [[ "$head_sha" != "$GITHUB_SHA" ]]; then
   echo "Skipping superseded commit $GITHUB_SHA"
   exit 0
 fi
-for field in DEPLOY_HOST DEPLOY_USER DEPLOY_PORT DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS; do
+for field in DEPLOY_HOST DEPLOY_USER DEPLOY_PORT DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS PILOT_SUBSCRIPTION_ADMIN_KEY PILOT_OPERATOR_KEY PILOT_DATA_KEY; do
   if [[ -z ${!field:-} ]]; then
     echo "::error::Missing production secret: $field"
     exit 1
@@ -25,12 +25,24 @@ unset DEPLOY_SSH_KEY DEPLOY_KNOWN_HOSTS GH_TOKEN
 ssh_args=(-F /dev/null -p "$DEPLOY_PORT" -i "$auth/key" -l "$DEPLOY_USER"
   -o BatchMode=yes -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes
   -o UserKnownHostsFile="$auth/hosts" -o ConnectTimeout=15 -o ServerAliveInterval=15)
-# Only code tracked in the tested commit goes to the host.
-git archive --format=tar.gz "$GITHUB_SHA" bin/mihomo-pilot lib templates/base.yaml package.json \
-  server/control.py server/subscriptions.py server/worker.py server/requirements.txt server/deploy/activate.sh |
-  ssh "${ssh_args[@]}" "$DEPLOY_HOST" "set -eu
+# Keep application credentials separate from the Git archive and all release directories.
+python3 - > "$auth/input" <<'PYTHON'
+import json, os
+names = ("PILOT_SUBSCRIPTION_ADMIN_KEY", "PILOT_OPERATOR_KEY", "PILOT_DATA_KEY", "PROXYCHECK_API_KEY")
+print(json.dumps({name: os.environ.get(name, "") for name in names}))
+PYTHON
+unset PILOT_SUBSCRIPTION_ADMIN_KEY PILOT_OPERATOR_KEY PILOT_DATA_KEY PROXYCHECK_API_KEY
+{
+  cat "$auth/input"
+  git archive --format=tar.gz "$GITHUB_SHA" bin/mihomo-pilot lib templates/base.yaml package.json \
+    server/control.py server/subscriptions.py server/worker.py server/requirements.txt server/deploy/activate.sh
+} | ssh "${ssh_args[@]}" "$DEPLOY_HOST" "set -eu
+    umask 077
     stage=\$(mktemp -d)
     trap 'rm -rf -- \"\$stage\"' EXIT
     cd \"\$stage\"
+    IFS= read -r payload
+    printf '%s\n' \"\$payload\" > .deploy-input
+    unset payload
     tar -xzf -
     bash server/deploy/activate.sh $GITHUB_SHA"

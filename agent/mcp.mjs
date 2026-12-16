@@ -1,0 +1,84 @@
+import { execFile } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
+import { z } from 'zod'
+
+const cli = fileURLToPath(new URL('../bin/mihomo-pilot', import.meta.url))
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
+const server = new McpServer({ name: 'mihomo-pilot', version })
+
+// Keep the Ruby client responsible for settings, credentials and v1 compatibility.
+function run([resource, ...args], { flags = [], data, request_id } = {}, signal) {
+  // Some stdio clients omit the locale. Ruby still needs UTF-8 for Chinese names.
+  const env = { ...process.env, LC_ALL: 'en_US.UTF-8' }
+  delete env.PILOT_REQUEST_ID
+  if (request_id) env.PILOT_REQUEST_ID = request_id
+  if (data) flags.push('--file', '-')
+  return new Promise(resolve => {
+    const child = execFile(cli, [resource, ...flags, '--', ...args],
+      { env, signal, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
+        let value
+        try {
+          value = JSON.parse(stdout)
+        } catch {
+          // Never forward stderr, raw output or an exception containing argv.
+          value = { error: 'CLI 未返回有效结果，请检查 Ruby 环境和任务状态。' }
+        }
+        resolve({
+          isError: Boolean(error || value?.error),
+          content: [{ type: 'text', text: JSON.stringify(value) }],
+          structuredContent: { result: value }
+        })
+      })
+    child.stdin.on('error', () => {}) // An early CLI exit is reported above.
+    child.stdin.end(data && JSON.stringify(data))
+  })
+}
+
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
+const name = z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/)
+const request_id = id.optional().describe('同一创建或更新请求重试时复用，其他请求不可共用')
+const profile = z.object({ id, name, sources: z.array(id).min(1) }).passthrough()
+const read = { readOnlyHint: true }
+function tool(command, description, fields = {}, options = () => ({}), annotations = {}) {
+  const parts = command.split(' ')
+  server.registerTool(parts.join('_'), {
+    description, inputSchema: z.strictObject(fields), annotations
+  }, (args, { signal }) => {
+    const opts = options(args)
+    const positional = args.id && !opts.data ? [...parts, args.id] : parts
+    return run(positional, opts, signal)
+  })
+}
+
+tool('auth status', '查看本机服务器地址和两种密钥的配置状态，不联网、不显示密钥', {}, undefined, read)
+tool('doctor', '检查 v2 管理 API 连通性', {}, undefined, read)
+tool('source list', '列出来源 ID 和名称', {}, undefined, read)
+tool('source apply', '新建或替换机场来源。敏感 URL 可改用 CLI 私有文件导入。',
+  { id, name, url: z.string().url().startsWith('https://') }, data => ({ data }))
+tool('source remove', '删除未被使用的机场来源', { id })
+tool('profile list', '列出策略配置', {}, undefined, read)
+tool('profile get', '读取完整策略，修改前保留未涉及的字段', { id }, undefined, read)
+tool('profile validate', '校验完整策略，不保存', { profile }, a => ({ data: a.profile }), read)
+tool('profile apply', '整体保存策略，会影响后续定时更新', { profile }, a => ({ data: a.profile }))
+tool('profile preview', '对已保存策略提交真实检测任务，不发布。用 job_status 查询', { id })
+tool('profile migrate', '迁移本地配置。默认仅检查，dry_run=false 会上传来源凭据和策略',
+  { id, dry_run: z.boolean().default(true) }, a => ({ flags: a.dry_run ? ['--dry-run'] : [] }))
+tool('subscription list', '列出订阅及绑定状态，不含下载令牌', {}, undefined, read)
+tool('subscription create', '提交创建独立订阅任务，返回 job',
+  { profile: id, name, request_id }, a => ({ flags: ['--profile', a.profile, '--name', a.name], request_id: a.request_id }))
+tool('subscription bind', '绑定策略并接管旧订阅更新', { id, profile: id }, a => ({ flags: ['--profile', a.profile] }))
+tool('subscription unbind', '解除绑定并取消待处理的更新', { id })
+tool('subscription update', '更新指定订阅。v2 返回 job，旧版可能在本机执行',
+  { id, request_id }, a => ({ request_id: a.request_id }))
+tool('subscription url', '返回包含下载令牌的私密地址，仅在用户需要地址时调用', { id }, undefined, read)
+tool('subscription export', '导出到新的本地 YAML 文件，含节点凭据',
+  { id, output: z.string().regex(/^\/[^\0\r\n]+\.ya?ml$/i) }, a => ({ flags: ['-o', a.output] }))
+tool('job status', '查询异步任务状态和结果，id 为 job 编号', { id }, undefined, read)
+tool('history list', '列出指定订阅的已发布版本', { id }, undefined, read)
+tool('rollback', '恢复订阅的指定版本，不改变策略和定时计划',
+  { id, version: z.number().int().positive() }, a => ({ flags: ['--version', String(a.version)] }))
+
+await server.connect(new StdioServerTransport())

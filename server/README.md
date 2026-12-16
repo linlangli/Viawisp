@@ -2,7 +2,7 @@
 
 生产域名为 `mihomo.offerpilot.life`。域名的 A 记录指向分发服务器。服务使用 Python 3 标准库，只监听服务器本机的 `127.0.0.1:8765`，由 HTTPS 反向代理对外提供访问。
 
-可用以下命令生成管理密钥。将输出保存在服务器的私有环境配置中，变量名为 `PILOT_SUBSCRIPTION_ADMIN_KEY`。同一个密钥用于客户端的「配置订阅服务器」。
+下列命令只用于全新部署。已有实例请保留原有密钥。使用 GitHub Actions 时，按[自动部署](#github-actions-自动部署)配置 production 环境。手工部署时将管理密钥存入私有的 admin.env，变量名为 `PILOT_SUBSCRIPTION_ADMIN_KEY`。客户端用户在自己的终端运行 `mihomo-pilot setup` 输入密钥。
 
 ```sh
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
@@ -24,7 +24,7 @@ mihomo.offerpilot.life {
 
 发布的 YAML、地址和下载令牌保存在数据目录的 SQLite 数据库。把数据库备份视为凭据。更换服务端管理密钥后更新 CLI 中的密钥即可，已发布的下载链接继续有效。删除地址只撤销该链接后续的下载权限。
 
-部署完成后，在 CLI 打开「订阅地址管理 → 配置订阅服务器」，填入实际 HTTPS 根地址和管理密钥。然后生成一个地址，从客户端导入并验证下载和刷新。
+部署完成后，在管理员终端运行 `mihomo-pilot auth login admin`，自建服务加 `--server https://sub.example.com`。然后生成一个地址，从客户端导入并验证下载和刷新。
 
 ## 生产部署
 
@@ -49,7 +49,7 @@ python3 -m venv .venv
 /usr/local/bin/mihomo -v
 ```
 
-4. 保留原 `admin.env`，在同一私有目录创建权限 0600 的 `control.env`。设置 `PILOT_DATA_KEY` 为一次性生成的 Fernet 密钥，`PILOT_OPERATOR_KEY` 为独立的 43 字符操作密钥。可选 `MIHOMO_CORE` 和 `PROXYCHECK_API_KEY`。安全保存数据密钥，重建会导致来源和历史版本无法解密。下列命令仅在私密终端生成密钥，不写入现有配置。
+4. 保留原 `admin.env`。手工部署时在同一私有目录创建权限 0600 的 `control.env`。自动部署由下文的环境文件助手写入。设置 `PILOT_DATA_KEY` 为一次性生成的 Fernet 密钥，`PILOT_OPERATOR_KEY` 为独立的 43 字符操作密钥。可选 `MIHOMO_CORE` 和 `PROXYCHECK_API_KEY`。安全保存数据密钥，重建会导致来源和历史版本无法解密。下列命令仅在私密终端生成密钥，不写入现有配置。
 
 ```sh
 .venv/bin/python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
@@ -58,7 +58,7 @@ python3 -m venv .venv
 
 5. 安装 `deploy/mihomo-pilot-control.service`、`mihomo-pilot-worker.service`、`mihomo-pilot-schedule.service` 及同名 timer。重读 systemd 配置，保持 timer 关闭。首次部署由 Actions 启动 control 和 worker，手工部署则自行启动。把示例 Nginx 的 v2 location 合并到现有 HTTPS 站点，保留原下载、证书及 SNI 路由。通过 `nginx -t` 后重载。用 `mihomo-pilot doctor` 检查 API，另用 systemd 检查 Worker 状态。doctor 不代表实际节点可用。
 
-操作密钥允许查看此实例内全部链接、下载、查询任务及提交更新。管理密钥还可修改来源、策略、绑定和版本。管理服务面向可信管理员，机场来源和规则集会由服务端访问，应在隔离环境限制内网及云元数据访问。来源 URL、按来源地址隔离的节点缓存、历史版本与共享 proxycheck 缓存使用 Fernet 加密。兼容 v1 所需的当前 YAML、Token 及策略本身仍保存在 SQLite，须保护数据库和磁盘。不要在策略里写管理密钥。
+v2 日常菜单需要配置 `PILOT_OPERATOR_KEY`。在用户的 Mac 上执行 `mihomo-pilot setup`，按提示输入操作密钥，客户端会将其保存在钥匙串。操作密钥允许查看此实例内全部链接、下载、查询任务及提交更新。管理密钥还可修改来源、策略、绑定和版本。管理服务面向可信管理员，机场来源和规则集会由服务端访问，应在隔离环境限制内网及云元数据访问。来源 URL、按来源地址隔离的节点缓存、历史版本与共享 proxycheck 缓存使用 Fernet 加密。兼容 v1 所需的当前 YAML、Token 及策略本身仍保存在 SQLite，须保护数据库和磁盘。不要在策略里写管理密钥。
 
 ### 保留链接的迁移顺序
 
@@ -86,7 +86,7 @@ mihomo-pilot history list EXISTING_ID
 
 ## GitHub Actions 自动部署
 
-推送 main 后，`.github/workflows/deploy.yml` 调用共用测试。通过后在 production 环境串行部署该次提交。如果 main 已前进则跳过旧提交。PR 只跑测试，v 开头的版本标签继续走 npm 发布流程。工作流不提交本机文件，不轮换令牌，不绑定订阅，不开启定时器，不修改 Nginx 或 v1 下载服务。
+推送 main 后，`.github/workflows/deploy.yml` 调用共用测试。通过后在 production 环境串行部署该次提交。如果 main 已前进则跳过旧提交。PR 只跑测试，v 开头的版本标签继续走 npm 发布流程。工作流不提交本机文件，不轮换令牌，不绑定订阅，不开启定时器，不修改 Nginx。为让 v1 和 v2 加载同一把管理密钥，部署时会重启下载服务、控制服务和 Worker。
 
 在仓库 Settings → Environments → production 中限制部署分支为 main，并填写以下 Secrets。未配置必填项时部署会报告缺失项。无需在仓库中存放密钥文件。
 
@@ -97,12 +97,37 @@ mihomo-pilot history list EXISTING_ID
 | DEPLOY_PORT | SSH 端口，默认 22 |
 | DEPLOY_SSH_KEY | 此账号可用的非交互 SSH 私钥，保留多行格式 |
 | DEPLOY_KNOWN_HOSTS | 经服务器管理员核验的完整 known_hosts 记录。非 22 端口使用 `[主机]:端口` 格式 |
+| PILOT_SUBSCRIPTION_ADMIN_KEY | 必填，现有管理密钥，43 位 URL 安全字符 |
+| PILOT_OPERATOR_KEY | 必填，独立的 43 位操作密钥，不能与管理密钥相同 |
+| PILOT_DATA_KEY | 必填，现有 Fernet 密钥，32 字节经 URL 安全 Base64 编码，保留末尾的等号 |
+| PROXYCHECK_API_KEY | 可选，只接受字母、数字、下划线、点和短横线。为空时保留已有设置 |
 
-首次部署前完成上面的 v1 备份、环境文件和 v2 systemd 单元安装。确保部署账号可写 `/opt/mihomo-pilot`，服务账号能进入该目录和读取版本文件。准备 python3、venv、Ruby、curl、flock、tar、Mihomo 和 CA 证书。部署账号需能查询单元状态，并通过 sudo 非交互执行以下两条命令。只授权对应的指令，避免授予任意 shell 权限。
+**迁移已有生产环境时，必须填入原来的 PILOT_DATA_KEY。** 更换数据密钥会导致历史版本和来源无法解密。助手会拒绝覆盖不一致的值。手动保存受保护的离线备份，切勿把这些值写入仓库。分发给用户的只有相应角色的 API 密钥。不要将 GitHub 访问令牌、部署私钥、数据密钥或信誉服务密钥交给客户端。
+
+### 服务器一次性准备
+
+完成上文的备份、v1 服务和 v2 systemd 单元安装。部署账号应能写 `/opt/mihomo-pilot`，服务账号应能进入该目录。安装 Python 3.11+、venv、Ruby、curl、flock、tar、Mihomo 和 CA 证书。在受信任的服务器管理终端，从已审核的源码安装固定路径助手。确保部署账号不能改写助手或其父目录。
 
 ```sh
-systemctl restart mihomo-pilot-control.service mihomo-pilot-worker.service
+sudo install -d -o root -g root -m 0700 /etc/mihomo-pilot-subscriptions
+sudo install -o root -g root -m 0755 server/deploy/environment.py /usr/local/sbin/mihomo-pilot-env
+```
+
+部署账号需能查询单元状态，并通过 sudo 非交互执行下列精确命令。不要授予通用 shell、Python 或任意文件写权限。
+
+```sh
+/usr/local/sbin/mihomo-pilot-env apply
+/usr/local/sbin/mihomo-pilot-env rollback
+/usr/local/sbin/mihomo-pilot-env commit
+systemctl restart mihomo-pilot-subscriptions.service mihomo-pilot-control.service mihomo-pilot-worker.service
+systemctl restart mihomo-pilot-subscriptions.service
 systemctl stop mihomo-pilot-control.service mihomo-pilot-worker.service
 ```
 
-脚本通过 SSH 上传经测试的代码，在 releases 下创建独立版本，安装依赖、检查模块后原子切换 current。随后重启 v2，检查两个服务状态和管理 API 的匿名请求是否返回 401。激活失败时切回上一版代码并尝试重启，首次激活失败则停止 v2。回退不还原数据库。每次成功发布的版本目录会保留，需按磁盘使用情况定期清理未使用的旧版本。systemd 单元、Nginx 路由及密钥后续变更仍由运维单独处理。
+### 部署与恢复
+
+工作流检查必填 Secrets，再通过部署 SSH 连接传输配置和已测试的代码。配置通过标准输入传递，与代码包分开。临时目录在退出时清理。助手仅接受上表四项应用配置，保留 MIHOMO_CORE 等本机设置，以 0600 权限分别写入 admin.env 和 control.env。密钥不会写入 release、客户端或 npm 包。
+
+部署切换 current 后检查服务状态、匿名请求的 401、v1 和 v2 的管理权限、操作密钥的健康检查及其访问管理端点时的 403。通过后提交配置。失败时恢复原环境文件和旧版本，数据库不随版本回滚。若主机断电等异常留下 `.pilot-previous`，后续写入会停止。管理员应先核对 current 和服务状态，再执行助手 rollback 恢复配置并重启服务，或在确认本次部署健康后执行 commit。不要在日志中打印备份内容。
+
+轮换 API 密钥时更新对应 production Secret，下一次 main 部署后通知用户在本机重新运行 `mihomo-pilot setup`。已发布的下载令牌独立于 API 密钥。

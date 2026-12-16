@@ -1,6 +1,6 @@
 {
   "name": "mihomo-pilot",
-  "version": "0.1.0-beta.5",
+  "version": "0.1.0-beta.6",
   "description": "Build tested Mihomo profiles and sync them to ClashX Meta on macOS",
   "bin": {
     "mihomo-pilot": "bin/mihomo-pilot"
@@ -23,8 +23,12 @@
     "lib/workspace_menu.rb",
     "lib/subscription_address_menu.rb",
     "lib/subscription_publishing.rb",
+    "lib/client_auth.rb",
+    "lib/setup.rb",
+    "lib/keychain.rb",
     "templates/base.yaml",
-    "README.md"
+    "README.md",
+    "agent/"
   ],
   "os": [
     "darwin"
@@ -41,5 +45,15 @@
   },
   "publishConfig": {
     "access": "public"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
+  },
+  "scripts": {
+    "test": "node --test test/agent.test.mjs"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
