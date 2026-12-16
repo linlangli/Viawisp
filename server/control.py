@@ -1,0 +1,392 @@
+"""V2 control plane. V1 remains the sole public download endpoint."""
+import hmac
+import json
+import os
+import sqlite3
+import time
+import uuid
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
+
+from cryptography.fernet import Fernet
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+
+from subscriptions import SubscriptionStore, TOKEN, timestamp
+
+Id = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,64}$")]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")]
+
+
+class Model(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Source(Model):
+    id: Id
+    name: Name
+    url: str
+
+    @field_validator("url")
+    @classmethod
+    def https(cls, value):
+        url = urlsplit(value)
+        if url.scheme != "https" or not url.hostname or url.username or url.fragment:
+            raise ValueError("https")
+        return value
+
+
+class Group(Model):
+    name: Name
+    type: Literal["select", "fallback", "url-test"]
+    source: Literal["all", "ai", "keyword", "selected", "none"]
+    include: list[Name] = []
+    roles: list[Literal["proxy", "ai", "final"]] = []
+    domains: list[Name] = []
+    members: list[Name] = []
+    keyword: Name | None = None
+    check: dict | None = None
+
+
+Country = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
+
+
+class Weights(Model):
+    purity: int = Field(60, ge=0, le=100)
+    connectivity: int = Field(30, ge=0, le=100)
+    latency: int = Field(10, ge=0, le=100)
+
+    @model_validator(mode="after")
+    def check_total(self):
+        if self.purity + self.connectivity + self.latency != 100:
+            raise ValueError("weights")
+        return self
+
+
+class Ranking(Model):
+    countries: list[Country] = Field(default=["JP"], min_length=1)
+    weights: Weights = Weights()
+    min_purity: int = Field(60, ge=0, le=100)
+    max_delay: int = Field(3000, gt=0)
+
+
+class Override(Model):
+    kind: Literal["DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD"]
+    target: Name
+    value: Name
+
+
+class Profile(Model):
+    id: Id
+    name: Name
+    sources: list[Id] = Field(min_length=1)
+    exclude_keywords: list[Name] = []
+    allowed_countries: list[Country] = []
+    minimum_purity: int = Field(0, ge=0, le=100)
+    groups: list[Group] | None = Field(None, min_length=1)
+    proxy_domains: list[str] = []
+    overrides: list[Override] | None = None
+    rule_providers: dict[str, dict] | None = None
+    ranking: Ranking = Ranking()
+    interval_hours: int = Field(6, ge=0, le=720)
+    min_retained_percent: int = Field(50, ge=0, le=100)
+
+    @field_validator("sources")
+    @classmethod
+    def unique(cls, value):
+        if len(set(value)) != len(value):
+            raise ValueError("duplicate")
+        return value
+
+
+class Import(Model):
+    profile: Profile
+    sources: list[Source] = Field(min_length=1)
+
+
+class Binding(Model):
+    profile: Id
+
+
+class Publication(Binding):
+    name: Name
+
+
+class Rollback(Model):
+    version: int = Field(gt=0)
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS control_meta(name TEXT PRIMARY KEY,value BLOB);
+CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,name TEXT UNIQUE,secret BLOB);
+CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY,spec TEXT,due INTEGER);
+CREATE TABLE IF NOT EXISTS bindings(sid TEXT PRIMARY KEY,pid TEXT,summary TEXT,legacy TEXT,writing INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT,pid TEXT,sid TEXT,name TEXT,
+ state TEXT,created TEXT,result TEXT,request_key TEXT UNIQUE);
+CREATE UNIQUE INDEX IF NOT EXISTS pending ON jobs(kind,pid,ifnull(sid,''),ifnull(name,''))
+ WHERE state IN ('queued','running');
+CREATE TABLE IF NOT EXISTS versions(version INTEGER PRIMARY KEY AUTOINCREMENT,sid TEXT,
+ created TEXT,body BLOB,summary TEXT);
+CREATE INDEX IF NOT EXISTS by_link ON versions(sid,version);
+CREATE TRIGGER IF NOT EXISTS managed_content BEFORE UPDATE OF profile ON subscriptions
+ WHEN EXISTS(SELECT 1 FROM bindings WHERE sid=OLD.id AND writing=0)
+ BEGIN SELECT RAISE(ABORT,'managed'); END;
+CREATE TRIGGER IF NOT EXISTS cleanup AFTER DELETE ON subscriptions
+ BEGIN DELETE FROM bindings WHERE sid=OLD.id; DELETE FROM versions WHERE sid=OLD.id; END;
+"""
+
+
+class Store(SubscriptionStore):
+    def __init__(self, directory, key):
+        self.directory = directory
+        self.cipher = Fernet(key)
+        super().__init__(directory)
+        with closing(self.connect()) as db:
+            db.executescript(SCHEMA)
+            with db:
+                db.execute("INSERT OR IGNORE INTO control_meta VALUES('key_check',?)",
+                           (self.cipher.encrypt(b"pilot-v2"),))
+                self.cipher.decrypt(db.execute("SELECT value FROM control_meta WHERE name='key_check'").fetchone()[0])
+
+    @contextmanager
+    def transaction(self, write=True):
+        with closing(self.connect()) as db, db:
+            if write:
+                db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def replace(self, db, sid, body, summary):
+        old = one(db, """SELECT profile,updated_at,summary FROM subscriptions JOIN bindings
+                         ON sid=id WHERE id=? AND paused=0""", sid)
+        db.execute("INSERT INTO versions(sid,created,body,summary) VALUES(?,?,?,?)",
+                   (sid, old["updated_at"], self.cipher.encrypt(old["profile"].encode()), old["summary"]))
+        db.execute("""DELETE FROM versions WHERE sid=? AND version NOT IN
+                      (SELECT version FROM versions WHERE sid=? ORDER BY version DESC LIMIT 20)""", (sid, sid))
+        db.execute("UPDATE bindings SET writing=1 WHERE sid=?", (sid,))
+        db.execute("UPDATE subscriptions SET profile=?,updated_at=? WHERE id=?", (body, timestamp(), sid))
+        db.execute("UPDATE bindings SET writing=0,summary=? WHERE sid=?", (summary, sid))
+
+
+def one(db, sql, *args):
+    row = db.execute(sql, args).fetchone()
+    if not row:
+        raise HTTPException(404, "not_found")
+    return row
+
+
+def enqueue(db, kind, pid, sid=None, name=None, key=None):
+    args = (kind, pid, sid, name)
+    if key:
+        prior = db.execute("SELECT * FROM jobs WHERE request_key=?", (key,)).fetchone()
+        if prior:
+            if tuple(prior[k] for k in ("kind", "pid", "sid", "name")) != args:
+                raise HTTPException(409, "key_reused")
+            return {"job": prior["id"]}
+    prior = db.execute("""SELECT id FROM jobs WHERE kind=? AND pid=? AND sid IS ? AND name IS ?
+                          AND state IN ('queued','running')""", args).fetchone()
+    if prior:
+        return {"job": prior["id"]}
+    job = uuid.uuid4().hex
+    db.execute("INSERT INTO jobs VALUES(?,?,?,?,?,'queued',?,NULL,?)", (job, *args, timestamp(), key))
+    return {"job": job}
+
+
+def settings():
+    directory = Path(os.environ["PILOT_DATA_DIR"])
+    if not (directory / "subscriptions.sqlite3").is_file():
+        raise RuntimeError("V1 database missing; check PILOT_DATA_DIR")
+    return Store(directory, os.environ["PILOT_DATA_KEY"])
+
+
+def create_app(store=None, admin=None, operator=None):
+    store = store or settings()
+    admin = admin or os.environ["PILOT_SUBSCRIPTION_ADMIN_KEY"]
+    operator = operator or os.getenv("PILOT_OPERATOR_KEY")
+    if not TOKEN.fullmatch(admin) or (operator and (not TOKEN.fullmatch(operator) or operator == admin)):
+        raise ValueError("invalid credentials")
+
+    def auth(request: Request, authorization: str = Header("")):
+        supplied = authorization.encode()
+        request.state.admin = hmac.compare_digest(supplied, f"Bearer {admin}".encode())
+        if not request.state.admin and not (operator and hmac.compare_digest(supplied, f"Bearer {operator}".encode())):
+            raise HTTPException(401, "unauthorized")
+
+    def manage(request: Request):
+        if not request.state.admin:
+            raise HTTPException(403, "admin_required")
+
+    app = FastAPI(dependencies=[Depends(auth)], docs_url=None, redoc_url=None, openapi_url=None)
+    private = [Depends(manage)]
+    base = "/api/v2"
+
+    @app.middleware("http")
+    async def no_cache(request, call_next):
+        response = await call_next(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(request, exc):
+        return JSONResponse({"detail": "invalid_input", "fields": [e["loc"] for e in exc.errors()]}, 422)
+
+    @app.exception_handler(sqlite3.IntegrityError)
+    async def conflict(request, exc):
+        return JSONResponse({"detail": "conflict"}, 409)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def unavailable(request, exc):
+        return JSONResponse({"detail": "database_unavailable"}, 503)
+
+    @app.get(base + "/health")
+    def health():
+        with store.transaction(False) as db:
+            pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
+        return {"api": 2, "pending": pending}
+
+    @app.get(base + "/sources", dependencies=private)
+    def sources():
+        with store.transaction(False) as db:
+            return [dict(r) for r in db.execute("SELECT id,name FROM sources ORDER BY name")]
+
+    @app.put(base + "/sources/{id}", dependencies=private)
+    def source(id: Id, data: Source):
+        if data.id != id:
+            raise HTTPException(400, "id_mismatch")
+        with store.transaction() as db:
+            db.execute("""INSERT INTO sources VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
+                          name=excluded.name,secret=excluded.secret""",
+                       (id, data.name, store.cipher.encrypt(data.url.encode())))
+        return {"id": id}
+
+    @app.delete(base + "/sources/{id}", dependencies=private)
+    def remove(id: Id):
+        with store.transaction() as db:
+            if any(id in json.loads(row[0])["sources"] for row in db.execute("SELECT spec FROM profiles")):
+                raise HTTPException(409, "in_use")
+            return {"removed": db.execute("DELETE FROM sources WHERE id=?", (id,)).rowcount}
+
+    @app.post(base + "/import", dependencies=private)
+    def migrate(data: Import):
+        # Only stage new records. Never overwrite or attach a publication here.
+        from worker import validate
+        if data.profile.sources != [s.id for s in data.sources] or data.profile.interval_hours:
+            raise HTTPException(422, "invalid_import")
+        spec = data.profile.model_dump(exclude_none=True)
+        validate(spec)
+        with store.transaction() as db:
+            for src in data.sources:
+                existing = db.execute("SELECT name,secret FROM sources WHERE id=?", (src.id,)).fetchone()
+                if existing:
+                    if existing["name"] != src.name or store.cipher.decrypt(existing["secret"]).decode() != src.url:
+                        raise HTTPException(409, "source_conflict")
+                else:
+                    db.execute("INSERT INTO sources VALUES(?,?,?)",
+                               (src.id, src.name, store.cipher.encrypt(src.url.encode())))
+            db.execute("INSERT INTO profiles VALUES(?,?,0)", (data.profile.id, json.dumps(spec)))
+        return {"staged": data.profile.id, "sources": len(data.sources)}
+
+    @app.get(base + "/profiles", dependencies=private)
+    def profiles():
+        with store.transaction(False) as db:
+            return [json.loads(row[0]) for row in db.execute("SELECT spec FROM profiles ORDER BY id")]
+
+    @app.get(base + "/profiles/{id}", dependencies=private)
+    def profile(id: Id):
+        with store.transaction(False) as db:
+            return json.loads(one(db, "SELECT spec FROM profiles WHERE id=?", id)[0])
+
+    @app.post(base + "/profiles/validate", dependencies=private)
+    @app.put(base + "/profiles/{id}", dependencies=private)
+    def apply(data: Profile, request: Request):
+        from worker import validate
+        if request.path_params.get("id", data.id) != data.id:
+            raise HTTPException(400, "id_mismatch")
+        spec = data.model_dump(exclude_none=True)
+        validate(spec)
+        with store.transaction() as db:
+            for source_id in data.sources:
+                one(db, "SELECT id FROM sources WHERE id=?", source_id)
+            if request.method == "PUT":
+                db.execute("""INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
+                              spec=excluded.spec,due=excluded.due""",
+                           (data.id, json.dumps(spec), int(time.time()) + data.interval_hours * 3600))
+        return spec
+
+    @app.post(base + "/profiles/{id}/preview", dependencies=private)
+    def preview(id: Id):
+        with store.transaction() as db:
+            one(db, "SELECT id FROM profiles WHERE id=?", id)
+            return enqueue(db, "preview", id)
+
+    links = base + "/subscriptions"
+
+    @app.get(links)
+    def listing():
+        with store.transaction(False) as db:
+            return [{**dict(r), "summary": json.loads(r["summary"] or "{}")} for r in db.execute(
+                """SELECT id,name,paused,updated_at,pid,summary FROM subscriptions
+                   LEFT JOIN bindings ON id=sid ORDER BY name""")]
+
+    @app.get(links + "/{id}")
+    def get(id: Id):
+        with store.transaction(False) as db:
+            return dict(one(db, "SELECT id,name,token,updated_at FROM subscriptions WHERE id=?", id))
+
+    @app.post(links, dependencies=private)
+    def create(data: Publication, idempotency_key: Id | None = Header(None)):
+        with store.transaction() as db:
+            one(db, "SELECT id FROM profiles WHERE id=?", data.profile)
+            return enqueue(db, "create", data.profile, name=data.name, key=idempotency_key)
+
+    @app.put(links + "/{id}/binding", dependencies=private)
+    def bind(id: Id, data: Binding):
+        with store.transaction() as db:
+            one(db, "SELECT id FROM profiles WHERE id=?", data.profile)
+            owner = one(db, "SELECT publisher FROM subscriptions WHERE id=?", id)[0]
+            db.execute("INSERT INTO bindings(sid,pid,legacy) VALUES(?,?,?) ON CONFLICT(sid) DO UPDATE SET pid=excluded.pid",
+                       (id, data.profile, owner))
+            db.execute("UPDATE subscriptions SET publisher=NULL WHERE id=?", (id,))
+            db.execute("""UPDATE jobs SET state='cancelled' WHERE sid=? AND pid!=?
+                          AND state IN ('queued','running')""", (id, data.profile))
+        return {"id": id, "profile": data.profile}
+
+    @app.delete(links + "/{id}/binding", dependencies=private)
+    def unbind(id: Id):
+        with store.transaction() as db:
+            owner = one(db, "SELECT legacy FROM bindings WHERE sid=?", id)[0]
+            db.execute("DELETE FROM bindings WHERE sid=?", (id,))
+            db.execute("UPDATE subscriptions SET publisher=? WHERE id=?", (owner, id))
+            db.execute("UPDATE jobs SET state='cancelled' WHERE sid=? AND state IN ('queued','running')", (id,))
+        return {"id": id, "profile": None}
+
+    @app.post(links + "/{id}/refresh")
+    def refresh(id: Id, idempotency_key: Id | None = Header(None)):
+        with store.transaction() as db:
+            pid = one(db, "SELECT pid FROM bindings JOIN subscriptions ON sid=id WHERE sid=? AND paused=0", id)[0]
+            return enqueue(db, "refresh", pid, id, key=idempotency_key)
+
+    @app.get(base + "/jobs/{id}")
+    def job(id: Id):
+        with store.transaction(False) as db:
+            row = one(db, "SELECT id,state,created,kind,result FROM jobs WHERE id=?", id)
+            return {**dict(row), "result": json.loads(row["result"] or "{}")}
+
+    @app.get(links + "/{id}/versions", dependencies=private)
+    def versions(id: Id):
+        with store.transaction(False) as db:
+            return [dict(r) for r in db.execute(
+                "SELECT version,created FROM versions WHERE sid=? ORDER BY version DESC", (id,))]
+
+    @app.post(links + "/{id}/rollback", dependencies=private)
+    def rollback(id: Id, data: Rollback):
+        with store.transaction() as db:
+            row = one(db, "SELECT body,summary FROM versions WHERE sid=? AND version=?", id, data.version)
+            store.replace(db, id, store.cipher.decrypt(row["body"]).decode(), row["summary"])
+            db.execute("UPDATE jobs SET state='cancelled' WHERE sid=? AND state IN ('queued','running')", (id,))
+        return {"id": id, "restored": data.version}
+
+    return app

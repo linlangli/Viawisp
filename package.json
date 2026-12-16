@@ -7,6 +7,11 @@
   },
   "files": [
     "bin/mihomo-pilot",
+    "lib/engine.rb",
+    "lib/remote.rb",
+    "skills/mihomo-pilot/SKILL.md",
+    "lib/ai_ranking.rb",
+    "lib/ip_reputation.rb",
     "lib/menu.rb",
     "lib/navigation.rb",
     "lib/terminal_table.rb",

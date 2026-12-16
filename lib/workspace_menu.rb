@@ -24,15 +24,21 @@ module WorkspaceMenu
       i = menu('选择要查看的节点', rows.map { |d| d['name'] }) { '查看此节点的连通性、延迟与 Ai 入选原因。' }
       next unless i
       d = rows[i]
-      reason = if d['ai'] then '已入选'
+      reason = if d['ai_score'] then "#{d['ai_status']} · Ai 推荐分 #{d['ai_score']}"
+               elsif d['ai'] then '已入选'
                elsif d['hits'].nil? then '未进行 ChatGPT 探测（普通检测未通过、未启用 Ai 候选或名称不匹配）'
                elsif d['hits'].zero? then 'ChatGPT 探测均失败'
                else '出口未确认为 JP'
                end
+      labels = {true => '是', false => '否'}
+      # Older history only recorded the inverse proxycheck score.
+      pc = d.fetch('proxycheck_risk') { 100 - d['purity'] if d['purity'] }
       puts d['name'], "普通连通性：#{d['passed'] ? '通过' : '未通过'}",
            "ChatGPT：#{d['hits'].nil? ? '未探测' : "#{d['hits']}/#{AI_TEST_ATTEMPTS} 次成功"}",
            "探测延迟中位数：#{d['delay'] ? "#{d['delay']} ms" : '无数据'}",
-           "出口国家：#{d['country'] || '未知'} · 风险分：#{d['purity'] ? 100 - d['purity'] : '未知'}",
+           "出口国家：#{d['country'] || '未知'} · IP 纯净度：#{d['purity'] || '未知'}",
+           "IPPure 风险：#{d['ippure_risk'] || '未知'} · proxycheck 风险：#{pc || '未知'}",
+           "住宅 IP：#{labels.fetch(d['residential'], '未知')} · 广播 IP：#{labels.fetch(d['broadcast'], '未知')}",
            "Ai 结果：#{reason}"
       pause
     end

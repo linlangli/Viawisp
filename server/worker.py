@@ -1,0 +1,171 @@
+"""One worker per database. No network operations inside SQLite transactions."""
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+import time
+import uuid
+
+import yaml
+from fastapi import HTTPException
+
+from control import enqueue, one, settings
+from subscriptions import PROFILE_LIMIT, timestamp
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def source_caches(sources, state):
+    for source in sources:
+        digest = hashlib.sha256(source["url"].encode()).hexdigest()
+        yield "source:" + digest, state / "cache" / (digest + ".json")
+
+
+def engine(spec, sources, validate_only=False, store=None):
+    with TemporaryDirectory(prefix="pilot-build-") as work:
+        state = Path(work)
+        caches = [("proxycheck", state / "cache/proxycheck.json"), *source_caches(sources, state)]
+        if store:
+            with store.transaction(False) as db:
+                for key, path in caches:
+                    record = db.execute("SELECT value FROM control_meta WHERE name=?", (key,)).fetchone()
+                    if record:
+                        path.parent.mkdir(exist_ok=True)
+                        path.write_bytes(store.cipher.decrypt(record[0]))
+        files = {"subscriptions": sources, "proxy-domains": spec["proxy_domains"]}
+        if "overrides" in spec:
+            files["domain-overrides"] = spec["overrides"]
+        if "groups" in spec:
+            files["policies"] = spec["groups"]
+        for name, value in files.items():
+            (state / (name + ".json")).write_text(json.dumps(value))
+        command = ["ruby", str(ROOT / "bin/mihomo-pilot"), "engine", "--state-dir", work,
+                   "--home", work, "--core", os.getenv("MIHOMO_CORE", "/usr/local/bin/mihomo")]
+        env = {k: os.environ[k] for k in ("PATH", "LANG", "PROXYCHECK_API_KEY", "SSL_CERT_FILE") if k in os.environ}
+        env.update(HOME=work, LANG="C.UTF-8", RUBYOPT="-EUTF-8:UTF-8")
+        proc = subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.PIPE,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            proc.communicate(json.dumps(dict(spec, validate_only=validate_only)).encode(),
+                             timeout=15 if validate_only else 900)
+        except BaseException:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+            raise
+        if proc.returncode:
+            raise ValueError("engine_failed")
+        if validate_only:
+            return
+        body = (state / "result.yaml").read_text()
+        summary = json.loads((state / "summary.json").read_text())
+        if store:
+            with store.transaction() as db:
+                for key, path in caches:
+                    if path.is_file():
+                        db.execute("INSERT OR REPLACE INTO control_meta VALUES(?,?)",
+                                   (key, store.cipher.encrypt(path.read_bytes())))
+        return body, summary
+
+
+def validate(spec):
+    try:
+        engine(spec, [], True)
+    except (ValueError, subprocess.TimeoutExpired):
+        raise HTTPException(422, "invalid_policy") from None
+
+
+def schedule(store):
+    now = int(time.time())
+    with store.transaction() as db:
+        for row in db.execute("SELECT id,spec FROM profiles WHERE due<=?", (now,)).fetchall():
+            hours = json.loads(row["spec"])["interval_hours"]
+            if not hours:
+                continue
+            for link in db.execute("SELECT sid FROM bindings JOIN subscriptions ON id=sid WHERE pid=? AND paused=0",
+                                   (row["id"],)).fetchall():
+                enqueue(db, "refresh", row["id"], link["sid"])
+            db.execute("UPDATE profiles SET due=? WHERE id=?", (now + hours * 3600, row["id"]))
+
+
+def inputs(store, db, job):
+    spec = json.loads(one(db, "SELECT spec FROM profiles WHERE id=?", job["pid"])[0])
+    sources = []
+    for source_id in spec["sources"]:
+        row = one(db, "SELECT name,secret FROM sources WHERE id=?", source_id)
+        sources.append({"name": row["name"], "url": store.cipher.decrypt(row["secret"]).decode()})
+    if job["sid"]:
+        one(db, """SELECT sid FROM bindings JOIN subscriptions ON sid=id
+                   WHERE sid=? AND pid=? AND paused=0""", job["sid"], job["pid"])
+    return spec, sources
+
+
+def finish(db, job, state, result):
+    db.execute("UPDATE jobs SET state=?,result=? WHERE id=? AND state='running'",
+               (state, json.dumps(result), job["id"]))
+
+
+def run_once(store, build=None):
+    with store.transaction() as db:
+        job = db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY rowid LIMIT 1").fetchone()
+        if not job:
+            return False
+        db.execute("UPDATE jobs SET state='running' WHERE id=?", (job["id"],))
+    error = "build_failed"
+    try:
+        with store.transaction(False) as db:
+            spec, sources = inputs(store, db, job)
+        body, summary = build(spec, sources) if build else engine(spec, sources, store=store)
+        if "sources" in summary and not any(s["state"] == "online" for s in summary["sources"]):
+            error = "all_sources_offline"
+            raise ValueError()
+        if not body.strip() or len(body.encode()) > PROFILE_LIMIT or summary["passed"] < 1:
+            raise ValueError()
+        with store.transaction() as db:
+            if one(db, "SELECT state FROM jobs WHERE id=?", job["id"])[0] != "running":
+                return True
+            error = "inputs_changed"
+            if (spec, sources) != inputs(store, db, job):
+                raise ValueError()
+            sid = job["sid"]
+            if job["kind"] == "create":
+                error = "creation_conflict"
+                sid = uuid.uuid4().hex
+                db.execute("INSERT INTO subscriptions(id,name,token,profile,updated_at) VALUES(?,?,?,?,?)",
+                           (sid, job["name"], secrets.token_urlsafe(32), body, timestamp()))
+                db.execute("INSERT INTO bindings(sid,pid,summary) VALUES(?,?,?)",
+                           (sid, job["pid"], json.dumps(summary)))
+            elif job["kind"] == "refresh":
+                error = "node_count_guard"
+                old = one(db, "SELECT profile FROM subscriptions WHERE id=?", sid)[0]
+                count = len(yaml.safe_load(old).get("proxies", []))
+                if summary["passed"] * 100 < count * spec["min_retained_percent"]:
+                    raise ValueError()
+                error = "publish_failed"
+                store.replace(db, sid, body, json.dumps(summary))
+            finish(db, job, "done", dict(summary, subscription=sid))
+    except Exception:
+        with store.transaction() as db:
+            finish(db, job, "failed", {"error": error})
+    return True
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    store = settings()
+    if sys.argv[1:] == ["schedule"]:
+        schedule(store)
+    else:
+        with (store.directory / "worker.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with store.transaction() as db:
+                db.execute("UPDATE jobs SET state='failed',result=? WHERE state='running'",
+                           (json.dumps({"error": "interrupted"}),))
+            while True:
+                if not run_once(store):
+                    time.sleep(2)

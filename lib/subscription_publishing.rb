@@ -35,7 +35,7 @@ module PilotSubscriptionPublishing
     value.is_a?(String) && value.match?(TOKEN_PATTERN)
   end
 
-  def publishing_request(method, id: nil, payload: nil)
+  def publishing_request(method, id: nil, payload: nil, route: nil, key: nil)
     settings = publishing_settings
     uri = publishing_origin(settings['url'])
     raise '请先在「配置订阅服务器」填写实际服务器地址和管理密钥。' if uri.host.end_with?('.invalid') || !publishing_key?(settings['key'])
@@ -48,16 +48,24 @@ module PilotSubscriptionPublishing
     http.read_timeout = 20
     http.write_timeout = 20
     path = id ? "#{API_PATH}/#{id}" : API_PATH
+    path = "/api/v2/#{route}" if route
     request = Net::HTTPGenericRequest.new(method, !payload.nil?, method != 'DELETE', path,
                                           {'Authorization' => "Bearer #{settings.fetch('key')}", 'Accept' => 'application/json'})
+    request['Idempotency-Key'] = key if key
     if payload
       request['Content-Type'] = 'application/json'
       request.body = JSON.generate(payload)
     end
     response = http.request(request)
+    if route && !response.is_a?(Net::HTTPSuccess)
+      detail = JSON.parse(response.body) rescue {}
+      code = detail['detail'].to_s
+      code = 'request_failed' unless code.match?(/\A[a-z_]+\z/)
+      raise "API v2 HTTP #{response.code} (#{code})"
+    end
     case response.code.to_i
     when 204 then nil
-    when 200, 201 then JSON.parse(response.body)
+    when 200, 201, 202 then JSON.parse(response.body)
     when 401 then raise '订阅服务器拒绝访问，请检查管理密钥。'
     when 404 then raise '订阅地址不存在或已删除。'
     when 409 then raise '已有同名订阅地址，请使用其他名称。'

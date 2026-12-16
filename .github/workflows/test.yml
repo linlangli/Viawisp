@@ -1,8 +1,6 @@
 name: Test
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_call:
 
 permissions:
@@ -16,6 +14,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - name: Test configuration
         run: /usr/bin/ruby test/policies.rb
+      - name: Prepare isolated API tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pilot-tests"
+          "$RUNNER_TEMP/pilot-tests/bin/pip" install -r server/requirements.txt httpx
       - name: Test with a pinned Mihomo kernel
         shell: bash
         run: |
@@ -32,3 +34,4 @@ jobs:
           chmod 700 mihomo
           cd "$GITHUB_WORKSPACE"
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" /usr/bin/ruby test/menu_flow.rb
+          MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/control_test.py

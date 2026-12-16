@@ -1,0 +1,236 @@
+"""Local-only migration checks against the actual V1 download server."""
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import unittest
+from urllib.request import urlopen
+
+from cryptography.fernet import Fernet
+from fastapi.testclient import TestClient
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "server"))
+from subscriptions import make_server
+from control import Store, create_app
+from worker import run_once, schedule
+
+
+class Migration(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name)
+        admin, operator = (secrets.token_urlsafe(32) for _ in range(2))
+        self.old = make_server(0, self.path, admin)
+        self.addCleanup(self.old.server_close)
+        Thread(target=self.old.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(self.old.shutdown)
+        self.origin = f"http://127.0.0.1:{self.old.server_port}"
+        self.original = 'proxies: [A,B,C,D]\n'
+        entry = self.old.store.create("existing", self.original)
+        self.id = entry["id"]
+        self.url = self.origin + "/subscriptions/" + entry["token"] + ".yaml"
+        self.old.store.change(self.id, {"action": "subscribe", "publisher": "a"*64})
+        self.assertEqual(self.download(), self.original)
+        self.key = Fernet.generate_key()
+        self.store = Store(self.path, self.key)
+        self.client = TestClient(create_app(self.store, admin, operator),
+                                 headers={"Authorization": "Bearer " + admin})
+        self.operator = {"Authorization": "Bearer " + operator}
+        self.link = "/subscriptions/" + self.id
+        self.source = dict(id="nice", name="nice", url="https://example.org/private-key")
+        self.spec = dict(id="personal", name="个人", sources=["nice"], exclude_keywords=["剩余流量"])
+        self.call("PUT", "/sources/nice", self.source)
+        self.call("PUT", "/profiles/personal", self.spec)
+        self.assertEqual(self.download(), self.original)
+        self.call("PUT", self.link + "/binding", {"profile": "personal"})
+        self.assertEqual(self.download(), self.original)
+
+    def call(self, method, path, data=None, status=200, headers=None):
+        r = self.client.request(method, "/api/v2" + path, json=data, headers=headers)
+        self.assertEqual(r.status_code, status, r.text)
+        return r.json()
+
+    def download(self):
+        with urlopen(self.url, timeout=3) as response:
+            return response.read().decode()
+
+    def run_job(self, job, count=4, state="done"):
+        def build(spec, sources):
+            self.assertEqual(sources[0]["url"], self.source["url"])
+            return "proxies: [E,F,G,H]\n", {"passed": count}
+        self.assertTrue(run_once(self.store, build))
+        result = self.call("GET", "/jobs/" + job["job"])
+        self.assertEqual(result["state"], state, result)
+        return result["result"]
+
+    def test_link_survives_publish_failure_rollback_and_restart(self):
+        self.assertEqual(self.old.store.refresh("a"*64, "bad"), 0)
+        j = self.call("POST", self.link + "/refresh", headers=self.operator)
+        self.assertEqual(j, self.call("POST", self.link + "/refresh"))
+        self.run_job(j)
+        latest = self.download()
+        self.assertEqual(latest, "proxies: [E,F,G,H]\n")
+        for count in (0, 1):
+            self.run_job(self.call("POST", self.link + "/refresh"), count, "failed")
+            self.assertEqual(self.download(), latest)
+        versions = self.call("GET", self.link + "/versions")
+        self.assertEqual(len(versions), 1)
+        queued = self.call("POST", self.link + "/refresh")
+        self.call("POST", self.link + "/rollback", {"version": versions[0]["version"]})
+        self.assertEqual(self.call("GET", "/jobs/" + queued["job"])["state"], "cancelled")
+        Store(self.path, self.key)
+        self.assertEqual(self.download(), self.original)
+        self.assertEqual(self.call("GET", self.link)["token"], self.old.store.get(self.id)["token"])
+
+    def test_validation_and_permissions(self):
+        self.call("GET", "/sources", status=401, headers={"Authorization": ""})
+        self.call("GET", "/profiles", status=403, headers=self.operator)
+        self.call("POST", self.link + "/rollback", {"version": 1}, 403, self.operator)
+        self.call("DELETE", "/sources/nice", status=409)
+        self.assertNotIn("private-key", str(self.call("GET", "/sources")))
+        self.assertNotIn(b"private-key", self.store.path.read_bytes())
+        cycle = dict(name="test", source="all", type="select", include=["test"])
+        self.call("POST", "/profiles/validate", dict(self.spec, groups=[cycle]), 422)
+        self.call("POST", "/profiles/validate", dict(self.spec, unknown=True), 422)
+        self.call("GET", "/subscriptions/no-such-id", status=404)
+        self.assertEqual(self.download(), self.original)
+
+    def test_preview_create_and_schedule(self):
+        self.run_job(self.call("POST", "/profiles/personal/preview"))
+        self.assertEqual(self.download(), self.original)
+        data = dict(profile="personal", name="second")
+        headers = {"Idempotency-Key": "create1"}
+        j = self.call("POST", "/subscriptions", data, headers=headers)
+        second = self.run_job(j)["subscription"]
+        self.assertEqual(j, self.call("POST", "/subscriptions", data, headers=headers))
+        self.assertNotEqual(second, self.id)
+        self.old.store.change(second, {"action": "pause"})
+        with self.store.transaction() as db:
+            db.execute("UPDATE profiles SET due=0")
+        schedule(self.store)
+        self.assertTrue(run_once(self.store, lambda *_: ("proxies: [A,B]", {"passed": 2})))
+        self.assertFalse(run_once(self.store))
+        self.assertEqual(self.download(), "proxies: [A,B]")
+
+    def test_staging_and_detach(self):
+        spec = dict(self.spec, id="new", interval_hours=0)
+        staged = dict(profile=spec, sources=[self.source])
+        self.call("POST", "/import", staged)
+        self.call("POST", "/import", staged, 409)
+        self.assertEqual(self.call("GET", "/profiles/new")["interval_hours"], 0)
+        self.call("DELETE", self.link + "/binding")
+        self.assertEqual(self.old.store.list_entries()[0]["publisher"], "a"*64)
+        self.assertEqual(self.download(), self.original)
+
+    def test_offline_sources_preserve_previous_version(self):
+        job = self.call("POST", self.link + "/refresh")
+        run_once(self.store, lambda *_: ("proxies: [X,Y]", {"passed": 2, "sources": [{"state": "cache"}]}))
+        result = self.call("GET", "/jobs/" + job["job"])
+        self.assertEqual(result["result"]["error"], "all_sources_offline")
+        self.assertEqual(self.download(), self.original)
+
+    def test_config_change_while_running(self):
+        job = self.call("POST", self.link + "/refresh")
+        def change(*_):
+            self.call("PUT", "/profiles/personal", dict(self.spec, interval_hours=4))
+            return "proxies: [A,B,C]", {"passed": 3}
+        run_once(self.store, change)
+        self.assertEqual(self.call("GET", "/jobs/" + job["job"])["state"], "failed")
+        self.assertEqual(self.download(), self.original)
+
+    def test_version_retention(self):
+        for _ in range(22):
+            self.run_job(self.call("POST", self.link + "/refresh"))
+        self.assertEqual(len(self.call("GET", self.link + "/versions")), 20)
+
+    @unittest.skipUnless(os.getenv("MIHOMO_CORE"), "requires MIHOMO_CORE")
+    def test_real_worker(self):
+        import time
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unittest.mock import patch
+        import yaml
+
+        class Probe(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(204 if self.path == "/204" else 200)
+                self.end_headers()
+                if self.path == "/source":
+                    self.wfile.write(json.dumps({"proxies": [
+                        {"name": "剩余流量", "type": "direct"}, {"name": "JP Tokyo", "type": "direct"}
+                    ]}).encode())
+                elif self.path == "/ip":
+                    self.wfile.write(b'{"ip":"203.0.113.1","fraudScore":6,"countryCode":"JP"}')
+                else:
+                    self.wfile.write(b"ok")
+
+        http = ThreadingHTTPServer(("127.0.0.1", 0), Probe)
+        self.addCleanup(http.server_close)
+        Thread(target=http.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(http.shutdown)
+        url = f"http://127.0.0.1:{http.server_port}"
+        fixture = self.path / "probe.rb"
+        fixture.write_text(f"""
+TracePoint.new(:call) do |event|
+  next unless event.method_id == :run_pipeline
+  event.disable
+  {{TEST_URL: '204', IPPURE_URL: 'ip', AI_TEST_URL: 'ai'}}.each do |name, path|
+    Object.send(:remove_const, name)
+    Object.const_set(name, '{url}/' + path)
+  end
+end.enable
+""")
+        providers = yaml.safe_load((ROOT / "templates/base.yaml").read_text())["rule-providers"]
+        spec = dict(self.spec, min_retained_percent=0, rule_providers={
+            k: {"type": "inline", "behavior": "domain", "payload": ["example.org"]} for k in providers
+        })
+        self.call("PUT", "/profiles/personal", spec)
+        cached = {"203.0.113.1": {"checked_at": int(time.time()), "result": {"detections": {"risk": 0}}}}
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO control_meta VALUES('proxycheck',?)",
+                       (self.store.cipher.encrypt(json.dumps(cached).encode()),))
+            db.execute("UPDATE sources SET secret=?", (self.store.cipher.encrypt((url + "/source").encode()),))
+        job = self.call("POST", self.link + "/refresh")
+        spawn = subprocess.Popen
+
+        def local_probe(*args, **kwargs):
+            kwargs["env"]["RUBYOPT"] += " -r" + str(fixture)
+            return spawn(*args, **kwargs)
+
+        with patch("worker.subprocess.Popen", local_probe):
+            self.assertTrue(run_once(self.store))
+        result = self.call("GET", "/jobs/" + job["job"])
+        self.assertEqual(result["state"], "done", result)
+        self.assertEqual(result["result"]["preferred"]["purity"], 96.4)
+        with self.store.transaction(False) as db:
+            cached = db.execute("SELECT value FROM control_meta WHERE name LIKE 'source:%'").fetchone()[0]
+            self.assertNotIn(b"Tokyo", cached)
+            self.assertEqual(len(json.loads(self.store.cipher.decrypt(cached))["nodes"]), 2)
+        current = yaml.safe_load(self.download())
+        self.assertEqual(len(current["proxies"]), 1)
+        self.assertIn("JP Tokyo", current["proxies"][0]["name"])
+        self.assertNotIn("external-controller", current)
+
+    def test_v1_client_compatibility(self):
+        config = self.path / "subscription-server.json"
+        config.write_text(json.dumps(dict(url=self.origin, key=self.old.authorization.decode().split()[1])))
+        def cli(*args):
+            return json.loads(subprocess.check_output([ROOT / "bin/mihomo-pilot", "subscription",
+                              *args, "--json", "--state-dir", self.path], env=dict(os.environ, HOME=str(self.path))))
+        self.assertEqual(cli("list")[0]["id"], self.id)
+        self.assertEqual(cli("url", self.id)["url"], self.url)
+        target = self.path / "export.yaml"
+        cli("export", self.id, "-o", target)
+        self.assertEqual(target.read_text(), self.original)
+
+
+if __name__ == "__main__":
+    unittest.main()

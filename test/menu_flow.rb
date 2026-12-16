@@ -35,6 +35,9 @@ Dir.mktmpdir('pilot-flow-') do |dir|
       end
     when '/204' then res.status = 204
     when '/rules' then res.body = "sample.example.org\n"
+    when '/ippure'
+      next res.status = 503 if File.exist?(File.join(dir, 'ippure-offline'))
+      res.body = JSON.generate(ip: '203.0.113.9', countryCode: 'JP', fraudScore: 50, isResidential: false, isBroadcast: true)
     when '/trace' then res.body = "ip=203.0.113.9\n"
     when '/ai' then res.body = 'ok'
     else res.status = 404
@@ -49,14 +52,15 @@ Dir.mktmpdir('pilot-flow-') do |dir|
   File.write(File.join(state, 'menu-settings.json'), JSON.generate(core: core))
   reputation = {'203.0.113.9' => {checked_at: Time.now.to_i, result: {location: {country_code: 'JP'}, detections: {risk: 2}}}}
   File.write(File.join(state, 'cache/proxycheck.json'), JSON.generate(reputation))
-  # Route the two fixed third-party probe URLs to the local HTTP fixture.
+  # Route the fixed third-party probe URLs to the local HTTP fixture.
   fixture = File.join(dir, 'fixture.rb')
   File.write(fixture, <<~CODE)
     TracePoint.new(:call) do |event|
       next unless event.method_id == :run_pipeline
       event.disable
-      [:AI_TEST_URL, :EXIT_IP_URL].each { |key| Object.send(:remove_const, key) }
+      [:AI_TEST_URL, :EXIT_IP_URL, :IPPURE_URL].each { |key| Object.send(:remove_const, key) }
       Object.const_set(:AI_TEST_URL, '#{url}/ai')
+      Object.const_set(:IPPURE_URL, '#{url}/ippure')
       Object.const_set(:EXIT_IP_URL, '#{url}/trace')
     end.enable
   CODE
@@ -74,7 +78,7 @@ Dir.mktmpdir('pilot-flow-') do |dir|
         end
       end
     end
-    env = {'HOME' => dir, 'TERM' => 'xterm-256color', 'OFFERPILOT_API_PORT' => controller_port.to_s,
+    env = {'PILOT_MENU' => 'advanced', 'HOME' => dir, 'TERM' => 'xterm-256color', 'OFFERPILOT_API_PORT' => controller_port.to_s,
            'OFFERPILOT_API_SECRET' => nil, 'RUBYOPT' => "-r#{fixture}", 'OFFERPILOT_TEST_URL' => "#{url}/204"}
     PTY.spawn(env, File.join(project, 'bin/mihomo-pilot')) do |r,w,pid|
       r.winsize = [32, 100]
@@ -106,7 +110,7 @@ Dir.mktmpdir('pilot-flow-') do |dir|
         wait.call('Esc 返回'); send_key.call("\r")
         wait.call('普通可用节点'); wait.call('Esc 返回'); send_key.call('1')
         wait.call('Esc 返回'); send_key.call('1')
-        wait.call('Ai 结果：已入选'); wait.call('按回车继续'); send_key.call("\n")
+        wait.call('Ai 结果：首选 · Ai 推荐分 81.52'); wait.call('按回车继续'); send_key.call("\n")
         wait.call('Esc 返回'); send_key.call("\e")
         wait.call('Esc 返回'); send_key.call("\r")
         wait.call('已生成并加载'); wait.call('按回车继续'); send_key.call("\n")
@@ -128,6 +132,9 @@ Dir.mktmpdir('pilot-flow-') do |dir|
     raise '同步摘要错误' unless summary['sync'] && summary['last'].values_at('passed','ai','loaded') == [1,1,true]
     ai = JSON.parse(Net::HTTP.new('127.0.0.1', controller_port, nil).get('/proxies/Ai').body)
     raise '控制器未应用生成的节点' unless ai['all'] == target['proxies'].map { |p| p['name'] }
+    detail = summary.fetch('detection').fetch('details').first
+    raise '评分来源未保存' unless detail.values_at('ippure_risk', 'proxycheck_risk', 'residential', 'broadcast') == [50, 2, false, true]
+    raise '双源评分错误' unless ai['all'].first.end_with?('【纯净度 69.2/100】')
     raise '应用预演时重新拉取了订阅' unless requests.count('/sub') == 1
     binary = File.join(project, 'bin/mihomo-pilot')
     PTY.spawn(env.merge('TERM' => 'dumb'), binary) do |r,w,pid|
@@ -230,10 +237,13 @@ Dir.mktmpdir('pilot-flow-') do |dir|
     end
     # An Ai-sourced custom group still exists; make the exit non-JP to verify
     # that an empty Ai candidate list cannot block unrelated groups.
+    FileUtils.touch(File.join(dir, 'ippure-offline'))
     reputation['203.0.113.9'][:result][:location][:country_code] = 'US'
     File.write(File.join(state, 'cache/proxycheck.json'), JSON.generate(reputation))
     cli.call(['sync', '--core', core])
     loaded = YAML.load_file(target_path)
+    File.delete(File.join(dir, 'ippure-offline'))
+    raise '单源回退失败' unless requests.include?('/trace') && loaded['proxies'].first['name'].end_with?('【纯净度 98/100】')
     app = loaded['proxy-groups'].find { |g| g['name'] == '应用代理' }
     raise '默认组未按编辑后的策略加载' unless app['type'] == 'select' && app['proxies'].size == 1 && app['proxies'] != ['REJECT']
     raise '已删除的默认组仍存在' if loaded['proxy-groups'].any? { |g| %w[Ai Final].include?(g['name']) }
@@ -279,6 +289,21 @@ Dir.mktmpdir('pilot-flow-') do |dir|
             raise '远程规则集不应包含本机缓存路径' if profile['rule-providers']['apple_domain'].key?('path')
             entries = JSON.parse(http.get(api, admin).body)
             raise '列表不应包含订阅令牌' unless entries.size == 1 && !entries.first.key?('token')
+
+            # Default menu must still work with a V1-only server.
+            PTY.spawn(env.merge('PILOT_MENU' => nil, 'TERM' => 'dumb'), binary) do |input, output, child|
+              raise '缺少极简菜单' unless input.expect('3. 导出订阅文件', 5)
+              output.puts '3'
+              raise '没有导出提示' unless input.expect('输入路径', 5)
+              exported = File.join(dir, 'download.yaml')
+              output.puts exported
+              raise '没有完成导出' unless input.expect('已导出', 5)
+              raise '导出内容变化' unless File.binread(exported) == first.body.b
+              output.puts
+              output.puts '0'
+              input.read rescue nil
+              Process.wait(child)
+            end
 
             bad_template = Marshal.load(Marshal.dump(base))
             bad_template['rule-providers']['apple_domain'] = {'type' => 'file', 'behavior' => 'domain', 'path' => './local-rules.yaml'}
@@ -365,6 +390,17 @@ Dir.mktmpdir('pilot-flow-') do |dir|
         process.join
       end
     end
+    # Worker mode uses the same real kernel and isolated test endpoints.
+    worker_state = File.join(dir, 'worker-state')
+    FileUtils.mkdir_p(File.join(worker_state, 'cache'))
+    FileUtils.cp(File.join(state, 'cache/proxycheck.json'), File.join(worker_state, 'cache'))
+    FileUtils.cp(File.join(state, 'subscriptions.json'), worker_state)
+    FileUtils.cp(File.join(state, 'base.yaml'), worker_state)
+    args = [binary, 'engine', '--core', core, '--state-dir', worker_state, '--home', worker_state]
+    _, status = Open3.capture2e(env, *args, stdin_data: '{}')
+    raise '后台引擎未能生成订阅' unless status.success? && File.file?(File.join(worker_state, 'result.yaml'))
+    _, status = Open3.capture2e(env, *args, stdin_data: JSON.generate(exclude_keywords: ['Tokyo']))
+    raise '过滤全部节点时仍发布' if status.success?
     # Offline sources retain the last downloaded bytes; current health is always measured.
     require 'digest'
     cache = File.join(state, 'cache', Digest::SHA256.hexdigest("#{url}/sub") + '.json')

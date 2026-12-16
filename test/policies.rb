@@ -5,6 +5,7 @@ require 'digest'
 require 'uri'
 require 'tmpdir'
 require 'fileutils'
+require_relative '../lib/ip_reputation'
 require_relative '../lib/profile'
 require_relative '../lib/saved_profiles'
 require_relative '../lib/run_state'
@@ -92,5 +93,67 @@ class PolicyTest < Minitest::Test
     path = File.join(@dir, 'job.plist')
     File.write(path, xml)
     assert system('/usr/bin/plutil', '-lint', path, out: File::NULL) if RUBY_PLATFORM.include?('darwin')
+  end
+end
+
+class IpReputationTest < Minitest::Test
+  def test_weighting_and_fallback
+    pc = {'detections' => {'risk' => 0}}
+    ip = {'fraudScore' => 50, 'countryCode' => 'jp'}
+    assert_equal 70, IpReputation.combine(ip, pc)[:purity]
+    assert_equal 100, IpReputation.combine({'fraudScore' => -1}, pc)[:purity]
+    assert_equal 50, IpReputation.combine(ip, {})[:purity]
+    assert_equal 'JP', IpReputation.combine(ip, {})[:country]
+    assert_nil IpReputation.combine({'fraudScore' => '0'}, {'detections' => {'risk' => 101}})[:purity]
+    assert_equal 0, IpReputation.combine({'fraudScore' => 100}, {})[:purity]
+  end
+
+  def test_ippure_requires_an_exit_address
+    assert_nil IpReputation.parse_ippure('<html>')
+    assert_nil IpReputation.parse_ippure('{"ip":"999.1.1.1","fraudScore":0}')
+    assert_nil IpReputation.parse_ippure('{"ip":"192.0.2.1/24"}')
+    assert_equal '2001:db8::1', IpReputation.parse_ippure('{"ip":"2001:db8:0::1"}').first
+  end
+end
+
+require_relative '../lib/ai_ranking'
+
+class AiRankingTest < Minitest::Test
+  def rank(*nodes)
+    reputation = nodes.map { |name, _, _, purity, country| [name, {purity: purity, country: country || 'JP'}] }.to_h
+    AiRanking.rank(nodes.map { |node| node.first(3) }, reputation)
+  end
+
+  def test_japan_sample
+    rows = rank(['E1', 3, 432, 72.4], ['E2', 3, 1903, 96.4],
+                ['E3', 3, 596, 59.8], ['E4', 3, 1739, 46])
+    assert_equal %w[E2 E1 E3 E4], rows.map { |r| r[:name] }
+    assert_equal [90.11, 83.44, 73.13, 60.08], rows.map { |r| r[:score].round(2) }
+    assert_equal ['首选', '备用', '备用 · 纯净度偏低', '备用 · 纯净度偏低'], rows.map { |r| r[:status] }
+  end
+
+  def test_configurable_ai_policy
+    rows = [['east', 3, 900], ['west', 3, 50]]
+    facts = {'east' => {country: 'JP', purity: 90}, 'west' => {country: 'US', purity: 72}}
+    policy = {'countries' => %w[JP US], 'weights' => {'purity' => 10, 'connectivity' => 10, 'latency' => 80}}
+    assert_equal 'west', AiRanking.rank(rows, facts, policy).first[:name]
+    assert_equal 'east', AiRanking.rank(rows, facts, policy.merge('min_purity' => 80)).first[:name]
+    assert_equal 'east', AiRanking.rank(rows, facts).first[:name]
+  end
+
+  def test_thresholds_override_score
+    rows = rank(['partial', 2, 10, 100], ['slow', 3, 3001, 100], ['pass', 3, 3000, 60])
+    assert_equal 'pass', rows.first[:name]
+    assert_operator rows.first[:score], :<, rows.last[:score]
+    assert_includes rows[1][:status], '延迟过高'
+    assert_includes rows[2][:status], '探测未全通过'
+  end
+
+  def test_fallback_and_exclusions
+    rows = rank(['unknown', 3, 0, nil], ['low', 3, 100, 45], ['failed', 0, nil, 100], ['US', 3, 1, 100, 'US'])
+    assert_equal %w[unknown low], rows.map { |r| r[:name] }
+    assert_equal '降级首选 · 纯净度未知', rows.first[:status]
+    assert_equal 70, rows.first[:score]
+    assert_empty rank(['failed', 0, nil, 100])
   end
 end
