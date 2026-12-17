@@ -322,15 +322,19 @@ def healthy_nodes(nodes)
     raise '候选节点配置无法通过内核校验，请检查订阅格式和内核支持的协议' unless status.success?
     pid = Process.spawn(mihomo_core, '-d', dir, '-f', path, out: File::NULL, err: File::NULL)
     begin
+      # The controller can answer /version before it registers the test proxies.
       ready = false
       50.times do
         begin
-          api(port, :get, '/version'); ready = true; break
-        rescue
-          sleep 0.1
+          registered = api(port, :get, '/proxies').fetch('proxies', {})
+          ready = nodes.all? { |node| registered.key?(node.fetch('name')) }
+          break if ready
+        rescue IOError, SystemCallError, Timeout::Error, JSON::ParserError, RuntimeError
+          # The controller is still starting.
         end
+        sleep 0.1
       end
-      raise '测试内核启动失败' unless ready
+      raise '测试内核未能加载全部候选节点' unless ready
       queue = Queue.new
       nodes.each { |node| queue << node }
       passed = Queue.new
