@@ -30,8 +30,8 @@ bash install.sh
 **npm 发行版**。从 0.1.0-beta.6 起，新用户可运行 `npx mihomo-pilot@next setup` 安装预发布版。向导会将临时包安装到 npm 全局目录，避免 MCP 随 npx 缓存清除而失效。已有当前版 CLI 时直接运行 `mihomo-pilot setup`。单独执行 npm install 不会更改 Agent 配置。
 
 1. 确认终端显示的服务器。首次默认使用 `https://mihomo.offerpilot.life`，之后沿用当前地址。自建服务可运行 `mihomo-pilot setup --server https://sub.example.com`，源码安装也支持相同参数。
-2. 在本机终端粘贴管理员私下提供的一把 API 密钥。输入隐藏，留空取消。向导通过只读接口验证并识别权限，成功后存入钥匙串。不要把密钥发到聊天、放进命令行或写入 MCP 配置。
-3. 操作密钥只配置普通用户菜单。管理密钥启用管理员菜单权限，并列出检测到的 Agent。输入 `codex`、`claude` 或用逗号分隔，回车选择全部，0 跳过。向导安装所选 [Skill](skills/mihomo-pilot/SKILL.md) 并注册用户级 stdio MCP。已有其他来源的同名配置会保留。
+2. 升级安装会先验证旧配置并迁移到钥匙串。已有密钥可回车沿用，输入 1 更换，输入 0 取消向导。首次接入时，在本机终端粘贴管理员私下提供的一把 API 密钥。输入隐藏，留空取消。向导通过只读接口验证并识别权限，成功后存入钥匙串。不要把密钥发到聊天、放进命令行或写入 MCP 配置。
+3. 操作密钥只配置普通用户菜单。管理密钥启用管理员菜单权限，并检查本机的 Codex 和 Claude Code。已接入当前安装的 MCP 和 Skill 会提示并跳过。只列出尚需接入或补装的 Agent，全部就绪时直接结束。输入 `codex`、`claude` 或用逗号分隔，回车选择全部，0 跳过。向导安装所选 [Skill](skills/mihomo-pilot/SKILL.md) 并注册用户级 stdio MCP。已有其他来源的同名配置会保留。
 4. 新开 Agent 会话，试试“检查 Mihomo Pilot 服务并列出订阅，不显示下载链接”。日常使用只需运行 `mihomo-pilot`。
 
 | 密钥 | 适用对象 | 权限 |

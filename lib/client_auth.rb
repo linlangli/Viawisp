@@ -88,6 +88,25 @@ module PilotClientAuth
     end
   end
 
+  def setup_access(origin)
+    settings = access_settings
+    return login_access(origin, nil) unless publishing_origin(settings.fetch('url')) == origin
+
+    role = menu_role(settings)
+    unless keychain_access(origin, role, :exists)
+      role = 'admin'
+      return login_access(origin, nil) unless keychain_access(origin, role, :exists)
+    end
+    warn "#{origin} · 已有#{role == 'admin' ? '管理' : '操作'}密钥。回车沿用，1 输入新密钥，0 取消。"
+    choice = STDIN.gets&.strip
+    return login_access(origin, nil) if choice == '1'
+    raise '已取消，未保存。' unless choice == ''
+    with_auth_lock do
+      raise '配置已变化，请重新运行安装向导。' unless publishing_settings == settings
+      save_access(origin, keychain_access(origin, role, :read), role, setup: true)
+    end
+  end
+
   def login_access(origin, role)
     raise '角色必须为 operator 或 admin。' if role && !ROLES.include?(role)
     raise '请在终端中输入密钥。' unless STDIN.tty?

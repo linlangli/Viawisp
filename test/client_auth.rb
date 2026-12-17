@@ -100,18 +100,27 @@ class ClientAuthTest < Minitest::Test
     assert_match(/auth login admin/, command('doctor', success: false)['error'])
   end
 
-  def wizard(key = nil, success: true)
+  def wizard(key = nil, success: true, skipped: false)
     args = key ? ['setup', '--server', @origin] : ['uninstall']
     PTY.spawn(@env, CLI, *args) do |r, w, pid|
       if key
-        assert r.expect('回车取消', 5)
+        prompt = r.expect(/回车沿用|回车取消/, 5)
+        assert prompt
+        if prompt.first.include?('回车沿用')
+          w.puts '1'
+          assert r.expect('回车取消', 5)
+        end
         w.puts key
       end
-      if key == @admin || !key
+      if skipped
+        assert r.expect('MCP 和 Skill 已安装，跳过安装。', 5)
+        w.puts '0'
+      elsif key == @admin || !key
         assert r.expect('0 跳过', 5)
         w.puts
       end
       output = r.read
+      refute_includes output, '选择要接入' if skipped
       refute_includes output, key if key
       Process.wait(pid)
       assert_equal success, $?.success?, output
@@ -144,7 +153,13 @@ class ClientAuthTest < Minitest::Test
     wizard(@operator)
     refute File.exist?(skill)
     refute File.exist?(mcp)
-    2.times { wizard(@admin) }
+    wizard(@admin)
+    wizard(@admin, skipped: true)
+    File.unlink(skill)
+    wizard(@admin)
+    assert File.file?(File.join(skill, 'SKILL.md'))
+    File.unlink(mcp)
+    wizard(@admin)
     assert File.file?(File.join(skill, 'SKILL.md'))
     assert_equal 'admin', JSON.parse(File.read(@file))['menu_role']
     assert File.file?(mcp)
@@ -154,6 +169,25 @@ class ClientAuthTest < Minitest::Test
     File.write(mcp, '{"transport":{"type":"http"}}')
     wizard(@admin, success: false)
     assert_equal 'http', JSON.parse(File.read(mcp)).dig('transport', 'type')
+  end
+
+  def test_setup_migrates_and_reuses_admin_without_reentry
+    FileUtils.mkdir_p(@state)
+    File.write(@file, JSON.generate(url: @origin, key: @admin))
+    2.times do
+      PTY.spawn(@env, CLI, 'setup') do |r, w, pid|
+        assert r.expect('回车沿用', 5)
+        w.puts
+        assert r.expect('密钥权限验证通过', 5)
+        w.puts '0'
+        refute_includes r.read, @admin
+        Process.wait(pid)
+        assert $?.success?
+      end
+      settings = JSON.parse(File.read(@file))
+      refute settings.key?('key')
+      assert_equal 'admin', settings['menu_role']
+    end
   end
 
   def test_migration_failure_and_scope

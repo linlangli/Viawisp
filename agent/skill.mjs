@@ -9,9 +9,9 @@ const roots = {
   agents: join(homedir(), '.agents'),
   claude: resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'))
 }
-if (!['install', 'remove'].includes(action) ||
+if (!['install', 'remove', 'status'].includes(action) ||
     !['agents', 'claude', 'all'].includes(target) || extra.length) {
-  console.error('mihomo-pilot skill install|remove [agents|claude|all]')
+  console.error('mihomo-pilot skill install|remove|status [agents|claude|all]')
   process.exit(1)
 }
 
@@ -25,6 +25,10 @@ function update(root) {
     if (error.code !== 'ENOENT') throw error
   }
   if (link && resolve(parent, link) !== source) throw new Error('已存在其他链接')
+  if (action === 'status') {
+    console.log(link ? 'installed' : 'missing')
+    return
+  }
   if (action === 'remove') {
     if (link) unlinkSync(dest)
   } else if (!link) {

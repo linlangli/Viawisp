@@ -4,6 +4,7 @@ module PilotSetup
   extend self
   NAME = 'mihomo-pilot'
   CLI = File.expand_path('../bin/mihomo-pilot', __dir__)
+  SKILL_TOOL = File.expand_path('../agent/skill.mjs', __dir__)
   CLIENTS = {'codex' => 'agents', 'claude' => 'claude'}.freeze
 
   def installed?(name)
@@ -48,6 +49,15 @@ module PilotSetup
     path && File.identical?(path, CLI) ? :ours : :other
   end
 
+  def integration_ready?(client)
+    return false unless registration(client) == :ours
+    out, status = Open3.capture2('node', SKILL_TOOL, 'status', CLIENTS.fetch(client))
+    status.success? && out.strip == 'installed'
+  rescue JSON::ParserError, KeyError, RuntimeError, SystemCallError
+    # Let change report the error only if the user selects this client.
+    false
+  end
+
   def change(client, remove)
     state = registration(client)
     raise "#{client} 已有其他同名 MCP，已保留。" if state == :other
@@ -59,7 +69,7 @@ module PilotSetup
       raise "#{client} MCP 配置失败。" unless system(*args)
       raise "#{client} MCP 配置验证失败。" unless registration(client) == (remove ? :missing : :ours)
     end
-    ok = system('node', File.join(__dir__, '../agent/skill.mjs'), remove ? 'remove' : 'install', CLIENTS.fetch(client))
+    ok = system('node', SKILL_TOOL, remove ? 'remove' : 'install', CLIENTS.fetch(client))
     raise "#{client} Skill 配置失败，请检查同名路径。" unless ok
     puts "#{client} · MCP 和 Skill 已#{remove ? '移除' : '就绪'}"
   end
@@ -71,7 +81,7 @@ module PilotSetup
     remove = command == 'uninstall'
     unless remove
       origin = publishing_origin(server || publishing_settings.fetch('url'))
-      role = login_access(origin, nil)
+      role = setup_access(origin)
       puts '密钥权限验证通过，已存入 macOS 钥匙串。'
       return puts '普通用户模式已就绪。运行 mihomo-pilot 打开菜单。' if role == 'operator'
       return puts '已接入 v1 服务，升级到 v2 后可启用 Agent 管理。' if publishing_settings['v1']
@@ -79,6 +89,14 @@ module PilotSetup
     clients = CLIENTS.keys.select { |name| installed?(name) }
     if clients.empty?
       return puts "未检测到 Codex 或 Claude Code CLI。可手动配置 stdio 命令 #{CLI} mcp。"
+    end
+    unless remove
+      clients.reject! do |client|
+        next false unless integration_ready?(client)
+        puts "#{client} · MCP 和 Skill 已安装，跳过安装。"
+        true
+      end
+      return if clients.empty?
     end
     puts "选择要#{remove ? '移除' : '接入'}的 Agent（#{clients.join(', ')}）。输入名称，多个用逗号分隔，回车全部，0 跳过。"
     input = STDIN.gets&.strip
