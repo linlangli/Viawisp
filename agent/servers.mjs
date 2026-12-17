@@ -17,7 +17,7 @@ const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 
 export function bundle() {
   const files = JSON.parse(load('package.json')).files.filter(path => path.endsWith('.rb'))
-  files.push('package.json', 'bin/mihomo-pilot', 'templates/base.yaml',
+  files.push('package.json', 'bin/viawisp.rb', 'templates/base.yaml',
     'server/requirements.txt', ...['control', 'worker', 'subscriptions', 'web', 'maintenance'].map(n => 'server/' + n + '.py'),
     ...['Dockerfile', 'compose.yaml', 'external.yaml', 'Caddyfile', 'Caddyfile.ip'].map(n => 'server/compose/' + n))
   return Object.fromEntries(files.map(path => [path, load(path)]))
@@ -84,7 +84,7 @@ export function registerServers(server, run) {
 
   for (const [action, description] of Object.entries({
     deploy: '部署新实例。可选 external 使用已有反代。已有旧实例请改用 server_migrate',
-    migrate: '将已停用的同域名 Mihomo Pilot v2 复制到新卷，复用 Nginx，保留密钥、订阅地址和任务计划',
+    migrate: '将已停用的同域名 systemd v2 服务 复制到新卷，复用 Nginx，保留密钥、订阅地址和任务计划',
     upgrade: '备份后升级当前 Viawisp Compose 实例，保留数据卷和密钥',
     backup: '在当前 Viawisp 主机生成私有数据库快照',
     restore: '短暂停服并恢复指定快照，拒绝改变订阅令牌集合'

@@ -48,7 +48,7 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           registry-url: https://registry.npmjs.org
       - run: npm install --global npm@11.11.0
-      - run: ruby -c bin/mihomo-pilot && ./bin/viawisp --version
+      - run: ruby -c bin/viawisp.rb && ./bin/viawisp --version
       - run: npm pack --dry-run
       - name: Publish to npm
         run: |

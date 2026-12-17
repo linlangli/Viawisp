@@ -1,12 +1,14 @@
 {
   "name": "viawisp",
   "version": "0.1.0-beta.7",
-  "description": "Viawisp — Agent-native, self-hosted subscription management for Codex and Claude Code",
+  "description": "通过 Codex 或 Claude Code 管理自托管的 Mihomo 订阅，自动检测节点、按策略分组并定时更新固定订阅链接。",
+  "homepage": "https://github.com/linlangli/Viawisp#readme",
+  "bugs": "https://github.com/linlangli/Viawisp/issues",
   "bin": {
     "viawisp": "bin/viawisp"
   },
   "files": [
-    "bin/mihomo-pilot",
+    "bin/viawisp.rb",
     "lib/engine.rb",
     "lib/remote.rb",
     "lib/ai_ranking.rb",
@@ -27,6 +29,7 @@
     "lib/keychain.rb",
     "templates/base.yaml",
     "README.md",
+    "server/README.md",
     "agent/*.mjs",
     "agent/*.sh",
     "agent/proxy.py",
@@ -48,13 +51,15 @@
   "keywords": [
     "viawisp",
     "mcp",
-    "agent",
+    "codex",
+    "claude-code",
+    "self-hosted",
     "mihomo",
     "subscriptions"
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/linlangli/mihomo-pilot.git"
+    "url": "git+https://github.com/linlangli/Viawisp.git"
   },
   "publishConfig": {
     "access": "public"

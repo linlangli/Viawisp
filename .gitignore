@@ -3,3 +3,13 @@ __pycache__/
 .venv/
 
 node_modules/
+
+# Personal subscription sources, server settings and generated profiles
+subscriptions.json
+subscription-server.json
+publication-profiles.json
+policies.json
+groups.json
+base.yaml
+!templates/base.yaml
+result.yaml

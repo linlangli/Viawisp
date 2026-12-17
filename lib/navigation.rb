@@ -115,7 +115,7 @@ module PilotNavigation
       right = labels
       heading, *notes = title.split("\n")
     end
-    header = ["\e[1;36mMihomo Pilot\e[0m", clipped(@home_status, cols - 1), '─' * (cols - 1)]
+    header = ["\e[1;36mViawisp\e[0m", clipped(@home_status, cols - 1), '─' * (cols - 1)]
     notes = notes.flat_map { |n| TerminalTable.wrap(n.gsub(/[[:cntrl:]]/, ' '), right_width) }
     room = rows - header.size - 3 - help_lines.size
     notes = notes.first([room - 3, 0].max)

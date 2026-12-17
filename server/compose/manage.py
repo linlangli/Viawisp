@@ -15,8 +15,17 @@ import subprocess
 import sys
 import tempfile
 
-LEGACY_ENV = Path("/etc/mihomo-pilot-subscriptions")
-LEGACY_DB = Path("/var/lib/mihomo-pilot-subscriptions/subscriptions.sqlite3")
+# A systemd installation can predate the Viawisp rename. Never mix its
+# credentials or services with those from a second installation.
+def systemd_paths(name):
+    return (Path(f"/etc/{name}-subscriptions"),
+            Path(f"/var/lib/{name}-subscriptions/subscriptions.sqlite3"))
+
+
+SYSTEMD_INSTALLS = [name for name in ("viawisp", "mihomo-pilot")
+                    if any(path.exists() for path in systemd_paths(name))]
+SYSTEMD_NAME = SYSTEMD_INSTALLS[0] if SYSTEMD_INSTALLS else "viawisp"
+LEGACY_ENV, LEGACY_DB = systemd_paths(SYSTEMD_NAME)
 SITES = Path("/etc/nginx/sites-enabled")
 UPSTREAMS = (8765, 8766)
 PROJECT = "viawisp"
@@ -46,6 +55,8 @@ def compose(release, *args, **kwargs):
 
 
 def legacy_ready(domain):
+    if len(SYSTEMD_INSTALLS) > 1:
+        return "multiple_systemd_installations"
     site = SITES / domain
     if not site.is_file():
         return "legacy_site_missing"
@@ -55,7 +66,7 @@ def legacy_ready(domain):
     ):
         return "legacy_site_mismatch"
     for unit in ("subscriptions.service", "control.service", "worker.service", "schedule.timer", "schedule.service"):
-        status = subprocess.check_output(["systemctl", "show", "mihomo-pilot-" + unit,
+        status = subprocess.check_output(["systemctl", "show", SYSTEMD_NAME + "-" + unit,
                                           "-p", "ActiveState", "-p", "UnitFileState"], text=True).splitlines()
         if "ActiveState=inactive" not in status or not set(status).intersection(
             {"UnitFileState=disabled", "UnitFileState=static", "UnitFileState=masked"}

@@ -45,7 +45,7 @@ def engine(spec, sources, validate_only=False, store=None):
             files["policies"] = spec["groups"]
         for name, value in files.items():
             (state / (name + ".json")).write_text(json.dumps(value))
-        command = ["ruby", str(ROOT / "bin/mihomo-pilot"), "engine", "--state-dir", work,
+        command = ["ruby", str(ROOT / "bin/viawisp.rb"), "engine", "--state-dir", work,
                    "--home", work, "--core", os.getenv("MIHOMO_CORE", "/usr/local/bin/mihomo")]
         env = {k: os.environ[k] for k in ("PATH", "LANG", "PROXYCHECK_API_KEY", "SSL_CERT_FILE") if k in os.environ}
         env.update(HOME=work, LANG="C.UTF-8", RUBYOPT="-EUTF-8:UTF-8")

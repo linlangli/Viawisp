@@ -12,7 +12,7 @@ RUN set -eu; case "$TARGETARCH" in \
     echo "$sha  /tmp/core.gz" | sha256sum -c -; gzip -dc /tmp/core.gz > /usr/local/bin/mihomo; \
     chmod 755 /usr/local/bin/mihomo; rm /tmp/core.gz
 COPY package.json ./
-COPY bin/mihomo-pilot bin/
+COPY bin/viawisp.rb bin/
 COPY lib/ lib/
 COPY templates/base.yaml templates/
 COPY server/*.py server/

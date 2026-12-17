@@ -25,28 +25,28 @@ include PilotSubscriptionPublishing
 include PilotProfile
 
 HELP = <<~TEXT
-  mihomo-pilot  更新订阅、查看地址、导出文件
-  mihomo-pilot auth login|logout operator|admin [--server HTTPS_URL]
-  mihomo-pilot setup [--server HTTPS_URL]  验证密钥并按权限配置 Agent
-  mihomo-pilot uninstall  移除本安装的 Agent 集成
-  mihomo-pilot auth status|migrate  查看本机接入状态或迁移旧密钥到钥匙串
-  mihomo-pilot mcp  启动本地 stdio MCP 服务
-  mihomo-pilot skill install|remove [agents|claude|all]  管理 Agent Skill
-  mihomo-pilot advanced  打开原有高级管理菜单
-  mihomo-pilot source list | apply --file FILE | remove ID
-  mihomo-pilot profile list | get ID | validate --file FILE | apply --file FILE | preview ID [--wait]
-  mihomo-pilot profile migrate LOCAL_ID [--dry-run]
-  mihomo-pilot subscription list | create --profile ID --name NAME | bind ID --profile PROFILE | unbind ID
-  mihomo-pilot subscription update ID|--all [--wait] | url ID | export ID -o FILE
-  mihomo-pilot job status ID | history list ID | rollback ID --version N | doctor
-  mihomo-pilot sub add|edit|remove NAME [--state-dir DIR]
-  mihomo-pilot sub list [--state-dir DIR]
-  mihomo-pilot build [-o FILE] [--core FILE] [--state-dir DIR] [--home DIR]
-  mihomo-pilot sync [--core FILE] [--state-dir DIR] [--home DIR] [--dry-run]
+  viawisp  更新订阅、查看地址、导出文件
+  viawisp.rb auth login|logout operator|admin [--server HTTPS_URL]
+  viawisp.rb setup [--server HTTPS_URL]  验证密钥并按权限配置 Agent
+  viawisp.rb uninstall  移除本安装的 Agent 集成
+  viawisp.rb auth status|migrate  查看本机接入状态或迁移旧密钥到钥匙串
+  viawisp.rb mcp  启动本地 stdio MCP 服务
+  viawisp.rb skill install|remove [agents|claude|all]  管理 Agent Skill
+  viawisp.rb advanced  打开原有高级管理菜单
+  viawisp.rb source list | apply --file FILE | remove ID
+  viawisp.rb profile list | get ID | validate --file FILE | apply --file FILE | preview ID [--wait]
+  viawisp.rb profile migrate LOCAL_ID [--dry-run]
+  viawisp.rb subscription list | create --profile ID --name NAME | bind ID --profile PROFILE | unbind ID
+  viawisp.rb subscription update ID|--all [--wait] | url ID | export ID -o FILE
+  viawisp.rb job status ID | history list ID | rollback ID --version N | doctor
+  viawisp.rb sub add|edit|remove NAME [--state-dir DIR]
+  viawisp.rb sub list [--state-dir DIR]
+  viawisp.rb build [-o FILE] [--core FILE] [--state-dir DIR] [--home DIR]
+  viawisp.rb sync [--core FILE] [--state-dir DIR] [--home DIR] [--dry-run]
 
-  mihomo-pilot publish-refresh [--state-dir DIR] [--home DIR] [--core FILE]
-  mihomo-pilot status [--json] [--state-dir DIR]
-  mihomo-pilot schedule install|remove|status [--minutes N] [--core FILE] [--home DIR] [--state-dir DIR]
+  viawisp.rb publish-refresh [--state-dir DIR] [--home DIR] [--core FILE]
+  viawisp.rb status [--json] [--state-dir DIR]
+  viawisp.rb schedule install|remove|status [--minutes N] [--core FILE] [--home DIR] [--state-dir DIR]
 
   build  生成并校验配置；默认写入当前目录的 profile.yaml。
   sync   校验后加载 ClashX Meta 配置；--dry-run 仅预览。
@@ -102,9 +102,7 @@ if remote || interactive || %w[status schedule publish-refresh].include?(command
 end
 
 ROOT = File.expand_path(options[:home] || '~/.config/clash.meta')
-legacy_state = File.expand_path('~/.config/mihomo-pilot')
-default_state = File.directory?(legacy_state) ? legacy_state : '~/.config/viawisp'
-STATE = File.expand_path(options[:state] || default_state)
+STATE = File.expand_path(options[:state] || PilotClientAuth.default_state)
 TARGET = File.join(ROOT, 'offerpilot.yaml')
 BACKUP = File.join(ROOT, '.offerpilot.previous.yaml')
 DEFAULT_BASE = File.expand_path('../templates/base.yaml', __dir__)
@@ -243,7 +241,7 @@ def run_pipeline(command, output, dry, backup_digest = nil)
     config = published_profile(config)
   end
   data = YAML.dump(config)
-  candidate = File.join(mihomo_root, ".mihomo-pilot-#{Process.pid}.yaml")
+  candidate = File.join(mihomo_root, ".viawisp-#{Process.pid}.yaml")
   begin
     write_private(candidate, data)
     puts "正在校验配置…" if @menu_run
@@ -346,7 +344,7 @@ def execute_pipeline(command, options)
   File.open(File.join(profile_state, 'sync.lock'), File::RDWR | File::CREAT, 0600) do |lock|
     raise '另一个任务正在运行' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
     # Different subscription directories can still target the same active profile.
-    File.open(File.join(mihomo_root, '.mihomo-pilot.lock'), File::RDWR | File::CREAT, 0600) do |home_lock|
+    File.open(File.join(mihomo_root, '.viawisp.lock'), File::RDWR | File::CREAT, 0600) do |home_lock|
       raise '此工作目录正在同步' unless home_lock.flock(File::LOCK_EX | File::LOCK_NB)
       # Older clash_merge installations write the same target using a different lock.
       legacy_state = File.join(mihomo_root, 'scripts', 'clash-cli')
@@ -428,7 +426,9 @@ begin
     end
   end
 rescue => e
-  if remote
+  if %w[setup uninstall].include?(command) && STDOUT.tty? && !options[:json]
+    warn "  #{e.message}"
+  elsif remote
     puts JSON.generate(error: e.instance_of?(RuntimeError) ? e.message : e.class.name)
   else
     warn "错误：#{e.message}"

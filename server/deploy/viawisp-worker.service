@@ -1,0 +1,23 @@
+[Unit]
+Description=Viawisp build worker
+After=viawisp-subscriptions.service
+Requires=viawisp-subscriptions.service
+
+[Service]
+User=viawisp-subscriptions
+DynamicUser=yes
+StateDirectory=viawisp-subscriptions
+StateDirectoryMode=0700
+EnvironmentFile=/etc/viawisp-subscriptions/control.env
+Environment=PILOT_DATA_DIR=/var/lib/viawisp-subscriptions
+WorkingDirectory=/opt/viawisp/current/server
+ExecStart=/opt/viawisp/current/.venv/bin/python worker.py
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

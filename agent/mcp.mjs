@@ -6,7 +6,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 
-const cli = fileURLToPath(new URL('../bin/mihomo-pilot', import.meta.url))
+const cli = fileURLToPath(new URL('../bin/viawisp.rb', import.meta.url))
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
 const server = new McpServer({ name: 'viawisp', version })
 

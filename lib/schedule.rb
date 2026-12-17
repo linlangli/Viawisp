@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 require 'cgi'
 module PilotSchedule
-  LABEL = 'io.mihomo-pilot.sync'
+  LABEL = 'io.viawisp.sync'
   def self.plist(minutes)
     argv = [RbConfig.ruby, File.realpath($PROGRAM_NAME), 'sync', '--core', CORE, '--home', ROOT, '--state-dir', STATE]
     strings = argv.map { |arg| "<string>#{CGI.escapeHTML(arg)}</string>" }.join

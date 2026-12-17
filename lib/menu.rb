@@ -9,7 +9,7 @@ class PilotMenu
   include WorkspaceMenu
   include PilotSubscriptionAddressMenu
   include PilotNavigation
-  SETTINGS = File.expand_path('~/.config/mihomo-pilot/menu-settings.json')
+  SETTINGS = File.join(PilotClientAuth.default_state, 'menu-settings.json')
   LABELS = {sync: '立即同步到 Mihomo 应用', preview: '预演并检查配置', build: '导出配置文件',
             subs: '管理订阅', domains: '管理域名分流', history: '查看最近结果与缓存',
             settings: '设置与诊断', groups: '管理策略组', addresses: '订阅地址管理', profiles: '管理配置', add: '添加第一个订阅'}.freeze
@@ -51,7 +51,7 @@ class PilotMenu
     actions = LABELS.keys - [:add]
     actions.unshift(:add) if items.empty?
     default = items.any? && !recent['sync'] ? actions.index(:preview) : 0
-    heading = "Mihomo Pilot\n\n配置 #{saved_profiles.fetch(profile_id)}   订阅 #{items.size} 个   最近成功同步：#{recent['sync'] || '尚未同步'}"
+    heading = "Viawisp\n\n配置 #{saved_profiles.fetch(profile_id)}   订阅 #{items.size} 个   最近成功同步：#{recent['sync'] || '尚未同步'}"
     last = recent['last']
     if last && last.key?('passed')
       heading += "\n最近检测 #{last['time']}   可用 #{last['passed']} / #{last['candidates']}   日本 Ai 候选 #{last['ai']}"

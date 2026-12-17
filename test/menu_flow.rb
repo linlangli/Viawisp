@@ -18,7 +18,7 @@ project = File.expand_path('..', __dir__)
 core = ENV.fetch('MIHOMO_CORE', File.expand_path('~/Library/Application Support/com.metacubex.ClashX.meta/.private_core/com.metacubex.ClashX.ProxyConfigHelper.meta'))
 abort '请通过 MIHOMO_CORE 指定本地 Mihomo 内核' unless File.executable?(core)
 Dir.mktmpdir('pilot-flow-') do |dir|
-  state = File.join(dir, '.config/mihomo-pilot')
+  state = File.join(dir, '.config/viawisp')
   home = File.join(dir, '.config/clash.meta')
   FileUtils.mkdir_p([File.join(state, 'cache'), home])
   controller_port = TCPServer.open('127.0.0.1', 0) { |s| s.addr[1] }
@@ -91,7 +91,7 @@ Dir.mktmpdir('pilot-flow-') do |dir|
     end
     env = {'PILOT_MENU' => 'advanced', 'HOME' => dir, 'TERM' => 'xterm-256color', 'OFFERPILOT_API_PORT' => controller_port.to_s,
            'OFFERPILOT_API_SECRET' => nil, 'RUBYOPT' => "-r#{fixture}", 'OFFERPILOT_TEST_URL' => "#{url}/204"}
-    PTY.spawn(env, File.join(project, 'bin/mihomo-pilot')) do |r,w,pid|
+    PTY.spawn(env, File.join(project, 'bin/viawisp.rb')) do |r,w,pid|
       r.winsize = [32, 100]
       wait = ->(str) { raise "未出现：#{str}" unless r.expect(str, 15) }
       send_key = ->(s) { w.write(s); w.flush }
@@ -147,7 +147,7 @@ Dir.mktmpdir('pilot-flow-') do |dir|
     raise '评分来源未保存' unless detail.values_at('ippure_risk', 'proxycheck_risk', 'residential', 'broadcast') == [50, 2, false, true]
     raise '双源评分错误' unless ai['all'].first.end_with?('【纯净度 69.2/100】')
     raise '应用预演时重新拉取了订阅' unless requests.count('/sub') == 1
-    binary = File.join(project, 'bin/mihomo-pilot')
+    binary = File.join(project, 'bin/viawisp.rb')
     PTY.spawn(env.merge('TERM' => 'dumb'), binary) do |r,w,pid|
       Timeout.timeout(20) do
         wait = ->(s) { raise "未出现：#{s}" unless r.expect(s, 10) }
@@ -450,7 +450,7 @@ Dir.mktmpdir('pilot-flow-') do |dir|
           if running_kernel
             wait.call('同步目标：')
             wait.call('已生成并加载'); wait.call('按回车继续')
-            detected = YAML.load_file(File.join(home, 'mihomo-pilot.yaml'))
+            detected = YAML.load_file(File.join(home, 'viawisp.yaml'))
             raise '控制器地址未保留' unless detected['external-controller'] == base['external-controller']
             raise '客户端原配置被覆盖' unless File.binread(initial) == initial_bytes
           else

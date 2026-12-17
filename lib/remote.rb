@@ -46,11 +46,11 @@ class PilotRemote < PilotMenu
   def wait_for(job)
     return job unless job['job']
     last = nil
-    puts "任务编号 #{job['job']}" if @interactive
+    puts '已提交更新，正在查询进度…' if @interactive
     deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 1200
     loop do
       if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
-        raise "等待超时，任务未取消。请查询 job status #{job['job']}"
+        raise "等待超时，任务未取消。请让 Agent 查询任务 #{job['job']}。"
       end
       result = v2('GET', "jobs/#{identifier(job['job'])}")
       return result unless %w[queued running].include?(result['state'])
@@ -103,6 +103,32 @@ class PilotRemote < PilotMenu
     puts "Viawisp · #{message(error)}"
   end
 
+  def update_subscription(entry)
+    puts "正在更新「#{entry.fetch('name')}」…"
+    job = wait_for(refresh(entry))
+    result = job['result'] || {}
+    case job['state']
+    when 'done'
+      puts '更新成功，订阅地址不变。'
+      if result['passed']
+        cached = Array(result['sources']).count { |source| source['state'] == 'cache' }
+        puts "可用节点 #{result['passed']}  ·  AI 节点 #{result['ai']}  ·  使用缓存的来源 #{cached}"
+      end
+    when 'cancelled'
+      puts '更新已取消。'
+    else
+      reason = case result['error']
+               when 'all_sources_offline' then '所有来源均离线'
+               when 'node_count_guard' then '可用节点数低于保留阈值'
+               when 'inputs_changed' then '检测期间配置发生变化'
+               else '请让 Agent 检查任务状态'
+               end
+      puts "更新失败，#{reason}。"
+    end
+  rescue StandardError => error
+    puts "无法完成更新检查：#{message(error)}"
+  end
+
   def dashboard
     settings = access_settings
     origin = publishing_origin(settings.fetch('url'))
@@ -116,17 +142,20 @@ class PilotRemote < PilotMenu
       [row['name'], row['paused'] == 1 ? '暂停' : row['updated_at'],
        stats['passed'] && "可用 #{stats['passed']}", stats.dig('preferred', 'name')].compact.join(' · ')
     end
-    title = "Viawisp · 我的订阅 · #{origin}\n管理订阅请直接告诉 Agent。"
+    title = "Viawisp · 我的订阅 · #{origin}"
     index = list.length == 1 ? 0 : menu(title, labels, 0, home: true)
     exit unless index
     entry = list[index]
-    action = menu("#{title}\n#{labels[index]}", ['查看订阅地址', '导出订阅文件'], 0, home: list.length == 1)
+    action = menu("#{title}\n#{labels[index]}", ['查看订阅地址', '导出订阅文件', '立即更新订阅'], 0, home: list.length == 1)
     exit if !action && list.length == 1
     case action
     when 0 then show_subscription_address(entry_info(entry))
     when 1
       result = export(entry, ask("导出「#{entry['name']}」到新 YAML 文件，输入路径"))
       puts "已导出 #{result['file']}"
+      pause
+    when 2
+      update_subscription(entry)
       pause
     end
   end

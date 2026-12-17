@@ -11,6 +11,12 @@ if [[ -e "$cli" || -L "$cli" ]] && [[ ! "$cli" -ef ./bin/viawisp ]]; then
   echo "已有其他安装：$cli。请先检查安装来源。" >&2
   exit 1
 fi
-npm ci --ignore-scripts --no-fund --no-audit
-npm install --global --ignore-scripts --no-fund --no-audit .
+if [[ -t 1 && ${TERM:-} != dumb ]]; then
+  printf '  正在安装 Viawisp…\n'
+fi
+npm ci --ignore-scripts --no-fund --no-audit --no-progress --loglevel=error >/dev/null
+npm install --global --ignore-scripts --no-fund --no-audit --no-progress --loglevel=error . >/dev/null
+if [[ -t 1 && ${TERM:-} != dumb ]]; then
+  printf '\033[1A\r\033[2K'
+fi
 exec "$cli" setup "$@"

@@ -105,13 +105,13 @@ module PilotMihomoClients
 
   def sync_path
     return TARGET unless @sync_client
-    path = File.join(mihomo_root, 'mihomo-pilot.yaml')
-    raise '客户端已占用 Mihomo Pilot 的输出路径。' if File.expand_path(@sync_client[:source]) == path ||
+    path = File.join(mihomo_root, 'viawisp.yaml')
+    raise '客户端已占用 Viawisp 的输出路径。' if File.expand_path(@sync_client[:source]) == path ||
       (File.exist?(path) && File.identical?(@sync_client[:source], path))
     path
   end
 
   def sync_backup
-    @sync_client ? File.join(mihomo_root, '.mihomo-pilot.previous.yaml') : BACKUP
+    @sync_client ? File.join(mihomo_root, '.viawisp.previous.yaml') : BACKUP
   end
 end

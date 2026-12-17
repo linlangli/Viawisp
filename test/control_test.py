@@ -277,7 +277,7 @@ end.enable
         config = self.path / "subscription-server.json"
         config.write_text(json.dumps(dict(url=self.origin, key=self.old.authorization.decode().split()[1])))
         def cli(*args):
-            return json.loads(subprocess.check_output([ROOT / "bin/mihomo-pilot", "subscription",
+            return json.loads(subprocess.check_output([ROOT / "bin/viawisp.rb", "subscription",
                               *args, "--json", "--state-dir", self.path], env=dict(os.environ, HOME=str(self.path), RUBYOPT="-r./test/keychain_stub"), cwd=ROOT))
         self.assertEqual(cli("list")[0]["id"], self.id)
         self.assertEqual(cli("url", self.id)["url"], self.url)

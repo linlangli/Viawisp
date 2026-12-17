@@ -72,7 +72,7 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   assert.equal((await call('subscription_remove', {id:'s'})).isError, true)
   assert.equal((await call('auth_status')).structuredContent.result.admin, false)
   assert.equal((await call('doctor')).isError, true)
-  const dir = join(env.HOME, '.config/mihomo-pilot')
+  const dir = join(env.HOME, '.config/viawisp')
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'subscription-server.json'), JSON.stringify({ key, url: 'http://127.0.0.1:' + api.address().port }))
   const profile = { id: 'p', name: '测试', sources: ['a'], ranking: { countries: ['JP'] } }

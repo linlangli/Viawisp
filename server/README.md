@@ -35,7 +35,7 @@ Agent 通过本机 MCP 调用管理工具。用户的服务器承载数据、定
 
 ### 迁移范围与回退
 
-- 仅支持原主机的标准 systemd v2 布局。预检检查 /etc/nginx/sites-enabled/ 下同域名站点、两个旧上游、/etc/mihomo-pilot-subscriptions/ 的凭证文件、/var/lib/mihomo-pilot-subscriptions/subscriptions.sqlite3 及旧服务状态。服务与定时器须停用、无排队或运行中的任务。任一条件不满足时不迁移。自定义路径或纯 v1 数据库需要单独规划。
+- 仅支持原主机的标准 systemd v2 布局。预检检查 /etc/nginx/sites-enabled/ 下同域名站点、两个旧上游、/etc/viawisp-subscriptions/ 的凭证文件、/var/lib/viawisp-subscriptions/subscriptions.sqlite3 及旧服务状态。兼容更名前的目录和服务名，检测到两套安装时停止迁移。服务与定时器须停用、无排队或运行中的任务。自定义路径或纯 v1 数据库需要单独规划。
 - 镜像构建完成后再次检查旧服务。使用 SQLite backup 复制数据库到新实例目录 legacy.sqlite3，在服务器内复制经过格式校验的凭证。镜像构建上下文不包含这些文件。导入新卷前校验数据库完整性、数据密钥和来源解密能力，拒绝覆盖已有数据库。启动前校验 ID 与令牌集合。所有备份均含敏感信息。
 - 不改 Nginx，不启动旧单元。新调度器继承原计划，已到期的任务可能立即运行。连接时先验证 HTTPS 实例标识，再验证管理权限。检查原绑定、历史和下载结果后才算完成。
 - 若需退回，先停止新项目并保留数据卷，确认 8765 和 8766 已释放。对照新旧数据，迁移后产生的变更不会自动写回旧库。经用户确认后恢复旧服务与定时器。不要并行运行两套调度器。

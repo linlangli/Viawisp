@@ -5,12 +5,28 @@ require_relative 'keychain'
 module PilotClientAuth
   ROLES = %w[operator admin].freeze
 
+  def self.default_state
+    current = File.expand_path('~/.config/viawisp')
+    legacy = File.expand_path('~/.config/mihomo-pilot')
+    # Pairing can create viawisp/ssh before an existing client is upgraded.
+    return current unless File.directory?(legacy)
+    return current if %w[subscription-server.json subscriptions.json menu-settings.json].any? do |file|
+      File.file?(File.join(current, file))
+    end
+    legacy
+  end
+
   def keychain_access(origin, role, action, value = nil)
     raise '角色必须为 operator 或 admin。' unless ROLES.include?(role)
     account = "#{role}:#{Digest::SHA256.hexdigest(STATE)}"
     # Preserve existing Keychain item identities, including custom state directories.
     if RUBY_PLATFORM.include?('darwin')
-      return PilotKeychain.access("io.mihomo-pilot:#{origin}", account, action, value)
+      service = "io.viawisp:#{origin}"
+      legacy = "io.mihomo-pilot:#{origin}"
+      if !PilotKeychain.access(service, account, :exists) && PilotKeychain.access(legacy, account, :exists)
+        service = legacy
+      end
+      return PilotKeychain.access(service, account, action, value)
     end
     path = File.join(STATE, 'credentials', Digest::SHA256.hexdigest("#{origin}:#{account}"))
     if File.exist?(path) || File.symlink?(path)
@@ -120,14 +136,14 @@ module PilotClientAuth
     raise '角色必须为 operator 或 admin。' if role && !ROLES.include?(role)
     raise '请在终端中输入密钥。' unless STDIN.tty?
     label = {'admin' => '管理', 'operator' => '操作'}.fetch(role, ' API ')
-    raise '请先运行 mihomo-pilot auth migrate 迁移旧密钥。' if publishing_settings.key?('key')
+    raise '请先让 Agent 执行 auth_migrate 迁移旧密钥。' if publishing_settings.key?('key')
     token = STDIN.noecho do
       warn "#{origin} · 输入服务器#{label}密钥，输入时隐藏，回车取消"
       STDIN.gets.to_s.strip
     end
     raise '已取消，未保存。' if token.empty?
     with_auth_lock do
-      raise '请先运行 mihomo-pilot auth migrate 迁移旧密钥。' if publishing_settings.key?('key')
+      raise '请先让 Agent 执行 auth_migrate 迁移旧密钥。' if publishing_settings.key?('key')
       save_access(origin, token, role, setup: role.nil?)
     end
   end
@@ -142,7 +158,7 @@ module PilotClientAuth
         login_access(origin, role)
       else
         with_auth_lock do
-          raise '请先运行 mihomo-pilot auth migrate。' if publishing_settings.key?('key')
+          raise '请先让 Agent 执行 auth_migrate。' if publishing_settings.key?('key')
           raise '角色必须为 operator 或 admin。' unless ROLES.include?(role)
           keychain_access(origin, role, :delete)
         end

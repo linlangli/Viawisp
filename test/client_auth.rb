@@ -10,7 +10,7 @@ require 'securerandom'
 require 'minitest/autorun'
 
 class ClientAuthTest < Minitest::Test
-  CLI = File.expand_path('../bin/mihomo-pilot', __dir__)
+  CLI = File.expand_path('../bin/viawisp.rb', __dir__)
 
   def setup
     @home = Dir.mktmpdir('pilot-auth-')
@@ -33,6 +33,12 @@ class ClientAuthTest < Minitest::Test
                  when req.path == '/api/v2/sources' && role == :operator
                    res.status = 403
                    '{"detail":"admin_required"}'
+                 when @subscription && req.path == '/api/v2/subscriptions'
+                   JSON.generate([@subscription])
+                 when req.request_method == 'POST' && req.path == '/api/v2/subscriptions/daily/refresh'
+                   '{"job":"refresh1"}'
+                 when req.path == '/api/v2/jobs/refresh1'
+                   JSON.generate(@job_states.shift)
                  else '[]'
                  end
     end
@@ -90,23 +96,57 @@ class ClientAuthTest < Minitest::Test
     assert_match(/Agent/, command('doctor', success: false)['error'])
   end
 
-  def wizard(action = 'setup', success: true, skipped: false)
-    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__), action) do |r, w, pid|
-      if skipped
-        assert r.expect('MCP 和 Skill 已安装，跳过安装。', 5)
-      else
-        assert r.expect('0 跳过', 5)
+  def test_tui_refresh_waits_for_publication
+    login('admin', @admin)
+    login('operator', @operator)
+    @subscription = {id: 'daily', name: '日常', pid: 'default', paused: 0}
+    @job_states = [{state: 'running'}, {state: 'done', result: {passed: 5, ai: 2, sources: [{state: 'cache'}]}},
+                   {state: 'failed', result: {error: 'node_count_guard'}}]
+    @calls.clear
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+      ['可用节点 5', '更新失败，可用节点数低于保留阈值', '已暂停，无法更新'].each_with_index do |expected, index|
+        assert r.expect('立即更新订阅', 5)
+        w.puts '3'
+        assert r.expect('服务器正在检测', 5) if index.zero?
+        assert r.expect(expected, 6)
+        assert r.expect('按回车继续', 5)
+        @subscription[:paused] = 1 if index == 1
         w.puts
       end
-      output = r.read
-      assert_includes output, '帮我部署 Viawisp' if success && action == 'setup'
+      assert r.expect('立即更新订阅', 5)
+      w.puts 'q'
+      r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+    end
+    assert_equal 2, @calls.count { |path, role| path.end_with?('/refresh') && role == :operator }
+    assert_equal 3, @calls.count { |path, _| path.end_with?('/jobs/refresh1') }
+  end
+
+  def wizard(action = 'setup', success: true, skipped: false, keys: "\r")
+    env = @env.merge('TERM' => 'xterm-256color', 'NO_COLOR' => '1')
+    PTY.spawn(env, File.expand_path('../bin/viawisp', __dir__), action) do |r, w, pid|
+      if skipped
+        output = r.read
+        assert_includes output, '已接入'
+        refute_includes output, '空格'
+      else
+        prompt = r.expect('q 取消', 5)
+        assert prompt
+        yield prompt.first if block_given?
+        w.write(keys)
+        output = r.read
+      end
+      assert_includes output, '帮我部署 Viawisp' if success && action == 'setup' && keys == "\r"
+      refute_includes output, 'Skill 已就绪'
       Process.wait(pid)
       assert_equal success, $?.success?, output
       assert_empty @calls
+      return output
     end
   end
 
-  def test_setup_modes_and_conflicts
+  def setup_tools
     # Only this fixture may receive MCP commands during this test.
     tools = File.join(@home, 'bin')
     Dir.mkdir(tools)
@@ -125,6 +165,11 @@ class ClientAuthTest < Minitest::Test
       esac
     SH
     File.chmod(0700, tool)
+    tools
+  end
+
+  def test_setup_modes_and_conflicts
+    setup_tools
     mcp = File.join(@home, 'mcp')
     skill = File.join(@home, '.agents/skills/viawisp')
     wizard
@@ -142,8 +187,30 @@ class ClientAuthTest < Minitest::Test
     refute File.exist?(skill)
     refute File.exist?(mcp)
     File.write(mcp, '{"transport":{"type":"http"}}')
-    wizard(success: false)
+    output = wizard(success: false)
+    assert_match(/Codex +已有其他同名 MCP/, output)
+    refute_includes output, '{"error"'
     assert_equal 'http', JSON.parse(File.read(mcp)).dig('transport', 'type')
+  end
+
+  def test_setup_selection_and_cancel
+    claude = File.join(setup_tools, 'claude')
+    File.write(claude, <<~'SH')
+      #!/bin/sh
+      test "$2" = get && echo 'No MCP server named' >&2
+      exit 1
+    SH
+    File.chmod(0700, claude)
+    mcp = File.join(@home, 'mcp')
+    assert_includes wizard(keys: 'q'), '已取消'
+    refute File.exist?(mcp)
+    wizard(keys: "\e[B \r") { |prompt| assert_includes prompt, '↑↓ 移动' }
+    assert File.file?(mcp)
+    output = wizard(keys: " \r") do |prompt|
+      assert_match(/✓  Codex +已接入\r\n  ❯ ●  Claude Code +已选/, prompt)
+      refute_includes prompt, '↑↓ 移动'
+    end
+    assert_includes output, '已跳过'
   end
 
   def test_migration_failure_and_scope

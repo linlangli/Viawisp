@@ -7,7 +7,7 @@ const [action] = args
 const help = `Viawisp · Agent 订阅管理插件
 
   viawisp setup       接入 Codex 或 Claude Code
-  viawisp             查看订阅地址、导出 YAML
+  viawisp             查看地址、手动更新订阅、导出 YAML
   viawisp uninstall   解除本安装的 Agent 集成，保留订阅与凭证
   viawisp mcp         启动 Agent 的 stdio 服务
 
@@ -29,7 +29,7 @@ if (action === 'pair' && args.length === 2) {
 } else {
   const env = { ...process.env }
   delete env.PILOT_MENU
-  const result = spawnSync('ruby', [join(__dirname, 'mihomo-pilot'), ...args], { stdio: 'inherit', env })
+  const result = spawnSync('ruby', [join(__dirname, 'viawisp.rb'), ...args], { stdio: 'inherit', env })
   if (result.error) console.error('请安装 Ruby 2.6 或更高版本。')
   process.exitCode = result.status ?? 1
 }

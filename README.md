@@ -1,18 +1,19 @@
 # Viawisp
 
-通过 Codex 或 Claude Code 管理自己的代理订阅。Agent 负责部署、配置和维护，服务器定时检测节点、生成配置并发布到固定链接。电脑休眠或关闭 Agent 后，服务器仍会继续工作。
+通过 Codex 或 Claude Code 管理自托管的 Mihomo 订阅。服务器定时拉取多个机场的节点，检测连通性，按策略分组并更新固定订阅链接。即使电脑休眠或 Agent 关闭，服务器也会继续更新。
 
 当前支持 Mihomo YAML。客户端支持 macOS 和 Linux，需要 Node.js 20+、npm、Ruby 2.6+ 和至少一个支持的 Agent CLI。
 
 ## 安装
 
-Viawisp 更名后的 npm 包尚未发布。当前在仓库根目录执行：
-
 ```sh
-sh install.sh
+npm install -g viawisp
+viawisp setup
 ```
 
-发布后可用 `npm install -g viawisp`，然后运行 `viawisp setup`。安装向导只注册 MCP 和 Skill，自动跳过已就绪的集成。安装时无需服务器或密钥。重新启动 Agent，在新会话中直接告诉它你的目标。
+在安装向导中用空格勾选 Agent，回车确认。向导会注册 MCP 和 Skill，自动跳过已接入的 Agent。安装时无需服务器或密钥。重新启动 Agent，在新会话中直接告诉它你的目标。
+
+从源码安装时，在仓库根目录运行 `bash install.sh`。两种方式任选其一。
 
 ## 从这里开始
 
@@ -25,7 +26,7 @@ sh install.sh
 | 调整策略 | AI 优先使用日本低风险节点，先预演，确认后更新原来的订阅。 |
 | 日常维护 | 帮我检查上次更新结果，看看可用节点为什么变少了。 |
 
-运行 `viawisp` 查看已有地址、复制或显示二维码、导出当前 YAML。导出只写新文件。复制需要 macOS 的 pbcopy 或 Linux 的 wl-copy，二维码需要 qrencode。运行 `viawisp uninstall` 可解除本安装注册的 MCP 和 Skill，保留服务、订阅和凭证。
+运行 `viawisp` 查看已有地址、复制或显示二维码、导出当前 YAML。选择订阅后按「立即更新订阅」，可触发服务器重新拉取、检测并发布，菜单会显示任务进度和结果。手动更新不改变定时计划。导出只写新文件。复制需要 macOS 的 pbcopy 或 Linux 的 wl-copy，二维码需要 qrencode。运行 `viawisp uninstall` 可解除本安装注册的 MCP 和 Skill，保留服务、订阅和凭证。
 
 ## 只有一台新服务器时
 
@@ -42,18 +43,18 @@ sh install.sh
 - 检测会访问机场、连通性测试站点、ChatGPT、IPPure 和 proxycheck.io 等服务。IP 信誉和延迟用于排序，无法保证第三方服务的可用性。
 - 自动更新针对已绑定的订阅。设备按各自的刷新周期获取新配置。服务器拒绝发布空结果、所有来源离线或节点保留率低于设定值的结果。
 
-## 从 Mihomo Pilot 升级
+## 从旧版 systemd 服务升级
 
 已有服务继续沿用原域名、数据目录、密钥和 `/subscriptions/<token>.yaml`。保留旧客户端配置目录和钥匙串条目，运行 Viawisp 安装向导后让 Agent 检查连接。旧版集成不会被自动卸载。新设备可让 Agent 通过 SSH 连接已部署的 Viawisp，或使用已有服务的私有接入文件。不要为了改名重新创建订阅。
 
 如果希望把已停用的旧 systemd v2 服务迁移到 Docker，可以告诉 Agent：
 
-> 检查原服务器上的 Mihomo Pilot，沿用已有 Nginx 和域名，把旧实例迁移到 Viawisp，保留所有订阅链接、策略和定时更新。执行前先展示迁移计划。
+> 检查原服务器上的旧版订阅服务，沿用已有 Nginx 和域名，把旧实例迁移到 Viawisp，保留所有订阅链接、策略和定时更新。执行前先展示迁移计划。
 
 迁移要求同机、同域名和标准的旧版 Nginx 布局。原库和原凭证文件保留在服务器上。详细条件见[迁移说明](server/README.md)。
 
 ## 开发
 
 - [Agent 操作指南](skills/viawisp/SKILL.md) 和 [服务架构与兼容约定](server/README.md)
-- `npm ci && npm test` 测试本地 MCP。Ruby、Python 和真实内核的测试见 [CI](.github/workflows/test.yml)。
+- `npm ci && npm test` 测试本地 MCP。Ruby、Python 和真实内核的测试见 [CI](https://github.com/linlangli/Viawisp/blob/main/.github/workflows/test.yml)。
 - push main 和 PR 仅运行测试。版本标签触发 npm 发布流程。部署由用户的 Agent 在目标主机上构建匹配当前包的镜像，仓库无需持有部署凭证。
