@@ -63,7 +63,7 @@ if command == 'mcp' || command == 'skill'
 end
 advanced = command == 'advanced' || ENV['PILOT_MENU'] == 'advanced'
 command = nil if command == 'advanced'
-remote = %w[setup uninstall auth source profile subscription job history rollback doctor].include?(command)
+remote = %w[server setup uninstall auth source profile subscription job history rollback doctor].include?(command)
 interactive = command.nil? && STDIN.tty? && STDOUT.tty?
 if (command.nil? && !interactive) || %w[-h --help help].include?(command)
   puts HELP
@@ -102,7 +102,9 @@ if remote || interactive || %w[status schedule publish-refresh].include?(command
 end
 
 ROOT = File.expand_path(options[:home] || '~/.config/clash.meta')
-STATE = File.expand_path(options[:state] || '~/.config/mihomo-pilot')
+legacy_state = File.expand_path('~/.config/mihomo-pilot')
+default_state = File.directory?(legacy_state) ? legacy_state : '~/.config/viawisp'
+STATE = File.expand_path(options[:state] || default_state)
 TARGET = File.join(ROOT, 'offerpilot.yaml')
 BACKUP = File.join(ROOT, '.offerpilot.previous.yaml')
 DEFAULT_BASE = File.expand_path('../templates/base.yaml', __dir__)
@@ -387,7 +389,7 @@ begin
   elsif %w[setup uninstall].include?(command)
     abort HELP unless ARGV.empty?
     require_relative '../lib/setup'
-    PilotSetup.run(command, options[:server])
+    PilotSetup.run(command)
   elsif command == 'auth'
     auth_command(ARGV, options[:server])
   elsif remote

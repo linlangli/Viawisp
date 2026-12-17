@@ -1,5 +1,7 @@
 name: Test
 on:
+  push:
+    branches: [main]
   pull_request:
   workflow_call:
 
@@ -21,9 +23,11 @@ jobs:
           npm test
           /usr/bin/ruby test/client_auth.rb
           bash -n install.sh
-          bash -n server/deploy/activate.sh
-          bash -n server/deploy/push.sh
+          sh -n agent/bootstrap.sh
+          python3 test/onboarding_test.py
           python3 test/deploy_test.py
+          ./bin/viawisp --version
+          npm pack --dry-run
       - name: Test configuration
         run: /usr/bin/ruby test/policies.rb
       - name: Prepare isolated API tests
@@ -47,3 +51,24 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" /usr/bin/ruby test/menu_flow.rb
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/control_test.py
+
+  compose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: npm ci --ignore-scripts
+      - name: Validate public IP and domain certificate policies without issuance
+        run: python3 test/ip_gateway.py
+      - name: Check HTTPS downloads across snapshot restore and upgrade
+        run: python3 test/compose_test.py
+      - name: Migrate stopped legacy subscriptions behind an existing proxy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/migration"
+          "$RUNNER_TEMP/migration/bin/pip" install -r server/requirements.txt
+          "$RUNNER_TEMP/migration/bin/python" test/proxy_migration.py

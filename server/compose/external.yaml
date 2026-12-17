@@ -1,0 +1,6 @@
+# Existing reverse proxy terminates TLS. Both historic upstreams serve the same API.
+services:
+  api:
+    ports:
+      - "127.0.0.1:8765:8766"
+      - "127.0.0.1:8766:8766"

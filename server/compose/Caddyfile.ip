@@ -1,0 +1,20 @@
+{
+    default_sni {$DOMAIN}
+    log {
+        level ERROR
+        output discard
+    }
+}
+{$DOMAIN} {
+    tls {
+        issuer acme {
+            dir https://acme-v02.api.letsencrypt.org/directory
+            profile shortlived
+        }
+    }
+    request_body {
+        max_size 2MB
+    }
+    respond /.well-known/viawisp "{$INSTANCE}" 200
+    reverse_proxy api:8766
+}

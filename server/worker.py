@@ -158,7 +158,11 @@ def run_once(store, build=None):
 if __name__ == "__main__":
     os.umask(0o077)
     store = settings()
-    if sys.argv[1:] == ["schedule"]:
+    if sys.argv[1:] == ["scheduler"]:
+        while True:
+            schedule(store)
+            time.sleep(60)
+    elif sys.argv[1:] == ["schedule"]:
         schedule(store)
     else:
         with (store.directory / "worker.lock").open("a") as lock:

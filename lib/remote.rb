@@ -91,60 +91,40 @@ class PilotRemote < PilotMenu
   def run
     @interactive = true
     @rich = ENV.fetch('TERM', '') != 'dumb' && STDOUT.winsize.last >= 44
-    loop do
-      begin
-        catch(:back) { dashboard }
-      rescue Interrupt
-        puts '已停止等待，已提交的服务器任务会继续运行。'
-      rescue StandardError => error
-        puts "操作失败：#{message(error)}"
-        pause
-      end
+    unless publishing_settings['url']
+      return puts 'Viawisp · 尚未连接。请告诉 Agent「帮我部署 Viawisp」或「连接已有的订阅服务」。'
     end
+    loop do
+      catch(:back) { dashboard }
+    end
+  rescue Interrupt, EOFError
+    puts
+  rescue StandardError => error
+    puts "Viawisp · #{message(error)}"
   end
 
   def dashboard
-    title = "Mihomo Pilot · 我的订阅\n#{publishing_origin(publishing_settings.fetch('url'))}"
-    title += "\n#{@summary}" if @summary
-    action = menu(title,
-                  ['更新订阅', '查看订阅地址', '导出订阅文件'], 0, home: true)
-    exit unless action
     settings = access_settings
     origin = publishing_origin(settings.fetch('url'))
-    role = menu_role(settings)
-    login_access(origin, role) unless keychain_access(origin, role, :exists)
     list = entries
-    raise '暂无订阅，请由 Agent 创建。' if list.empty?
+    if list.empty?
+      puts "Viawisp · #{origin} · 暂无订阅，请由 Agent 创建。"
+      exit
+    end
     labels = list.map do |row|
       stats = row['summary'] || {}
       [row['name'], row['paused'] == 1 ? '暂停' : row['updated_at'],
        stats['passed'] && "可用 #{stats['passed']}", stats.dig('preferred', 'name')].compact.join(' · ')
     end
-    all = action.zero? && list.length > 1
-    labels << '全部更新（跳过暂停项）' if all
-    index = list.length == 1 ? 0 : menu('选择订阅', labels)
-    return unless index
+    title = "Viawisp · 我的订阅 · #{origin}\n管理订阅请直接告诉 Agent。"
+    index = list.length == 1 ? 0 : menu(title, labels, 0, home: true)
+    exit unless index
     entry = list[index]
+    action = menu("#{title}\n#{labels[index]}", ['查看订阅地址', '导出订阅文件'], 0, home: list.length == 1)
+    exit if !action && list.length == 1
     case action
-    when 0
-      chosen = entry ? [entry] : list.reject { |r| r['paused'] == 1 }
-      chosen.each do |row|
-        result = wait_for(refresh(row))
-        stats = result.fetch('result', {})
-        if result['state'] == 'done'
-          @summary = [row['name'], stats['passed'] && "可用节点 #{stats['passed']}/#{stats['candidates']}",
-                      stats.dig('preferred', 'name') && "Ai 首选 #{stats.dig('preferred', 'name')}",
-                      stats.dig('preferred', 'purity') && "IP 纯净度 #{stats.dig('preferred', 'purity')}"].compact.join(' · ')
-          puts @summary, '更新成功，原链接不变。设备刷新后生效。'
-        else
-          puts "#{row['name']} · 未发布 #{stats['error'] || result['state']}"
-        end
-      rescue StandardError => error
-        puts "#{row['name']} · #{message(error)}"
-      end
-      pause
-    when 1 then show_subscription_address(entry_info(entry))
-    when 2
+    when 0 then show_subscription_address(entry_info(entry))
+    when 1
       result = export(entry, ask("导出「#{entry['name']}」到新 YAML 文件，输入路径"))
       puts "已导出 #{result['file']}"
       pause
@@ -181,6 +161,10 @@ class PilotRemote < PilotMenu
              YAML.safe_load(File.read(file), permitted_classes: [], permitted_symbols: [], aliases: false)
            end
     result = case [resource, action]
+             when ['server', 'connect'] then connect_server(data)
+             when ['profile', 'remove'] then v2('DELETE', "profiles/#{identifier(id)}")
+             when ['subscription', 'remove'] then v2('DELETE', "subscriptions/#{identifier(id)}")
+             when ['subscription', 'edit'] then v2('PATCH', "subscriptions/#{identifier(data.fetch('id'))}", data.reject { |k, _| k == 'id' })
              when ['source', 'list'], ['profile', 'list']
                v2('GET', "#{resource}s")
              when ['source', 'apply'], ['profile', 'apply']

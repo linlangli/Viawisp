@@ -15,7 +15,7 @@ class ClientAuthTest < Minitest::Test
   def setup
     @home = Dir.mktmpdir('pilot-auth-')
     @env = {'HOME' => @home, 'TERM' => 'dumb', 'PILOT_MENU' => nil, 'RUBYOPT' => '-r./test/keychain_stub'}
-    @state = File.join(@home, '.config/mihomo-pilot')
+    @state = File.join(@home, '.config/viawisp')
     @file = File.join(@state, 'subscription-server.json')
     @admin, @operator = Array.new(2) { SecureRandom.urlsafe_base64(32) }
     @calls = []
@@ -65,7 +65,7 @@ class ClientAuthTest < Minitest::Test
   end
 
   def test_first_use_and_role_separation
-    assert_equal 'https://mihomo.offerpilot.life', command('auth', 'status')['url']
+    assert_nil command('auth', 'status')['url']
     login('operator', @admin, success: false)
     refute File.exist?(@file)
     login('admin', @admin)
@@ -75,21 +75,11 @@ class ClientAuthTest < Minitest::Test
     login('admin', 'x' * 43, success: false)
     assert_equal 2, command('doctor')['api']
     assert_equal ['/api/v2/health', :admin], @calls.last
-    2.times do |i|
-      PTY.spawn(@env, CLI) do |r, w, pid|
-        assert r.expect('3. 导出订阅文件', 5)
-        w.puts '2'
-        if i.zero?
-          assert r.expect('输入服务器操作密钥', 5)
-          w.puts @operator
-        end
-        assert r.expect('暂无订阅', 5)
-        w.puts
-        w.puts '0'
-        r.read
-        Process.wait(pid)
-        assert_equal ['/api/v2/subscriptions', :operator], @calls.last
-      end
+    login('operator', @operator)
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, _w, pid|
+      assert r.expect('暂无订阅', 5)
+      Process.wait(pid)
+      assert_equal ['/api/v2/subscriptions', :operator], @calls.last
     end
     assert_equal [true, true], command('auth', 'status').values_at('operator', 'admin')
     @admin = SecureRandom.urlsafe_base64(32)
@@ -97,33 +87,22 @@ class ClientAuthTest < Minitest::Test
     assert_equal 2, command('doctor')['api']
     command('auth', 'logout', 'admin')
     assert_equal [true, false], command('auth', 'status').values_at('operator', 'admin')
-    assert_match(/auth login admin/, command('doctor', success: false)['error'])
+    assert_match(/Agent/, command('doctor', success: false)['error'])
   end
 
-  def wizard(key = nil, success: true, skipped: false)
-    args = key ? ['setup', '--server', @origin] : ['uninstall']
-    PTY.spawn(@env, CLI, *args) do |r, w, pid|
-      if key
-        prompt = r.expect(/回车沿用|回车取消/, 5)
-        assert prompt
-        if prompt.first.include?('回车沿用')
-          w.puts '1'
-          assert r.expect('回车取消', 5)
-        end
-        w.puts key
-      end
+  def wizard(action = 'setup', success: true, skipped: false)
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__), action) do |r, w, pid|
       if skipped
         assert r.expect('MCP 和 Skill 已安装，跳过安装。', 5)
-        w.puts '0'
-      elsif key == @admin || !key
+      else
         assert r.expect('0 跳过', 5)
         w.puts
       end
       output = r.read
-      refute_includes output, '选择要接入' if skipped
-      refute_includes output, key if key
+      assert_includes output, '帮我部署 Viawisp' if success && action == 'setup'
       Process.wait(pid)
       assert_equal success, $?.success?, output
+      assert_empty @calls
     end
   end
 
@@ -147,47 +126,24 @@ class ClientAuthTest < Minitest::Test
     SH
     File.chmod(0700, tool)
     mcp = File.join(@home, 'mcp')
-    skill = File.join(@home, '.agents/skills/mihomo-pilot')
-    wizard('x' * 43, success: false)
+    skill = File.join(@home, '.agents/skills/viawisp')
+    wizard
+    wizard(skipped: true)
     refute File.exist?(@file)
-    wizard(@operator)
-    refute File.exist?(skill)
-    refute File.exist?(mcp)
-    wizard(@admin)
-    wizard(@admin, skipped: true)
     File.unlink(skill)
-    wizard(@admin)
+    wizard
     assert File.file?(File.join(skill, 'SKILL.md'))
     File.unlink(mcp)
-    wizard(@admin)
-    assert File.file?(File.join(skill, 'SKILL.md'))
-    assert_equal 'admin', JSON.parse(File.read(@file))['menu_role']
-    assert File.file?(mcp)
     wizard
+    assert File.file?(File.join(skill, 'SKILL.md'))
+    refute File.exist?(@file)
+    assert File.file?(mcp)
+    wizard('uninstall')
     refute File.exist?(skill)
     refute File.exist?(mcp)
     File.write(mcp, '{"transport":{"type":"http"}}')
-    wizard(@admin, success: false)
+    wizard(success: false)
     assert_equal 'http', JSON.parse(File.read(mcp)).dig('transport', 'type')
-  end
-
-  def test_setup_migrates_and_reuses_admin_without_reentry
-    FileUtils.mkdir_p(@state)
-    File.write(@file, JSON.generate(url: @origin, key: @admin))
-    2.times do
-      PTY.spawn(@env, CLI, 'setup') do |r, w, pid|
-        assert r.expect('回车沿用', 5)
-        w.puts
-        assert r.expect('密钥权限验证通过', 5)
-        w.puts '0'
-        refute_includes r.read, @admin
-        Process.wait(pid)
-        assert $?.success?
-      end
-      settings = JSON.parse(File.read(@file))
-      refute settings.key?('key')
-      assert_equal 'admin', settings['menu_role']
-    end
   end
 
   def test_migration_failure_and_scope

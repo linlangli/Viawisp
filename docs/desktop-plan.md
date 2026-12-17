@@ -1,4 +1,4 @@
-# Mihomo Pilot 桌面版开发方案
+# 历史讨论稿 · Mihomo Pilot 桌面版开发方案
 
 方案日期 2026-12-14 · 讨论稿 · 本地功能基线 e4b6200 · 桌面基线 Clash Verge Rev v2.5.10
 

@@ -1,3 +1,4 @@
+import { registerServers } from './servers.mjs'
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
@@ -7,7 +8,7 @@ import { z } from 'zod'
 
 const cli = fileURLToPath(new URL('../bin/mihomo-pilot', import.meta.url))
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
-const server = new McpServer({ name: 'mihomo-pilot', version })
+const server = new McpServer({ name: 'viawisp', version })
 
 // Keep the Ruby client responsible for settings, credentials and v1 compatibility.
 function run([resource, ...args], { flags = [], data, request_id } = {}, signal) {
@@ -53,10 +54,19 @@ function tool(command, description, fields = {}, options = () => ({}), annotatio
   })
 }
 
+registerServers(server, run)
+tool('auth migrate', '验证旧版密钥并迁入本机凭证存储，保留已有地址')
+tool('profile remove', '删除未绑定且无活动任务的策略', { id, confirm: z.literal(true) })
+tool('subscription edit', '改名或暂停、恢复订阅，保留链接', {
+  id, name: name.optional(), paused: z.boolean().optional()
+}, data => ({ data }))
+tool('subscription remove', '永久删除指定订阅及历史，原链接立即失效。须明确获准', {
+  id, confirm: z.literal(true)
+}, undefined, { destructiveHint: true })
 tool('auth status', '查看本机服务器地址和两种密钥的配置状态，不联网、不显示密钥', {}, undefined, read)
 tool('doctor', '检查 v2 管理 API 连通性', {}, undefined, read)
 tool('source list', '列出来源 ID 和名称', {}, undefined, read)
-tool('source apply', '新建或替换机场来源。敏感 URL 可改用 CLI 私有文件导入。',
+tool('source apply', '新建或替换机场来源。注意工具参数可能被记录。',
   { id, name, url: z.string().url().startsWith('https://') }, data => ({ data }))
 tool('source remove', '删除未被使用的机场来源', { id })
 tool('profile list', '列出策略配置', {}, undefined, read)

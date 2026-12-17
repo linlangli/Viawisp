@@ -8,11 +8,26 @@ module PilotClientAuth
   def keychain_access(origin, role, action, value = nil)
     raise '角色必须为 operator 或 admin。' unless ROLES.include?(role)
     account = "#{role}:#{Digest::SHA256.hexdigest(STATE)}"
-    PilotKeychain.access("io.mihomo-pilot:#{origin}", account, action, value)
+    # Preserve existing Keychain item identities, including custom state directories.
+    if RUBY_PLATFORM.include?('darwin')
+      return PilotKeychain.access("io.mihomo-pilot:#{origin}", account, action, value)
+    end
+    path = File.join(STATE, 'credentials', Digest::SHA256.hexdigest("#{origin}:#{account}"))
+    if File.exist?(path) || File.symlink?(path)
+      info = File.lstat(path)
+      raise '凭证文件权限异常。' unless info.file? && info.owned? && (info.mode & 0077).zero?
+    end
+    case action
+    when :write then write_private(path, value)
+    when :delete then File.delete(path) if File.exist?(path)
+    when :read then File.read(path) if File.exist?(path)
+    when :exists then File.exist?(path)
+    end
   end
 
   def auth_status
     settings = publishing_settings
+    return {'url' => nil, 'admin' => false, 'operator' => false, 'migration_pending' => false} unless settings['url']
     origin = publishing_origin(settings.fetch('url'))
     result = {'url' => origin.to_s, 'migration_pending' => settings.key?('key'), 'v1' => !!settings['v1']}
     ROLES.each { |role| result[role] = !!keychain_access(origin, role, :exists) }
@@ -59,7 +74,8 @@ module PilotClientAuth
     raise '钥匙串已有不同密钥，请先检查旧配置，未覆盖。' if !setup && !expected && previous && previous != token
     settings = {'url' => origin.to_s}
     settings['v1'] = true if legacy
-    if !legacy && role == 'admin' && (setup || (publishing_settings['url'] == origin.to_s && publishing_settings['menu_role'] == 'admin'))
+    if !legacy && role == 'admin' && (setup || publishing_settings.key?('key') ||
+        (publishing_settings['url'] == origin.to_s && publishing_settings['menu_role'] == 'admin'))
       settings['menu_role'] = 'admin'
     end
     changed = false
@@ -88,22 +104,15 @@ module PilotClientAuth
     end
   end
 
-  def setup_access(origin)
-    settings = access_settings
-    return login_access(origin, nil) unless publishing_origin(settings.fetch('url')) == origin
-
-    role = menu_role(settings)
-    unless keychain_access(origin, role, :exists)
-      role = 'admin'
-      return login_access(origin, nil) unless keychain_access(origin, role, :exists)
-    end
-    warn "#{origin} · 已有#{role == 'admin' ? '管理' : '操作'}密钥。回车沿用，1 输入新密钥，0 取消。"
-    choice = STDIN.gets&.strip
-    return login_access(origin, nil) if choice == '1'
-    raise '已取消，未保存。' unless choice == ''
+  # Only the MCP adapter supplies this payload, over stdin.
+  def connect_server(data)
+    origin = publishing_origin(data.fetch('url'))
     with_auth_lock do
-      raise '配置已变化，请重新运行安装向导。' unless publishing_settings == settings
-      save_access(origin, keychain_access(origin, role, :read), role, setup: true)
+      raise '请先迁移已有凭证。' if publishing_settings.key?('key')
+      token = data['token'] || keychain_access(origin, 'admin', :read) || keychain_access(origin, 'operator', :read)
+      raise '未找到当前地址的凭证，请使用已部署主机或本机私有接入文件。' unless token
+      save_access(origin, token, nil, setup: true)
+      auth_status
     end
   end
 
@@ -153,6 +162,8 @@ module PilotClientAuth
 
   def access_settings
     settings = publishing_settings
+    raise '请让 Agent 部署或连接 Viawisp。' unless settings['url']
+    raise '请让 Agent 迁移已有凭证。' if @interactive && settings.key?('key')
     settings.key?('key') ? migrate_access : settings
   end
 
@@ -160,7 +171,7 @@ module PilotClientAuth
     role = @interactive ? menu_role(settings) : 'admin'
     raise '未绑定的旧订阅须由管理员更新。' if role == 'operator' && !route
     token = keychain_access(origin, role, :read)
-    raise "尚未配置 #{role} 密钥，请在终端执行 mihomo-pilot auth login #{role}。" unless publishing_key?(token)
+    raise "尚未配置 #{role} 密钥，请让 Agent 连接 Viawisp。" unless publishing_key?(token)
     token
   end
 end

@@ -1,0 +1,13 @@
+{
+    log {
+        level ERROR
+        output discard
+    }
+}
+{$DOMAIN} {
+    request_body {
+        max_size 2MB
+    }
+    respond /.well-known/viawisp "{$INSTANCE}" 200
+    reverse_proxy api:8766
+}

@@ -1,0 +1,55 @@
+name: viawisp
+x-service: &service
+  image: ${VIAWISP_IMAGE:?}
+  restart: unless-stopped
+  volumes: [state:/state]
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  read_only: true
+  tmpfs: [/tmp:mode=1777]
+  environment: &data
+    PILOT_DATA_KEY: ${PILOT_DATA_KEY:?}
+
+services:
+  api:
+    <<: *service
+    environment:
+      <<: *data
+      INSTANCE: ${INSTANCE:?}
+      PILOT_OPERATOR_KEY: ${PILOT_OPERATOR_KEY:-}
+      PILOT_SUBSCRIPTION_ADMIN_KEY: ${PILOT_SUBSCRIPTION_ADMIN_KEY:?}
+    command: [uvicorn, "web:start", --factory, --host, 0.0.0.0, --port, "8766", --no-access-log]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os,urllib.request as u; u.urlopen(u.Request('http://127.0.0.1:8766/api/v2/health',headers={'Authorization':'Bearer '+os.environ['PILOT_SUBSCRIPTION_ADMIN_KEY']}),timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+  worker:
+    <<: *service
+    depends_on:
+      api: {condition: service_healthy}
+    environment:
+      <<: *data
+      PROXYCHECK_API_KEY: ${PROXYCHECK_API_KEY:-}
+    command: [python, worker.py]
+  scheduler:
+    <<: *service
+    depends_on:
+      api: {condition: service_healthy}
+    command: [python, worker.py, scheduler]
+  gateway:
+    profiles: [caddy]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      api: {condition: service_healthy}
+    ports: ["80:80", "443:443"]
+    environment:
+      DOMAIN: ${DOMAIN:?}
+      INSTANCE: ${INSTANCE:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls:/data
+volumes:
+  state:
+  tls:

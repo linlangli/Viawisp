@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 
-const cli = fileURLToPath(new URL('../bin/mihomo-pilot', import.meta.url))
+const cli = fileURLToPath(new URL('../bin/viawisp', import.meta.url))
+const skillTool = fileURLToPath(new URL('../agent/skill.mjs', import.meta.url))
 function sandbox(t) {
   const HOME = mkdtempSync(join(tmpdir(), 'pilot agent '))
   t.after(() => rmSync(HOME, { recursive: true, force: true }))
@@ -18,12 +19,12 @@ function sandbox(t) {
 
 test('repeated install and conflict protection', t => {
   const env = sandbox(t)
-  const skill = action => execFileSync(cli, ['skill', action, 'all'], { env, stdio: 'pipe' })
-  const dest = join(env.HOME, '.agents/skills/mihomo-pilot')
+  const skill = action => execFileSync('node', [skillTool, action, 'all'], { env, stdio: 'pipe' })
+  const dest = join(env.HOME, '.agents/skills/viawisp')
   mkdirSync(env.CLAUDE_CONFIG_DIR)
   skill('install')
   assert.ok(existsSync(join(dest, 'SKILL.md')))
-  assert.ok(existsSync(join(env.CLAUDE_CONFIG_DIR, 'skills/mihomo-pilot/SKILL.md')))
+  assert.ok(existsSync(join(env.CLAUDE_CONFIG_DIR, 'skills/viawisp/SKILL.md')))
   skill('install')
   skill('remove')
   writeFileSync(dest, 'private')
@@ -61,7 +62,14 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   t.after(() => client.close())
   const call = (name, args = {}) => client.callTool({ name, arguments: args })
   const { tools } = await client.listTools()
-  assert.equal(tools.length, 21)
+  for (const name of ['server_inspect','server_deploy','server_migrate','server_connect','server_upgrade','server_backup','server_restore']) {
+    assert.ok(tools.some(tool => tool.name === name))
+  }
+  for (const args of [{ssh:{host:'-oProxyCommand=x'},domain:'a.test',confirm:true},
+    {ssh:{host:'host'},domain:'a.test;echo',confirm:true}, {ssh:{host:'host'},domain:'a.test'}]) {
+    assert.equal((await call('server_deploy', args)).isError, true)
+  }
+  assert.equal((await call('subscription_remove', {id:'s'})).isError, true)
   assert.equal((await call('auth_status')).structuredContent.result.admin, false)
   assert.equal((await call('doctor')).isError, true)
   const dir = join(env.HOME, '.config/mihomo-pilot')
@@ -78,6 +86,9 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
     ['subscription_create', { name: '--help', profile: 'p', request_id: 'retry' }, 'POST', 'subscriptions', { name: '--help', profile: 'p' }, 'retry'],
     ['subscription_bind', { id: 's', profile: 'p' }, 'PUT', 'subscriptions/s/binding', { profile: 'p' }],
     ['subscription_unbind', { id: 's' }, 'DELETE', 'subscriptions/s/binding'],
+    ['subscription_edit', { id: 's', paused: false }, 'PATCH', 'subscriptions/s', { paused: false }],
+    ['subscription_remove', { id: 's', confirm: true }, 'DELETE', 'subscriptions/s'],
+    ['profile_remove', { id: 'p', confirm: true }, 'DELETE', 'profiles/p'],
     ['source_remove', { id: 'unused' }, 'DELETE', 'sources/unused'],
     ['source_list', {}, 'GET', 'sources'],
     ['profile_list', {}, 'GET', 'profiles'],
@@ -109,4 +120,56 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   assert.equal(failure.isError, true)
   assert.match(failure.content[0].text, /not_found/)
   assert.ok(!JSON.stringify(failure).includes(key))
+})
+
+test('public entry point cannot dispatch legacy management or deployment', t => {
+  const env = { ...sandbox(t), PILOT_MENU: 'advanced' }
+  for (const args of [['advanced'], ['setup', '--server', 'https://example.org'],
+    ['subscription', 'update'], ['deploy'], ['auth', 'login'], ['sync']]) {
+    assert.throws(() => execFileSync(cli, args, { env, stdio: 'pipe' }), { status: 2 })
+  }
+  assert.match(execFileSync(cli, ['--help'], { env }).toString(), /Viawisp/)
+})
+
+test('MCP uses a fixed SSH operation, bundles only server files and redacts errors', async t => {
+  const env = sandbox(t)
+  env.PATH = env.HOME + ':' + env.PATH
+  writeFileSync(join(env.HOME, 'ssh'), `#!/usr/bin/env node
+    const args = process.argv.slice(2)
+    const command = args.at(-1)
+    if (!args.includes('-oStrictHostKeyChecking=yes') || args.at(-2) !== 'example') process.exit(2)
+    if (command.endsWith(' inspect sub.example.org ')) {
+      console.log(JSON.stringify({ domain:'sub.example.org', managed:false, blockers:[], resume:false, action:'deploy', snapshots:[] }))
+    } else if (command.endsWith(" inspect sub.example.org '' external")) {
+      console.log(JSON.stringify({ domain:'sub.example.org', managed:false, blockers:[], resume:false,
+        action:'migrate', proxy:'external', legacy:{subscriptions:1, bindings:1, profiles:1, sources:2, versions:4}, snapshots:[] }))
+    } else if (command.endsWith(' migrate sub.example.org ')) {
+      const files = JSON.parse(require('node:fs').readFileSync(0))
+      if (!files['server/compose/external.yaml']) process.exit(2)
+      console.log(JSON.stringify({ installed:true, legacy:{subscriptions:1, bindings:1, profiles:1, sources:2, versions:4} }))
+    } else if (command.endsWith(' deploy sub.example.org ')) {
+      const files = JSON.parse(require('node:fs').readFileSync(0))
+      if (!files['server/compose/Dockerfile'] || !files['server/web.py'] ||
+          Object.keys(files).some(name => name.includes('env') || name.startsWith('agent/'))) process.exit(2)
+      console.log(JSON.stringify({installed:true, backup:null}))
+    } else {
+      console.error('sensitive-error')
+      console.log('sensitive-output')
+      process.exit(2)
+    }`, { mode: 0o700 })
+  const client = new Client({ name: 'fixture', version: '1' })
+  await client.connect(new StdioClientTransport({ command: cli, args: ['mcp'], env, stderr: 'ignore' }))
+  t.after(() => client.close())
+  const target = { ssh: { host: 'example' }, domain: 'sub.example.org' }
+  const call = (name, fields = {}) => client.callTool({ name, arguments: { ...target, ...fields } })
+  assert.equal((await call('server_inspect')).structuredContent.result.action, 'deploy')
+  assert.equal((await call('server_deploy', { confirm: true })).structuredContent.result.installed, true)
+  const plan = (await call('server_inspect', {proxy:'external'})).structuredContent.result
+  assert.equal(plan.action, 'migrate')
+  assert.equal(plan.proxy, 'external')
+  assert.equal((await call('server_migrate')).isError, true)
+  assert.deepEqual((await call('server_migrate', {confirm:true})).structuredContent.result.legacy, plan.legacy)
+  const error = await call('server_connect', { confirm: true })
+  assert.equal(error.isError, true)
+  assert.doesNotMatch(JSON.stringify(error), /sensitive/)
 })

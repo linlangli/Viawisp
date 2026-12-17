@@ -5,7 +5,6 @@ require_relative 'client_auth'
 
 module PilotSubscriptionPublishing
   include PilotClientAuth
-  DEFAULT_PUBLISHING_ORIGIN = 'https://mihomo.offerpilot.life'
   API_PATH = '/api/v1/subscriptions'
   ID_PATTERN = /\A[0-9a-f]{32}\z/
   TOKEN_PATTERN = /\A[A-Za-z0-9_-]{43}\z/
@@ -28,7 +27,7 @@ module PilotSubscriptionPublishing
   end
 
   def publishing_settings
-    return {'url' => DEFAULT_PUBLISHING_ORIGIN} unless File.file?(publishing_settings_path)
+    return {} unless File.file?(publishing_settings_path)
 
     JSON.parse(File.read(publishing_settings_path))
   end
@@ -68,7 +67,7 @@ module PilotSubscriptionPublishing
       code = detail['detail'].to_s
       code = 'request_failed' unless code.match?(/\A[a-z_]+\z/)
       if response.code == '401'
-        raise 'API v2 HTTP 401，密钥无效或已过期，请在本机运行 mihomo-pilot setup 重新输入密钥。'
+        raise 'API v2 HTTP 401，密钥无效或已过期，请让 Agent 重新连接 Viawisp。'
       end
       raise "API v2 HTTP #{response.code} (#{code})"
     end

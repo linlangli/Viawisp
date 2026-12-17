@@ -2,8 +2,8 @@
 
 module PilotSetup
   extend self
-  NAME = 'mihomo-pilot'
-  CLI = File.expand_path('../bin/mihomo-pilot', __dir__)
+  NAME = 'viawisp'
+  CLI = File.expand_path('../bin/viawisp', __dir__)
   SKILL_TOOL = File.expand_path('../agent/skill.mjs', __dir__)
   CLIENTS = {'codex' => 'agents', 'claude' => 'claude'}.freeze
 
@@ -15,7 +15,7 @@ module PilotSetup
   end
 
   # npx caches may be removed at any time. Register only a persistent installation.
-  def persist_npx(command, server)
+  def persist_npx(command)
     return unless CLI.include?('/_npx/') || ENV['npm_command'] == 'exec'
     prefix, status = Open3.capture2('npm', 'prefix', '-g')
     raise '无法确定 npm 全局路径。' unless status.success?
@@ -29,7 +29,7 @@ module PilotSetup
                 '--no-audit', '--no-fund', File.expand_path('..', __dir__))
     raise '全局安装失败，请检查 npm prefix 的写入权限。' unless ok && File.executable?(target)
     raise '安装路径不能指向 npx 缓存。' if File.realpath(target).include?('/_npx/')
-    exec({'npm_command' => nil}, target, 'setup', *(server ? ['--server', server] : []))
+    exec({'npm_command' => nil}, target, 'setup')
   end
 
   def registration(client)
@@ -74,21 +74,14 @@ module PilotSetup
     puts "#{client} · MCP 和 Skill 已#{remove ? '移除' : '就绪'}"
   end
 
-  def run(command, server)
+  def run(command)
     raise '请在本机终端运行安装向导。' unless STDIN.tty?
     raise '需要 Node.js 20+。' unless system('node', '-e', 'process.exit(parseInt(process.versions.node) >= 20 ? 0 : 1)')
-    persist_npx(command, server)
+    persist_npx(command)
     remove = command == 'uninstall'
-    unless remove
-      origin = publishing_origin(server || publishing_settings.fetch('url'))
-      role = setup_access(origin)
-      puts '密钥权限验证通过，已存入 macOS 钥匙串。'
-      return puts '普通用户模式已就绪。运行 mihomo-pilot 打开菜单。' if role == 'operator'
-      return puts '已接入 v1 服务，升级到 v2 后可启用 Agent 管理。' if publishing_settings['v1']
-    end
     clients = CLIENTS.keys.select { |name| installed?(name) }
     if clients.empty?
-      return puts "未检测到 Codex 或 Claude Code CLI。可手动配置 stdio 命令 #{CLI} mcp。"
+      return puts "未检测到 Codex 或 Claude Code CLI。请安装后重新运行 viawisp #{command}。"
     end
     unless remove
       clients.reject! do |client|
@@ -96,7 +89,7 @@ module PilotSetup
         puts "#{client} · MCP 和 Skill 已安装，跳过安装。"
         true
       end
-      return if clients.empty?
+      return guidance if clients.empty?
     end
     puts "选择要#{remove ? '移除' : '接入'}的 Agent（#{clients.join(', ')}）。输入名称，多个用逗号分隔，回车全部，0 跳过。"
     input = STDIN.gets&.strip
@@ -113,6 +106,17 @@ module PilotSetup
       end
     end
     raise "未完成：#{failed.join(', ')}。修复后可重新运行。" unless failed.empty?
-    puts remove ? '已保留 CLI 和钥匙串。可用 auth logout 按角色退出。' : '管理员模式已就绪，请新开 Agent 会话。'
+    remove ? puts('已保留 CLI、订阅和凭证。') : guidance
+  end
+
+  def guidance
+    puts <<~MESSAGE
+      Viawisp 已就绪。请重启 Agent，在新会话中直接说：
+        「我只有服务器公网 IP 和密码，请帮我部署 Viawisp」
+        「帮我连接已有的订阅服务，保留原链接」
+        「添加机场，过滤无效节点，创建日常和 AI 分组，每 6 小时更新」
+        「帮我更新订阅并检查结果」
+      运行 viawisp 查看链接或导出文件。请勿在对话里粘贴密码、SSH 私钥或管理密钥。
+    MESSAGE
   end
 end

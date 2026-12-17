@@ -1,15 +1,14 @@
 {
-  "name": "mihomo-pilot",
-  "version": "0.1.0-beta.6",
-  "description": "Build tested Mihomo profiles and sync them to ClashX Meta on macOS",
+  "name": "viawisp",
+  "version": "0.1.0-beta.7",
+  "description": "Viawisp — Agent-native, self-hosted subscription management for Codex and Claude Code",
   "bin": {
-    "mihomo-pilot": "bin/mihomo-pilot"
+    "viawisp": "bin/viawisp"
   },
   "files": [
     "bin/mihomo-pilot",
     "lib/engine.rb",
     "lib/remote.rb",
-    "skills/mihomo-pilot/SKILL.md",
     "lib/ai_ranking.rb",
     "lib/ip_reputation.rb",
     "lib/menu.rb",
@@ -28,16 +27,30 @@
     "lib/keychain.rb",
     "templates/base.yaml",
     "README.md",
-    "agent/"
+    "agent/*.mjs",
+    "agent/*.sh",
+    "agent/proxy.py",
+    "bin/viawisp",
+    "skills/viawisp/SKILL.md",
+    "server/*.py",
+    "server/requirements.txt",
+    "server/compose/Dockerfile",
+    "server/compose/Caddyfile",
+    "server/compose/Caddyfile.ip",
+    "server/compose/compose.yaml",
+    "server/compose/external.yaml",
+    "server/compose/manage.py"
   ],
   "os": [
-    "darwin"
+    "darwin",
+    "linux"
   ],
   "keywords": [
+    "viawisp",
+    "mcp",
+    "agent",
     "mihomo",
-    "clash",
-    "clashx-meta",
-    "cli"
+    "subscriptions"
   ],
   "repository": {
     "type": "git",
@@ -51,7 +64,7 @@
     "zod": "^4.6.7"
   },
   "scripts": {
-    "test": "node --test test/agent.test.mjs"
+    "test": "node --test test/*.test.mjs"
   },
   "engines": {
     "node": ">=20"

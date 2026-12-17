@@ -116,6 +116,11 @@ class Publication(Binding):
     name: Name
 
 
+class Edit(Model):
+    name: Name | None = None
+    paused: bool | None = None
+
+
 class Rollback(Model):
     version: int = Field(gt=0)
 
@@ -299,6 +304,15 @@ def create_app(store=None, admin=None, operator=None):
         with store.transaction(False) as db:
             return json.loads(one(db, "SELECT spec FROM profiles WHERE id=?", id)[0])
 
+    @app.delete(base + "/profiles/{id}", dependencies=private)
+    def remove_profile(id: Id):
+        with store.transaction() as db:
+            if db.execute("SELECT 1 FROM bindings WHERE pid=?", (id,)).fetchone() or db.execute(
+                "SELECT 1 FROM jobs WHERE pid=? AND state IN ('queued','running')", (id,)
+            ).fetchone():
+                raise HTTPException(409, "in_use")
+            return {"removed": db.execute("DELETE FROM profiles WHERE id=?", (id,)).rowcount}
+
     @app.post(base + "/profiles/validate", dependencies=private)
     @app.put(base + "/profiles/{id}", dependencies=private)
     def apply(data: Profile, request: Request):
@@ -335,6 +349,27 @@ def create_app(store=None, admin=None, operator=None):
     def get(id: Id):
         with store.transaction(False) as db:
             return dict(one(db, "SELECT id,name,token,updated_at FROM subscriptions WHERE id=?", id))
+
+    def cancel_updates(db, sid):
+        db.execute("UPDATE jobs SET state='cancelled' WHERE sid=? AND state IN ('queued','running')", (sid,))
+
+    @app.patch(links + "/{id}", dependencies=private)
+    def edit(id: Id, data: Edit):
+        if data.name is None and data.paused is None:
+            raise HTTPException(422, "empty_edit")
+        with store.transaction() as db:
+            one(db, "SELECT id FROM subscriptions WHERE id=?", id)
+            db.execute("UPDATE subscriptions SET name=coalesce(?,name),paused=coalesce(?,paused) WHERE id=?",
+                       (data.name, data.paused, id))
+            if data.paused:
+                cancel_updates(db, id)
+            return dict(one(db, "SELECT id,name,paused FROM subscriptions WHERE id=?", id))
+
+    @app.delete(links + "/{id}", dependencies=private)
+    def remove_subscription(id: Id):
+        with store.transaction() as db:
+            cancel_updates(db, id)
+            return {"removed": db.execute("DELETE FROM subscriptions WHERE id=?", (id,)).rowcount}
 
     @app.post(links, dependencies=private)
     def create(data: Publication, idempotency_key: Id | None = Header(None)):

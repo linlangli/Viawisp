@@ -4,20 +4,20 @@ import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const [action, target = 'agents', ...extra] = process.argv.slice(2)
-const source = fileURLToPath(new URL('../skills/mihomo-pilot', import.meta.url))
+const source = fileURLToPath(new URL('../skills/viawisp', import.meta.url))
 const roots = {
   agents: join(homedir(), '.agents'),
   claude: resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'))
 }
 if (!['install', 'remove', 'status'].includes(action) ||
     !['agents', 'claude', 'all'].includes(target) || extra.length) {
-  console.error('mihomo-pilot skill install|remove|status [agents|claude|all]')
+  console.error('viawisp skill install|remove|status [agents|claude|all]')
   process.exit(1)
 }
 
 function update(root) {
   const parent = join(root, 'skills')
-  const dest = join(parent, 'mihomo-pilot')
+  const dest = join(parent, 'viawisp')
   let link
   try {
     link = readlinkSync(dest)

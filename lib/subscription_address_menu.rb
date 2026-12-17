@@ -4,8 +4,8 @@ module PilotSubscriptionAddressMenu
   ADDRESS_ITEMS = ['生成新订阅地址', '更新订阅地址', '删除订阅地址', '查看或复制订阅地址', '配置订阅服务器', '暂停或恢复订阅地址', '更换订阅链接（旧链接失效）', '开启或关闭订阅自动更新', '立即更新所有已开启自动更新的订阅'].freeze
 
   def subscription_address_menu
-    origin = publishing_origin(publishing_settings.fetch('url'))
-    title = "订阅地址管理\n服务器 #{origin}"
+    origin = publishing_settings['url'] && publishing_origin(publishing_settings['url'])
+    title = "订阅地址管理\n服务器 #{origin || '未连接'}"
     case menu(title, ADDRESS_ITEMS)
     when 0
       entries = publishing_request('GET')
@@ -87,8 +87,13 @@ module PilotSubscriptionAddressMenu
       puts "\n#{url}"
       pause
     when 1
-      _, status = Open3.capture2('/usr/bin/pbcopy', stdin_data: url)
-      puts status.success? ? '已复制订阅地址。' : '复制失败，可以重新打开并显示订阅地址。'
+      clipboard = RUBY_PLATFORM.include?('darwin') ? '/usr/bin/pbcopy' : 'wl-copy'
+      begin
+        _, status = Open3.capture2(clipboard, stdin_data: url)
+        puts status.success? ? '已复制订阅地址。' : '复制失败，可以重新打开并显示订阅地址。'
+      rescue Errno::ENOENT
+        puts '未找到剪贴板工具。Linux 可安装 wl-clipboard，或选择显示订阅地址。'
+      end
       pause
     when 2
       begin
@@ -105,6 +110,7 @@ module PilotSubscriptionAddressMenu
     print "输入订阅服务器地址（回车使用 #{origin}）："
     STDOUT.flush
     address = read_line
+    raise '请输入服务器地址' if address.empty? && !origin
     login_access(address.empty? ? origin : publishing_origin(address), 'admin')
     puts '订阅服务器设置已保存。'
     pause

@@ -282,7 +282,7 @@ Dir.mktmpdir('pilot-flow-') do |dir|
           Timeout.timeout(40) do
             wait = ->(str) { r.expect(str, 8) || raise("未出现：#{str}") }
             choose = ->(n) { wait.call('输入编号'); w.puts n }
-            choose.call(9); wait.call('mihomo.offerpilot.life')
+            choose.call(9); wait.call('服务器 未连接')
             choose.call(5); wait.call('输入订阅服务器地址'); w.puts origin
             wait.call('输入服务器管理密钥'); w.puts key
             wait.call('设置已保存'); wait.call('按回车继续'); w.puts
@@ -303,8 +303,8 @@ Dir.mktmpdir('pilot-flow-') do |dir|
 
             # Default menu must still work with a V1-only server.
             PTY.spawn(env.merge('PILOT_MENU' => nil, 'TERM' => 'dumb'), binary) do |input, output, child|
-              raise '缺少极简菜单' unless input.expect('3. 导出订阅文件', 5)
-              output.puts '3'
+              raise '缺少极简菜单' unless input.expect('2. 导出订阅文件', 5)
+              output.puts '2'
               raise '没有导出提示' unless input.expect('输入路径', 5)
               exported = File.join(dir, 'download.yaml')
               output.puts exported

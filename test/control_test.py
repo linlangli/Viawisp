@@ -88,6 +88,60 @@ class Migration(unittest.TestCase):
         self.assertEqual(self.download(), self.original)
         self.assertEqual(self.call("GET", self.link)["token"], self.old.store.get(self.id)["token"])
 
+    def test_compose_download_and_management(self):
+        from web import application
+        from unittest.mock import patch
+        with patch.dict(os.environ, PILOT_SUBSCRIPTION_ADMIN_KEY=self.old.authorization.decode().split()[1]):
+            app = TestClient(application(self.store))
+        path = self.url[len(self.origin):]
+        self.assertEqual(app.get(path).text, self.original)
+        self.assertEqual(app.head(path).headers["cache-control"], "no-store")
+        self.assertEqual(app.get("/api/v2/health").status_code, 401)
+        self.call("DELETE", "/profiles/personal", status=409)
+        self.call("DELETE", self.link, status=403, headers=self.operator)
+        self.call("PATCH", self.link, {"paused": True}, 403, self.operator)
+        job = self.call("POST", self.link + "/refresh")
+        self.call("PATCH", self.link, {"paused": True, "name": "renamed"})
+        self.assertEqual(app.get(path).status_code, 404)
+        self.assertEqual(self.call("GET", "/jobs/" + job["job"])["state"], "cancelled")
+        self.call("PATCH", self.link, {"paused": False})
+        self.assertEqual(self.download(), self.original)
+        self.assertEqual(app.get(path).text, self.original)
+        self.assertEqual(self.call("DELETE", self.link)["removed"], 1)
+        self.assertEqual(app.get(path).status_code, 404)
+        self.assertEqual(self.call("DELETE", "/profiles/personal")["removed"], 1)
+
+    def test_migration_rejects_wrong_key_and_nonempty_target(self):
+        from maintenance import seed, snapshot
+        from io import BytesIO
+        from cryptography.fernet import InvalidToken
+        data = BytesIO()
+        snapshot(self.path, self.key, data)
+        target = self.path / "new"
+        target.mkdir()
+        with self.assertRaises(InvalidToken):
+            seed(target, Fernet.generate_key(), BytesIO(data.getvalue()))
+        self.assertFalse(list(target.iterdir()))
+        seed(target, self.key, BytesIO(data.getvalue()))
+        with self.assertRaises(FileExistsError):
+            seed(target, self.key, BytesIO(data.getvalue()))
+        self.assertEqual(Store(target, self.key).get(self.id)["token"], self.old.store.get(self.id)["token"])
+
+    def test_snapshot_preserves_links(self):
+        from maintenance import snapshot
+        from io import BytesIO
+        data = BytesIO()
+        snapshot(self.path, self.key, data)
+        self.run_job(self.call("POST", self.link + "/refresh"))
+        data.seek(0)
+        snapshot(self.path, self.key, data, True)
+        self.assertEqual(self.download(), self.original)
+        self.old.store.create("new", self.original)
+        data.seek(0)
+        with self.assertRaisesRegex(ValueError, "links_changed"):
+            snapshot(self.path, self.key, data, True)
+        self.assertEqual(len(self.call("GET", "/subscriptions")), 2)
+
     def test_validation_and_permissions(self):
         self.call("GET", "/sources", status=401, headers={"Authorization": ""})
         self.call("GET", "/profiles", status=403, headers=self.operator)
