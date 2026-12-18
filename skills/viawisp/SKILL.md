@@ -74,6 +74,9 @@ ranking:
 
 ## 测量记录
 
+- 服务端 AI 监控由策略字段 ai_monitor 开关，默认关闭。适用于默认 Ai 组或无 include 的 ai 来源 fallback 组。仅切换开关保留原定时计划，无需立即重新发布。按订阅查看 subscription_list 的 ai_monitor，checked 和 triggered 为 Unix 秒，failures 为当前连续失败次数，job 可查最近监控触发的更新。status 为 ok、failed、error（探测异常）或 pending。空值表示尚无记录，结合 profile_get 核对开关。
+- 后台空闲时约每 2 分钟通过已发布 AI 首选探测 ChatGPT，连续 3 次失败自动重筛，冷却 30 分钟。客户端按 fallback 切换备用节点，刷新原地址后加载新配置。服务端探测结果仅反映服务器网络。
+
 - 通过 subscription_list 找到 pid，使用 profile_metrics（id 为 pid）查看服务端最近一轮检测和历史统计。无样本时报告尚未采集，旧服务返回 404 时说明版本限制。普通网络检测的 samples_ms 保留超时空值，secondary_ms 是独立目标结果，缺字段表示未测。历史在线率按原始连通性统计，分别说明机场拉取成功率与节点在线率。
 - quota 中的 expires_at 是 Unix 秒，remaining_bytes 是剩余流量。缺失表示未知，state=cache 时注明 fetched_at 对应的原始采集时间。multiplier 是从节点名估算的流量倍率。这些套餐信息仅供观察，不参与自动切换排序，不在 TUI 中展示。
 - subscription_measurements（id 为订阅 ID）查询当前设备本地测速历史。区分设备与服务端的网络路径，保留不完整样本和失败标记。

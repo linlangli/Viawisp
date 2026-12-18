@@ -371,6 +371,16 @@ end
 begin
   if command == 'engine'
     @policy = JSON.parse(STDIN.read)
+    if @policy['monitor_node']
+      name = @policy.fetch('monitor_node')
+      delay = with_probe_kernel(@policy.fetch('monitor_proxies'), []) do |port, _|
+        result = node_delay(port, name, AI_TEST_URL, '200')
+        api(port, :get, '/version')
+        result
+      end
+      write_private(File.join(STATE, 'probe.json'), JSON.generate({'ok' => !delay.nil?}))
+      exit
+    end
     validate_groups(custom_groups)
     if @policy['validate_only']
       groups = custom_groups.map { |group| group['name'] }

@@ -155,6 +155,60 @@ class Migration(unittest.TestCase):
         self.call("GET", "/subscriptions/no-such-id", status=404)
         self.assertEqual(self.download(), self.original)
 
+    def test_monitor_threshold_cooldown_and_publication_guard(self):
+        from unittest.mock import patch
+        from worker import monitor_once
+        import time
+        now = int(time.time())
+        def tick(ok, seconds=120):
+            nonlocal now
+            now += seconds
+            with patch("worker.time.time", return_value=now):
+                monitor_once(self.store, lambda *_: ok)
+            return self.call("GET", "/subscriptions")[0]["ai_monitor"]
+        self.assertIsNone(tick(False))
+        with self.store.transaction() as db:
+            db.execute("UPDATE profiles SET due=12345")
+        self.call("PUT", "/profiles/personal", dict(self.spec, ai_monitor=True))
+        with self.store.transaction(False) as db:
+            self.assertEqual(db.execute("SELECT due FROM profiles").fetchone()[0], 12345)
+        self.assertEqual(tick(False)["failures"], 1)
+        self.assertEqual(tick(False, 10)["failures"], 1)
+        self.assertEqual(tick(True)["failures"], 0)
+        for count in [1, 2]:
+            self.assertEqual(tick(False)["failures"], count)
+        job = tick(False)["job"]
+        self.assertTrue(job)
+        self.assertEqual(self.call("POST", self.link + "/refresh")["job"], job)
+        run_once(self.store, lambda *_: ("proxies: [A,B,C]", {"passed": 3, "ai": 0}))
+        self.assertEqual(self.call("GET", "/jobs/" + job)["result"]["error"], "no_ai_replacement")
+        self.assertEqual(self.download(), self.original)
+        for _ in range(3):
+            self.assertEqual(tick(False)["job"], job)
+        self.assertEqual(self.call("GET", "/health")["pending"], 0)
+        retry = tick(False, 1800)["job"]
+        self.assertNotEqual(retry, job)
+        run_once(self.store, lambda *_: ("proxies: [A,B,C]", {"passed": 3, "ai": 1}))
+        self.assertEqual(self.call("GET", "/jobs/" + retry)["state"], "done")
+        self.assertEqual(self.download(), "proxies: [A,B,C]")
+        self.call("PATCH", self.link, {"paused": True})
+        self.assertEqual(tick(False)["checked"], 0)
+
+    def test_monitor_ignores_probe_errors_and_stale_results(self):
+        from worker import monitor_once
+        self.call("PUT", "/profiles/personal", dict(self.spec, ai_monitor=True))
+        monitor_once(self.store)
+        check = self.call("GET", "/subscriptions")[0]["ai_monitor"]
+        self.assertEqual((check["status"], check["failures"]), ("error", 0))
+        with self.store.transaction() as db:
+            db.execute("UPDATE ai_checks SET checked=0,failures=2")
+        def disable(*args):
+            self.call("PUT", "/profiles/personal", dict(self.spec, ai_monitor=False))
+            return False
+        monitor_once(self.store, disable)
+        self.assertIsNone(self.call("GET", "/subscriptions")[0]["ai_monitor"])
+        self.assertEqual(self.call("GET", "/health")["pending"], 0)
+
     def test_preview_create_and_schedule(self):
         self.run_job(self.call("POST", "/profiles/personal/preview"))
         self.assertEqual(self.download(), self.original)
@@ -259,7 +313,7 @@ class Migration(unittest.TestCase):
         fixture = self.path / "probe.rb"
         fixture.write_text(f"""
 TracePoint.new(:call) do |event|
-  next unless event.method_id == :run_pipeline
+  next unless [:run_pipeline, :with_probe_kernel].include?(event.method_id)
   event.disable
   {{TEST_URL: '204', IPPURE_URL: 'ip', AI_TEST_URL: 'ai', EXIT_IP_URL: 'trace'}}.each do |name, path|
     Object.send(:remove_const, name)
@@ -313,6 +367,11 @@ end.enable
         current = yaml.safe_load(self.download())
         self.assertEqual(len(current["proxies"]), 1)
         self.assertIn("JP Tokyo", current["proxies"][0]["name"])
+        from worker import monitor_once
+        self.call("PUT", "/profiles/personal", dict(spec, ai_monitor=True))
+        with patch("worker.subprocess.Popen", local_probe):
+            monitor_once(self.store)
+        self.assertEqual(self.call("GET", "/subscriptions")[0]["ai_monitor"]["status"], "ok")
         self.assertEqual(current["proxy-groups"][1]["proxies"], [current["proxies"][0]["name"]])
         self.assertNotIn("external-controller", current)
 

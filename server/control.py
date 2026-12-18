@@ -92,6 +92,7 @@ class Profile(Model):
     overrides: list[Override] | None = None
     rule_providers: dict[str, dict] | None = None
     ranking: Ranking = Ranking()
+    ai_monitor: bool | None = None
     interval_hours: int = Field(6, ge=0, le=720)
     min_retained_percent: int = Field(50, ge=0, le=100)
 
@@ -134,6 +135,14 @@ CREATE INDEX IF NOT EXISTS measurements_by_profile ON measurements(pid,measured)
 CREATE TRIGGER IF NOT EXISTS cleanup_measurements AFTER DELETE ON profiles
  BEGIN DELETE FROM measurements WHERE pid=OLD.id; END;
 CREATE TABLE IF NOT EXISTS bindings(sid TEXT PRIMARY KEY,pid TEXT,summary TEXT,legacy TEXT,writing INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS ai_checks(sid TEXT PRIMARY KEY, checked INTEGER, status TEXT,
+ failures INTEGER, triggered INTEGER, job TEXT);
+CREATE TRIGGER IF NOT EXISTS clear_ai_check AFTER DELETE ON bindings
+ BEGIN DELETE FROM ai_checks WHERE sid=OLD.sid; END;
+CREATE TRIGGER IF NOT EXISTS rebind_ai_check AFTER UPDATE OF pid ON bindings WHEN NEW.pid!=OLD.pid
+ BEGIN DELETE FROM ai_checks WHERE sid=OLD.sid; END;
+CREATE TRIGGER IF NOT EXISTS reset_ai_check AFTER UPDATE OF profile,paused ON subscriptions
+ BEGIN UPDATE ai_checks SET failures=0,checked=0,status='pending' WHERE sid=NEW.id; END;
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT,pid TEXT,sid TEXT,name TEXT,
  state TEXT,created TEXT,result TEXT,request_key TEXT UNIQUE);
 CREATE UNIQUE INDEX IF NOT EXISTS pending ON jobs(kind,pid,ifnull(sid,''),ifnull(name,''))
@@ -338,9 +347,17 @@ def create_app(store=None, admin=None, operator=None):
             for source_id in data.sources:
                 one(db, "SELECT id FROM sources WHERE id=?", source_id)
             if request.method == "PUT":
+                prior = db.execute("SELECT spec,due FROM profiles WHERE id=?", (data.id,)).fetchone()
+                due = int(time.time()) + data.interval_hours * 3600
+                if prior:
+                    old = json.loads(prior["spec"])
+                    if old.get("ai_monitor") != spec.get("ai_monitor"):
+                        db.execute("DELETE FROM ai_checks WHERE sid IN (SELECT sid FROM bindings WHERE pid=?)", (data.id,))
+                        if dict(old, ai_monitor=data.ai_monitor) == dict(spec, ai_monitor=data.ai_monitor):
+                            due = prior["due"]
                 db.execute("""INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
                               spec=excluded.spec,due=excluded.due""",
-                           (data.id, json.dumps(spec), int(time.time()) + data.interval_hours * 3600))
+                           (data.id, json.dumps(spec), due))
         return spec
 
     @app.post(base + "/profiles/{id}/preview", dependencies=private)
@@ -354,7 +371,9 @@ def create_app(store=None, admin=None, operator=None):
     @app.get(links)
     def listing():
         with store.transaction(False) as db:
-            return [{**dict(r), "summary": json.loads(r["summary"] or "{}")} for r in db.execute(
+            checks = {r["sid"]: dict(r) for r in db.execute("SELECT * FROM ai_checks")}
+            return [{**dict(r), "summary": json.loads(r["summary"] or "{}"),
+                     "ai_monitor": checks.get(r["id"])} for r in db.execute(
                 """SELECT id,name,paused,updated_at,pid,summary FROM subscriptions
                    LEFT JOIN bindings ON id=sid ORDER BY name""")]
 
