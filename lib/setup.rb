@@ -128,30 +128,39 @@ module PilotSetup
 
   def select_clients(clients, ready)
     choices = clients - ready
+    pick(choices, multiple: true) do |current, selected|
+      clients.map do |client|
+        next ready_row(client) if ready.include?(client)
+        checked = selected.include?(client)
+        row = "#{checked ? '●' : '○'}  #{LABELS.fetch(client).ljust(13)}#{checked ? '已选' : '未选'}"
+        choice_row(row, current == client)
+      end
+    end
+  end
+
+  def choice_row(label, active)
+    active ? style("  ❯ #{label}", '1;36') : "    #{label}"
+  end
+
+  def pick(choices, multiple: false)
     selected = choices.dup
     cursor = 0
-    hints = ['空格 切换', 'Enter 确认', 'q 取消']
+    hints = ['Enter 确认', 'q 取消']
+    hints.unshift('空格 切换') if multiple
     hints.unshift('↑↓ 移动') if choices.size > 1
     width = STDOUT.tty? ? STDOUT.winsize.last : 0
     per_line = width.between?(1, 44) ? 2 : hints.size
     footer = hints.each_slice(per_line).map { |keys| style("  #{keys.join('   ')}", '2') }
-    clear = interactive_output? ? "\e[#{clients.size + footer.size + 1}A\e[J" : ''
     STDIN.raw do |input|
       loop do
-        rows = clients.map do |client|
-          next ready_row(client) if ready.include?(client)
-          active = client == choices[cursor]
-          checked = selected.include?(client)
-          row = "  #{active ? '❯' : ' '} #{checked ? '●' : '○'}  #{LABELS.fetch(client).ljust(13)}#{checked ? '已选' : '未选'}"
-          active ? style(row, '1;36') : row
-        end
+        rows = yield choices[cursor], selected
         print (rows + [''] + footer).join("\r\n"), "\r\n"
         STDOUT.flush
         key = input.getc
-        print clear
+        print "\e[#{rows.size + footer.size + 1}A\e[J" if interactive_output?
         case key
         when nil, 'q', "\u0003", "\u0004" then return nil
-        when "\r", "\n" then return choices & selected
+        when "\r", "\n" then return multiple ? choices & selected : choices[cursor]
         when "\e"
           return nil unless IO.select([input], nil, nil, 0.1)
           next unless ['[', 'O'].include?(input.getc) && IO.select([input], nil, nil, 0.1)
@@ -160,6 +169,7 @@ module PilotSetup
           when 'B' then cursor = (cursor + 1) % choices.size
           end
         when ' '
+          next unless multiple
           client = choices[cursor]
           selected.include?(client) ? selected.delete(client) : selected << client
         end
@@ -168,8 +178,54 @@ module PilotSetup
   end
 
   def guidance
-    puts '  重启 Agent，在新会话中说「帮我部署 Viawisp」。'
-    puts '  运行 viawisp 查看、更新订阅或导出 YAML。'
+    puts "  #{style('服务配置', '1')}\n\n"
+    status = auth_status
+    return reuse_service(status) if status['url']
+
+    options = {connect: '连接已有服务', deploy: '部署新服务', later: '稍后配置'}
+    action = pick(options.keys) do |current|
+      options.map { |key, label| choice_row(label, current == key) }
+    end
+    case action
+    when :connect
+      puts '  重启 Agent，提供服务域名或公网 IP，在新会话中说'
+      puts '  「帮我连接已有的 Viawisp 服务，复用订阅和定时计划。」'
+    when :deploy
+      puts '  重启 Agent，提供服务器 IP，在新会话中说'
+      puts '  「先检查是否已有 Viawisp 服务，已有就连接，确认是空白主机后再部署。」'
+    else
+      return puts '  已跳过服务配置。稍后可运行 viawisp setup。'
+    end
     puts style('  请勿在对话里粘贴密码、SSH 私钥或管理密钥。', '2')
+  rescue StandardError => error
+    warn "  服务检查未完成。#{error.instance_of?(RuntimeError) ? error.message : '请检查本机配置。'}"
+    puts '  重启 Agent 后说「请检查并恢复已有的 Viawisp 连接」。'
+  end
+
+  def reuse_service(status)
+    origin = publishing_origin(status.fetch('url'))
+    puts "  已配置  #{origin}"
+    if status['migration_pending']
+      return puts '  重启 Agent 后说「核对原服务地址并迁移本机旧凭证」。'
+    end
+    role = status['admin'] ? 'admin' : 'operator'
+    unless status[role]
+      return puts '  缺少本机凭证。重启 Agent 后说「重新连接已配置的 Viawisp 服务」。'
+    end
+    token = keychain_access(origin, role, :read)
+    if status['v1']
+      raise '旧版服务响应异常。' unless server_request(origin, token, 'GET').is_a?(Array)
+    else
+      health = server_request(origin, token, 'GET', route: 'health')
+      raise '服务版本无法确认。' unless health.is_a?(Hash) && health['api'] == 2
+    end
+    puts "  #{style('✓', '32')} 已连接已有服务。运行 viawisp 查看、更新订阅或导出 YAML。"
+    if status['v1']
+      puts '  当前为旧版服务，沿用本地兼容模式。'
+    elsif status['admin']
+      puts '  重启 Agent 后可直接管理已有订阅。'
+    else
+      puts '  当前仅有本地操作权限。若需 Agent 管理，请接入此服务的管理员凭证。'
+    end
   end
 end

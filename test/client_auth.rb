@@ -123,25 +123,30 @@ class ClientAuthTest < Minitest::Test
     assert_equal 3, @calls.count { |path, _| path.end_with?('/jobs/refresh1') }
   end
 
-  def wizard(action = 'setup', success: true, skipped: false, keys: "\r")
+  def wizard(action = 'setup', success: true, skipped: false, keys: "\r", service: "\r")
     env = @env.merge('TERM' => 'xterm-256color', 'NO_COLOR' => '1')
     PTY.spawn(env, File.expand_path('../bin/viawisp', __dir__), action) do |r, w, pid|
-      if skipped
-        output = r.read
-        assert_includes output, '已接入'
-        refute_includes output, '空格'
-      else
+      unless skipped
         prompt = r.expect('q 取消', 5)
         assert prompt
         yield prompt.first if block_given?
         w.write(keys)
-        output = r.read
       end
-      assert_includes output, '帮我部署 Viawisp' if success && action == 'setup' && keys == "\r"
+      output = +''
+      if success && action == 'setup' && service
+        choices = r.expect(/服务配置.*q 取消/m, 5)
+        assert choices
+        output << choices.first
+        assert_includes output, '❯ 连接已有服务'
+        w.write(service)
+      end
+      output << r.read
+      assert_includes output, '已接入' if skipped
+      refute_includes output, '空格' if skipped
       refute_includes output, 'Skill 已就绪'
       Process.wait(pid)
       assert_equal success, $?.success?, output
-      assert_empty @calls
+      assert_empty @calls if service
       return output
     end
   end
@@ -166,6 +171,41 @@ class ClientAuthTest < Minitest::Test
     SH
     File.chmod(0700, tool)
     tools
+  end
+
+  def test_service_choices
+    setup_tools
+    assert_includes wizard, '复用订阅和定时计划'
+    assert_includes wizard(skipped: true, service: "\e[B\r"), '先检查是否已有'
+    assert_includes wizard(skipped: true, service: "\e[A\r"), '已跳过服务配置'
+    refute File.exist?(@file)
+  end
+
+  def test_setup_reuses_existing_connection
+    setup_tools
+    login('admin', @admin)
+    @calls.clear
+    original = File.binread(@file)
+    assert_includes wizard(service: nil), '已连接已有服务'
+    assert_equal [['/api/v2/health', :admin]], @calls
+    @admin = SecureRandom.urlsafe_base64(32)
+    output = wizard(skipped: true, service: nil)
+    assert_includes output, '恢复已有'
+    refute_includes output, '部署新服务'
+    @server.shutdown
+    @thread.join
+    output = wizard(skipped: true, service: nil)
+    assert_includes output, '恢复已有'
+    refute_includes output, '部署新服务'
+    assert_equal original, File.binread(@file)
+  end
+
+  def test_setup_reuses_operator_connection
+    setup_tools
+    login('operator', @operator)
+    @calls.clear
+    assert_includes wizard(service: nil), '仅有本地操作权限'
+    assert_equal [['/api/v2/health', :operator]], @calls
   end
 
   def test_setup_modes_and_conflicts
@@ -202,11 +242,11 @@ class ClientAuthTest < Minitest::Test
     SH
     File.chmod(0700, claude)
     mcp = File.join(@home, 'mcp')
-    assert_includes wizard(keys: 'q'), '已取消'
+    assert_includes wizard(keys: 'q', service: nil), '已取消'
     refute File.exist?(mcp)
     wizard(keys: "\e[B \r") { |prompt| assert_includes prompt, '↑↓ 移动' }
     assert File.file?(mcp)
-    output = wizard(keys: " \r") do |prompt|
+    output = wizard(keys: " \r", service: nil) do |prompt|
       assert_match(/✓  Codex +已接入\r\n  ❯ ●  Claude Code +已选/, prompt)
       refute_includes prompt, '↑↓ 移动'
     end
