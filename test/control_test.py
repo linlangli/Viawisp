@@ -155,6 +155,19 @@ class Migration(unittest.TestCase):
         self.call("GET", "/subscriptions/no-such-id", status=404)
         self.assertEqual(self.download(), self.original)
 
+    def test_shared_identity_ignores_display_name_and_nested_key_order(self):
+        from measurements import node_id
+        proxy = {"type": "example", "name": "旧名", "options": {"b": [1.5, "线路"], "a": True},
+                 "dialer-proxy": "中转", "port": 443, "password": "fixture"}
+        published = dict(proxy, name="新名", options={"a": True, "b": [1.5, "线路"]})
+        published["dialer-proxy"] += "【纯净度 89.2/100】"
+        result = subprocess.check_output(["ruby", "-r./lib/core/node_identity", "-e",
+            "puts JSON.parse(STDIN.read).map { |row| NodeIdentity.id(row) }"],
+            input=json.dumps([proxy, published]), text=True, cwd=ROOT)
+        self.assertEqual(result.splitlines(), [node_id(published)] * 2)
+        self.assertNotEqual(node_id(proxy), node_id(dict(proxy, port=444)))
+        self.assertNotEqual(node_id(proxy), node_id(dict(proxy, password="changed")))
+
     def test_device_rankings_are_private_scoped_and_never_publish(self):
         import hashlib
         path = self.link + "/devices"
@@ -314,10 +327,14 @@ class Migration(unittest.TestCase):
                 source = {"name": "nice", "state": "online" if i < 3 else "cache"}
                 node = {"key": "stable", "source": "nice", "name": f"node-{i}", "reachable": ok,
                         "network": {"median_ms": 20 if ok else None}, "reputation": None}
+                if i >= 2:
+                    node["node_id"] = "new-stable"
+                if i == 3:
+                    node["key"] = "reordered"
                 record(self.store, db, {"pid": "personal", "kind": "refresh"},
                        {"nodes": [node], "sources": [source]})
             self.assertNotIn(b"node-", db.execute("SELECT sample FROM measurements").fetchone()[0])
-            self.assertEqual(availability(self.store, db, 'personal'), {'stable': [1, 3]})
+            self.assertEqual(availability(self.store, db, 'personal'), {'stable': [1, 2], 'reordered': [0, 1]})
             self.assertEqual(availability(self.store, db, 'other'), {})
         metrics = self.call("GET", path)
         self.assertEqual(metrics["runs"], 3)
@@ -400,6 +417,7 @@ end.enable
         self.assertEqual(quota["remaining_bytes"], 0)
         self.assertLess(quota["seconds_to_expiry"], 0)
         node = metrics["nodes"][0]
+        self.assertEqual(node["chatgpt"]["successes"], 3)
         self.assertEqual(node["multiplier"], 0.5)
         self.assertEqual(node["network"]["successes"], 3)
         self.assertIsNotNone(node["network"]["secondary_ms"])
@@ -414,6 +432,12 @@ end.enable
         current = yaml.safe_load(self.download())
         self.assertEqual(len(current["proxies"]), 1)
         self.assertIn("JP Tokyo", current["proxies"][0]["name"])
+        import hashlib
+        target = self.link + "/devices/laptop/home"
+        self.call("PUT", target, dict(digest=hashlib.sha256(self.download().encode()).hexdigest(),
+                                     nodes=[dict(index=0, samples_ms=[10, 11, 12])]))
+        self.assertEqual(node["node_id"], self.call("GET", target)["nodes"][0]["node_id"])
+        self.assertNotIn(node["node_id"], self.download())
         from worker import monitor_once
         self.call("PUT", "/profiles/personal", dict(spec, ai_monitor=True, auto_monitor="自动切换"))
         with patch("worker.subprocess.Popen", local_probe):

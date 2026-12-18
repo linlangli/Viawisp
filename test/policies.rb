@@ -229,3 +229,54 @@ class AiRankingTest < Minitest::Test
     assert_empty rank(['failed', 0, nil, 100])
   end
 end
+
+require_relative '../lib/capabilities/builtins'
+require_relative '../lib/core/selection'
+
+class CapabilityContractTest < Minitest::Test
+  def test_registered_collectors_restrict_execution_before_side_effects
+    registry = CapabilityRegistry.new
+    calls = []
+    registry.register(:example, scope: :node, origins: [:device], provides: ['example.ms']) do |value:|
+      calls << value
+      {'ms' => value}
+    end
+    assert_raises(ArgumentError) { registry.call(:example, origin: :server, value: 1) }
+    assert_raises(KeyError) { registry.call(:missing, origin: :device) }
+    assert_raises(ArgumentError) { registry.register(:example, scope: :node, provides: ['other']) {} }
+    metrics = MetricSet.new(origin: :device)
+    metrics.add('example', registry.call(:example, origin: :device, value: 0))
+    assert_equal 0, metrics['example.ms']
+    assert_equal [0], calls
+  end
+
+  def test_unified_metrics_preserve_unknown_unmeasured_failure_and_expiry
+    sample = {'samples_ms' => [nil, 0, 10], 'node_id' => 'example', 'youtube' => {'error' => 'sample_changed'},
+              'download' => {'mbps' => 24}, 'reputation' => {purity: nil, flags: {'tor' => false}}}
+    facts = MetricSet.from(sample, origin: :device, device: 'a', network: 'home', measured_at: 50)
+    assert_equal 5, facts['network.median_ms']
+    assert_equal 'ms', facts.point('network.jitter_ms').unit
+    assert_equal false, facts['ip.flags.tor']
+    assert_equal :unknown, facts.point('ip.purity').status
+    assert_equal :unmeasured, facts.point('chatgpt.available').status
+    assert_equal :failed, facts.point('youtube.stalls').status
+    assert_equal 'Mbps', facts.point('download.mbps').unit
+    assert_equal :expired, facts.point('download.mbps', max_age: 5, now: 56).status
+    assert_equal %w[a home example], [facts.device, facts.network, facts.node_id]
+    quota = MetricSet.from({'fetched_at' => 10, 'quota' => {'remaining_bytes' => 0}}, origin: :server, measured_at: 100)
+    assert_equal 0, quota['provider.remaining_bytes']
+    assert_equal :expired, quota.point('provider.remaining_bytes', max_age: 60, now: 101).status
+  end
+
+  def test_initial_failure_is_final_and_ai_is_opt_in
+    row = {'network' => Measurements.network([nil, nil, 5]), 'reachable' => false}
+    refute NodeSelection.eligible?(MetricSet.from(row, origin: :server), {})
+    jp = {'name' => 'example | JP01'}
+    us = {'name' => 'example | US01'}
+    refute NodeSelection.ai_candidate?(jp, {}, [{'source' => 'auto'}])
+    groups = [{'source' => 'ai'}]
+    assert NodeSelection.ai_candidate?(jp, {}, groups)
+    refute NodeSelection.ai_candidate?(us, {}, groups)
+    assert NodeSelection.ai_candidate?(us, {'ranking' => {'countries' => ['US']}}, groups)
+  end
+end

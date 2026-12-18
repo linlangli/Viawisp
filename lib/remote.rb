@@ -84,17 +84,14 @@ class PilotRemote < PilotMenu
     raise '请通过 VIAWISP_MIHOMO 指定本机 Mihomo 路径' unless File.executable?(mihomo_core)
     sample = with_probe_kernel(nodes, targets) do |port, listeners|
       if mode == 'network'
-        values = Array.new(3) { node_delay(port, data.fetch('node'), TEST_URL, '204') }
-        secondary = node_delay(port, data.fetch('node'), EXIT_IP_URL, '200')
-        next {'network' => Measurements.network(values).merge('secondary_ms' => secondary)}
+        network = collect_capability(:network, port: port, name: data.fetch('node'), attempts: 3)
+        network['secondary_ms'] = collect_capability(:secondary, port: port, name: data.fetch('node'))
+        next {'network' => network}
       end
-      script = File.expand_path('../agent/probe.mjs', __dir__)
-      input = {port: listeners.first.fetch('port'), mode: mode, video: data['video']}
-      output, status = Open3.capture2('node', script, stdin_data: JSON.generate(input))
-      raise '本机采集失败，请检查 Node.js 和依赖' unless status.success?
-      JSON.parse(output)
+      collect_capability(mode.to_sym, port: listeners.first.fetch('port'), video: data['video'])
     end
-    sample.merge!('node' => data.fetch('node'), 'measured_at' => Time.now.utc.iso8601)
+    sample.merge!('node' => data.fetch('node'), 'node_id' => NodeIdentity.id(targets.first),
+                  'measured_at' => Time.now.utc.iso8601)
     local_measurements(id, sample)
     sample
   end

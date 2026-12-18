@@ -19,6 +19,7 @@ test('server fingerprint tracks runtime changes independently of local setup and
     assert.equal(serverDigest({ ...files, [path]: 'changed' }), digest)
   }
   for (const path of ['server/control.py', 'lib/engine.rb', 'server/measurements.py',
+    'lib/core/probe_pipeline.rb', 'lib/core/metrics.rb', 'lib/capabilities/builtins.rb',
     'templates/base.yaml', 'server/compose/Dockerfile']) {
     assert.ok(files[path])
     assert.notEqual(serverDigest({ ...files, [path]: 'changed' }), digest)

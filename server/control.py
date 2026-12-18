@@ -412,10 +412,12 @@ def create_app(store=None, admin=None, operator=None):
         proxies = yaml.safe_load(body)["proxies"]
         if sorted(n.index for n in data.nodes) != list(range(len(proxies))):
             raise HTTPException(422, "invalid_node_indices")
+        from measurements import node_id
         ranked = []
         for sample in data.nodes:
             good = [n for n in sample.samples_ms if n is not None]
-            ranked.append(dict(name=proxies[sample.index]["name"], samples_ms=sample.samples_ms,
+            ranked.append(dict(name=proxies[sample.index]["name"], node_id=node_id(proxies[sample.index]),
+                               samples_ms=sample.samples_ms,
                                successes=len(good), median_ms=statistics.median(good) if good else None))
         ranked.sort(key=lambda n: (-n["successes"], n["median_ms"] or 0, n["name"]))
         payload = store.cipher.encrypt(json.dumps(dict(digest=data.digest, nodes=ranked)).encode())

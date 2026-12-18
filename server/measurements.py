@@ -1,11 +1,32 @@
 """Private, bounded observations and per-profile network history."""
 from collections import defaultdict
+import hashlib
 import json
+import re
+import struct
 import statistics
 import time
 
 WINDOW = 30 * 86400
 MAX_RUNS = 120
+
+
+def node_id(proxy):
+    """Match lib/core/node_identity.rb using the validated published node, never client input."""
+    def canonical(value):
+        if isinstance(value, dict):
+            return {"map": [[str(k), canonical(v)] for k, v in sorted(value.items(), key=lambda pair: str(pair[0]))]}
+        if isinstance(value, list):
+            return [canonical(v) for v in value]
+        if isinstance(value, float):
+            return {"float": struct.pack(">d", value).hex()}
+        return value
+
+    config = {k: v for k, v in proxy.items() if k != "name"}
+    if isinstance(config.get("dialer-proxy"), str):
+        config["dialer-proxy"] = re.sub(r"【纯净度 (?:未知|[0-9.]+/100)】$", "", config["dialer-proxy"])
+    data = json.dumps(canonical(config), ensure_ascii=False, separators=(",", ":"))
+    return "v1_" + hashlib.sha256(data.encode()).hexdigest()
 
 
 def record(store, db, job, sample):
@@ -45,6 +66,7 @@ def availability(store, db, pid):
 def report(store, db, pid):
     now = int(time.time())
     nodes = defaultdict(list)
+    identities = {}
     sources = defaultdict(list)
     counts = defaultdict(lambda: [0, 0])
     latest = None
@@ -56,7 +78,10 @@ def report(store, db, pid):
         for source in sample["sources"]:
             sources[source["name"]].append(source["state"] == "online")
         for node in sample["nodes"]:
-            nodes[node["key"]].append(node)
+            # Newest first. Bridge old snapshots only when the exact legacy key is known.
+            if node.get("node_id"):
+                identities[node["key"]] = node["node_id"]
+            nodes[identities.get(node["key"], node["key"])].append(node)
             count = counts[node["source"]]
             count[0] += node["reachable"]
             count[1] += 1
@@ -71,7 +96,7 @@ def report(store, db, pid):
         if expiry:
             source["quota"]["seconds_to_expiry"] = expiry - now
     for node in latest["nodes"]:
-        rows = nodes[node["key"]]
+        rows = nodes[node.get("node_id", node["key"])]
         past = history([n["reachable"] for n in rows])
         delays = [n["network"]["median_ms"] for n in rows if n["network"]["median_ms"] is not None]
         past["median_ms"] = statistics.median(delays) if delays else None

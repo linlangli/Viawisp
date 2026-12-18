@@ -71,6 +71,25 @@ npm 包内含服务代码，无需下载仓库。安装 npm 包本身不会修�
 
 只回传设备与网络代号、订阅内容摘要、节点序号和延迟样本。服务端加密保存每个设备和网络组合的最新一轮，每个订阅最多 64 组，超过 30 天的记录不再返回，在后续上传时清理。管理员可查看各组排名，按探测成功次数降序、延迟中位数升序展示，保留失败项。历史版本会标明已过期。排名不会影响现有筛选算法和订阅内容。
 
+## 开发采集能力
+
+内置采集能力在 `lib/capabilities/builtins.rb` 注册。每项声明唯一标识、适用对象、可运行的位置和提供的指标。执行入口为 `collect_capability`。下载与 YouTube 实播仅允许在设备上运行。新增模块需在 `package.json` 的 files 中列出具体 Ruby 文件，npm 安装和服务部署共用这份清单。
+
+`lib/core/probe_pipeline.rb` 负责组织探测，`lib/core/selection.rb` 负责准入条件，`lib/probe_output.rb` 负责展示。先完成普通检测和 AI 检测，再做出口分析与准入判断。补测只为统计和自动切换排序提供数据，不能让初检失败节点重新入选。AI 和自动切换仍使用原有排名模块。
+
+使用 `MetricSet.from` 读取服务端节点、机场、设备报告或单次测速记录。例如读取设备报告中的一个节点。
+
+```ruby
+metrics = MetricSet.from(row, origin: :device, device: report['device'],
+                         network: report['network'], measured_at: report['measured'])
+latency = metrics.point('network.median_ms', max_age: 1800)
+puts latency.value if latency.status == :ok
+```
+
+常用指标包括 `ip.purity`、`chatgpt.successes`、`history.online_percent`、`provider.remaining_bytes`、`download.mbps` 和 `youtube.stalls`。状态区分 ok、unknown、unmeasured、failed、expired。数值为零和布尔值 false 均为有效结果。采集时间未知时不推测新鲜度。新增插件可调用 `MetricSet#add` 写入独立命名空间。策略应明确处理缺失数据，设备和服务器的样本分别读取。
+
+新记录中的 `node_id` 用于跨轮次和跨设备关联。标识由节点连接配置生成，忽略显示名称、映射字段顺序及发布时附加的纯净度标签。连接参数或凭证变化会产生新标识。只在同一服务和对应的订阅范围内关联。历史记录缺少标识时保留旧 key，现有去重及自动切换评分继续使用原 key。标识不会写入公开订阅。无需迁移数据库。
+
 ## 服务端采集
 
 升级服务后，预演和更新任务会自动采集数据。用 `profile_metrics` 查询当前策略最近一轮数据和最近 30 天内最多 120 轮的统计。测量记录在服务端加密保存，只有管理员可以查询。

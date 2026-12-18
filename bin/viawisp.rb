@@ -375,10 +375,10 @@ begin
       name = @policy.fetch('monitor_node')
       delay = with_probe_kernel(@policy.fetch('monitor_proxies'), []) do |port, _|
         result = if @policy['monitor_kind'] == 'auto'
-                   ms = node_delay(port, name, TEST_URL, '204')
+                   ms = collect_capability(:network, port: port, name: name, attempts: 1)['median_ms']
                    ms if ms && ms <= @policy.fetch('monitor_limit')
                  else
-                   node_delay(port, name, AI_TEST_URL, '200')
+                   collect_capability(:chatgpt, port: port, name: name, attempts: 1)['median_ms']
                  end
         api(port, :get, '/version')
         result

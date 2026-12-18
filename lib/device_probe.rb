@@ -159,7 +159,8 @@ module DeviceProbe
                 break
               end
               name = nodes[index].fetch('name')
-              samples[index] = {index: index, samples_ms: Array.new(3) { node_delay(port, name, TEST_URL, '204') }}
+              result = collect_capability(:network, port: port, name: name, attempts: 3)
+              samples[index] = {index: index, samples_ms: result.fetch('samples_ms')}
             end
           end
         end.each(&:value)

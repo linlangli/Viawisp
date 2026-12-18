@@ -87,6 +87,8 @@ ranking:
 
 ## 本机节点测速
 
+对比 profile_metrics、subscription_measurements 和 subscription_device 的 ranking 时，先确认同一服务、订阅及对应策略，再按 node_id 关联节点，分别标明采集时间、设备和网络。旧记录缺少 node_id 时不要仅凭名称判定是同一节点。chatgpt 字段缺失或为空表示无检测数据，不能判为检测失败。设备数据不参与当前服务端筛选。
+
 ### 设备定时探测和独立排名
 
 1. 先用 subscription_list 核对订阅 ID，要求管理员接入、已绑定、未暂停。用 subscription_device 的 action=list 检查服务端支持，404 时核对服务版本。缺少工具则更新插件并重启 Agent。用户希望在某台设备上运行时，需要在那台设备执行。支持 macOS launchd 和 Linux systemd 用户服务。需要 Mihomo，可设 VIAWISP_MIHOMO 或放入 PATH。
