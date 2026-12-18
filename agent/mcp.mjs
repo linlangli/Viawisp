@@ -74,11 +74,11 @@ tool('capability list', '获取本机插件或已连接服务器注册的采集�
 tool('capability describe', '查询指定能力的适用对象、执行位置和指标类型', { id, origin }, data => ({ data }), read)
 tool('profile list', '列出策略配置', {}, undefined, read)
 tool('profile get', '读取完整策略，修改前保留未涉及的字段', { id }, undefined, read)
-tool('profile metrics', '读取策略最近的服务端节点、机场套餐和历史可用性测量值', { id }, undefined, read)
+tool('profile metrics', '读取服务器路径的节点、套餐和历史测量值，不能代表设备延迟', { id }, undefined, read)
 tool('subscription measurements', '读取本机该订阅的测速记录，按时间倒序返回', { id }, undefined, read)
-tool('subscription device', '设备网络测速。run 单次测速并上传，enable 开启定时任务，disable 停止，status 本机状态，list 列出设备和网络，ranking 查看指定设备网络排名。测速消耗流量，需用户同意。', {
-  id, action: z.enum(['enable', 'disable', 'run', 'status', 'list', 'ranking']),
-  network: id.optional().describe('默认按网关自动识别，可指定固定网络代号。查排名时必填'),
+tool('subscription device', '设备网络测速。run 单次测速并上传，enable 开启定时任务，disable 停止，status 本机状态，list 列出设备和网络，ranking 查看整轮排名，metrics 查询指定设备网络的各节点测量和过期状态。测速消耗流量，需用户同意。', {
+  id, action: z.enum(['enable', 'disable', 'run', 'status', 'list', 'ranking', 'metrics']),
+  network: id.optional().describe('默认按网关自动识别，可指定固定网络代号。查排名或指标时必填'),
   device: id.optional(), minutes: z.number().int().min(5).max(1440).optional(),
   confirm: z.literal(true).optional()
 }, data => ({ data }))
@@ -91,6 +91,8 @@ tool('subscription list', '列出订阅及绑定状态，不含下载令牌', {}
 tool('subscription probe', '本机按节点采集下载速度和 YouTube 实播。list 列出节点，其余模式指定完整节点名，每次测一个节点，会消耗流量。', {
   id, mode: z.enum(['list', 'network', 'download', 'youtube', 'both']),
   node: z.string().min(1).max(512).optional(),
+  upload: z.boolean().optional().describe('默认仅本机保存，明确同意上传本次测量后传 true 和 confirm=true'),
+  network: id.optional().describe('可选固定网络代号'), confirm: z.literal(true).optional(),
   video: z.string().regex(/^[a-zA-Z0-9_-]{11}$/).optional()
 }, data => ({ data }))
 tool('subscription create', '提交创建独立订阅任务，返回 job',

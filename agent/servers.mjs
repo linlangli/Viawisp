@@ -31,7 +31,7 @@ export function serverDigest(files) {
 export function bundle() {
   const files = JSON.parse(load('package.json')).files.filter(path => path.endsWith('.rb'))
   files.push('package.json', 'bin/viawisp.rb', 'templates/base.yaml',
-    'server/requirements.txt', ...['control', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements'].map(n => 'server/' + n + '.py'),
+    'server/requirements.txt', ...['control', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements', 'device_metrics'].map(n => 'server/' + n + '.py'),
     ...['Dockerfile', 'compose.yaml', 'external.yaml', 'Caddyfile', 'Caddyfile.ip'].map(n => 'server/compose/' + n))
   const contents = Object.fromEntries(files.map(path => [path, load(path)]))
   const metadata = JSON.parse(contents['package.json'])

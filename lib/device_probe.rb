@@ -70,17 +70,51 @@ module DeviceProbe
     end
   end
 
+  def device_id(origin)
+    dir = File.join(STATE, 'device-probes', Digest::SHA256.hexdigest(origin))
+    FileUtils.mkdir_p(dir, mode: 0700)
+    key = File.join(dir, 'device')
+    File.open(key, File::RDWR | File::CREAT, 0600) do |f|
+      f.flock(File::LOCK_EX)
+      f.write(SecureRandom.hex(16)) if f.size.zero?
+    end
+    identifier(File.read(key))
+  end
+
+  def verify_device_context(origin, device, network, label)
+    raise '测速期间网络变化，请重试' if network && network != device_network(device, label)
+    raise '服务地址已改变' unless publishing_origin(access_settings.fetch('url')).to_s == origin
+  end
+
+  def upload_sample(id, body, index, sample)
+    report = {digest: Digest::SHA256.hexdigest(body), index: index,
+              measured_at: Time.iso8601(sample.fetch('measured_at')).to_i}
+    if sample['network']
+      report[:network] = sample['network'].slice('samples_ms', 'secondary_ms')
+    end
+    %w[download youtube].each do |kind|
+      values = sample[kind]
+      next unless values
+      fields = kind == 'download' ? %w[bytes complete first_byte_ms total_ms mbps] :
+        %w[startup_ms sample_ms played_ms resolution stalls buffering_ms buffering_percent
+           min_buffer_ms frames dropped_frames dropped_percent]
+      report[kind] = values['error'] ? {error: 'failed'} : values.slice(*fields)
+    end
+    v2('PUT', "subscriptions/#{id}/devices/#{sample.fetch('device')}/#{sample.fetch('network_id')}/metrics", report)
+  end
+
   def device_action(data)
     id = identifier(data.fetch('id'))
     action = data.fetch('action')
     raise '请先确认测速和上传或停用任务' if %w[enable disable run].include?(action) && data['confirm'] != true
-    raise '请指定设备和网络代号' if action == 'ranking' && (!data['device'] || !data['network'])
+    raise '请指定设备和网络代号' if %w[ranking metrics].include?(action) && (!data['device'] || !data['network'])
     origin = publishing_origin(access_settings.fetch('url')).to_s
     raise '服务地址已改变，请重新设置探测' if data['origin'] && data['origin'] != origin
     route = "subscriptions/#{id}/devices"
     return v2('GET', route) if action == 'list'
-    if action == 'ranking'
-      return v2('GET', "#{route}/#{identifier(data.fetch('device'))}/#{identifier(data.fetch('network'))}")
+    if %w[ranking metrics].include?(action)
+      path = "#{route}/#{identifier(data.fetch('device'))}/#{identifier(data.fetch('network'))}"
+      return v2('GET', action == 'metrics' ? path + '/metrics' : path)
     end
     dir = File.join(STATE, 'device-probes', Digest::SHA256.hexdigest(origin))
     FileUtils.mkdir_p(dir, mode: 0700)
@@ -97,12 +131,7 @@ module DeviceProbe
     raise '未知操作' unless %w[enable run tick].include?(action)
     File.open(path + '.lock', File::RDWR | File::CREAT, 0600) do |lock|
       raise '本订阅正在测速' unless lock.flock(File::LOCK_EX | File::LOCK_NB)
-      key = File.join(dir, 'device')
-      File.open(key, File::RDWR | File::CREAT, 0600) do |f|
-        f.flock(File::LOCK_EX)
-        f.write(SecureRandom.hex(16)) if f.size.zero?
-      end
-      device = identifier(File.read(key))
+      device = device_id(origin)
       node_core = data['core'] || ENV['VIAWISP_MIHOMO'] || CORE
       unless File.executable?(node_core) && File.file?(node_core)
         node_core = ENV.fetch('PATH', '').split(':').map { |d| File.join(d, 'mihomo') }.find { |p| File.executable?(p) }
@@ -115,7 +144,7 @@ module DeviceProbe
       if action == 'enable'
         minutes = data.fetch('minutes', 30)
         raise '探测间隔应为 5 至 1440 分钟' unless minutes.is_a?(Integer) && minutes.between?(5, 1440)
-        config = {action: 'tick', origin: origin, id: id, core: File.realpath(node_core), network: data['network']}
+        config = {action: 'tick', origin: origin, id: id, core: File.realpath(node_core), network: data['network'], minutes: minutes}
         write_private(path, JSON.generate(config))
         begin
           probe_timer(path, minutes)
@@ -125,9 +154,11 @@ module DeviceProbe
         end
         return {configured: true, device: device, network: network, minutes: minutes}
       end
+      supports_metrics = v2('GET', 'health')['device_metrics'] == 1
       report = measure_device(entry, node_core)
-      raise '测速期间网络变化，请重试' unless network == device_network(device, data['network'])
-      raise '服务地址已改变' unless publishing_origin(access_settings.fetch('url')).to_s == origin
+      verify_device_context(origin, device, network, data['network'])
+      report[:interval_minutes] = data['minutes'] if action == 'tick' && data['minutes']
+      report = report.slice(:digest, :nodes) unless supports_metrics
       uploaded = v2('PUT', "#{route}/#{device}/#{network}", report)
       write_private(result, JSON.generate(uploaded))
       uploaded
@@ -145,10 +176,11 @@ module DeviceProbe
     end
     nodes = profile_yaml(body.force_encoding('UTF-8')).fetch('proxies')
     raise '仅支持 1 至 2000 个节点' unless nodes.size.between?(1, 2000)
+    started = Time.now.to_i
     samples = Array.new(nodes.size)
     with_sync_client(core: core) do
       with_probe_kernel(nodes, []) do |port, _|
-        scheduler = ProbeScheduler.new(capabilities, origin: :device, workers: 6)
+        scheduler = ProbeScheduler.new(capabilities, origin: :device, usage: :user_experience, workers: 6)
         scheduler.each(nodes.each_index.to_a) do |index, _|
           name = nodes[index].fetch('name')
           result = scheduler.collect(:network, port: port, name: name, attempts: 3)
@@ -157,6 +189,6 @@ module DeviceProbe
         api(port, :get, '/version')
       end
     end
-    {digest: Digest::SHA256.hexdigest(body), nodes: samples}
+    {digest: Digest::SHA256.hexdigest(body), nodes: samples, measured_at: started}
   end
 end

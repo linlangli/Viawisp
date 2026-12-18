@@ -106,7 +106,7 @@ strategies:
 
 - 通过 subscription_list 找到 pid，使用 profile_metrics（id 为 pid）查看服务端最近一轮检测和历史统计。无样本时报告尚未采集，旧服务返回 404 时说明版本限制。普通网络检测的 samples_ms 保留超时空值，secondary_ms 是独立目标结果，缺字段表示未测。历史在线率按原始连通性统计，分别说明机场拉取成功率与节点在线率。
 - quota 中的 expires_at 是 Unix 秒，remaining_bytes 是剩余流量。缺失表示未知，state=cache 时注明 fetched_at 对应的原始采集时间。multiplier 是从节点名估算的流量倍率。这些套餐信息仅供观察，不参与自动切换排序，不在 TUI 中展示。
-- subscription_measurements（id 为订阅 ID）查询当前设备本地测速历史。区分设备与服务端的网络路径，保留不完整样本和失败标记。
+- subscription_measurements（id 为订阅 ID）查询当前设备本地测速历史。按 freshness 查各项时效，本机历史不能证明订阅版本仍相同。保留不完整样本和失败标记。
 
 ## 本机节点测速
 
@@ -115,8 +115,12 @@ strategies:
 ### 设备定时探测和独立排名
 
 1. 先用 subscription_list 核对订阅 ID，要求管理员接入、已绑定、未暂停。用 subscription_device 的 action=list 检查服务端支持，404 时核对服务版本。缺少工具则更新插件并重启 Agent。用户希望在某台设备上运行时，需要在那台设备执行。支持 macOS launchd 和 Linux systemd 用户服务。需要 Mihomo，可设 VIAWISP_MIHOMO 或放入 PATH。
-2. 说明会对全部已发布节点各做 3 次普通网络请求，并上传设备随机代号、网络代号、订阅版本摘要、节点序号和延迟样本。取得用户同意后，subscription_device 传 id、action=enable、minutes（默认 30，5–1440）、confirm=true。单次采集用 run。默认按网关自动识别网络，无法识别时请用户选一个固定 network 代号，如 home。固定代号不会随网络切换，避免混用。不要使用真实 Wi-Fi 名或密钥。停用用 disable 和 confirm=true，卸载前先停用。
-3. status 返回本机配置和上次结果。list 返回设备、网络和采集时间。ranking 需要 id、device、network，返回最近一轮按成功次数和延迟中位数排列的全部节点，包括失败项。current=false 代表旧订阅版本，明确说明时间及版本。排名只供分析，不自动修改分组、筛选、客户端选择和订阅发布顺序。设备网络切换或重新发布途中产生的失效样本会被拒绝。
+2. 说明会对全部已发布节点各做 3 次普通网络请求，并上传设备随机代号、网络代号、订阅版本摘要、节点序号、采集时间、任务间隔和延迟样本。取得用户同意后，subscription_device 传 id、action=enable、minutes（默认 30，5–1440）、confirm=true。单次采集用 run。默认按网关自动识别网络，无法识别时请用户选一个固定 network 代号，如 home。固定代号不会随网络切换，避免混用。不要使用真实 Wi-Fi 名或密钥。停用用 disable 和 confirm=true，卸载前先停用。
+3. status 返回本机配置和上次结果。list 返回设备、网络和采集时间。ranking 需要 id、device、network，返回最近一轮按成功次数和延迟中位数排列的全部节点，包括失败项。先看 status，version_changed 表示订阅版本变化，missing 表示没有对应数据。排名只供分析，不自动修改分组、筛选、客户端选择和订阅发布顺序。设备网络切换或重新发布途中产生的失效样本会被拒绝。
+
+4. 查询设备各项指标用 subscription_device 的 action=metrics，传 id、device、network。按节点分别读取 metrics.network、download、youtube 的 status 和 measured_at。仅使用当前版本且对应项 fresh 的值，网络有效 30 分钟，下载和视频有效 60 分钟。fresh 只表示数据新鲜，available=false 表示该轮网络测试全部失败。failed 是采集失败，missing 是缺测，expired 是过期。旧服务不支持时提示升级。
+5. 超过两个任务周期加 5 分钟没有上报会返回 offline_suspected，可能是休眠、换网或任务停止。未知周期不推断离线。遇到 fallback=client_probe 时建议在目标设备复测缺少的项目，不用服务器或其他网络结果填补，不据此判定节点故障。paused 时先告知已暂停。
+6. 单节点默认只保存本机。仅在用户明确同意上传本次结果后，对已绑定、未暂停的订阅调用 subscription_probe 时附带 upload=true 和 confirm=true，network 规则同上。上传测量数值或失败标记，不含视频 ID、错误详情。单节点回传不修改整轮排名，定时任务不自动测下载和视频。
 
 用户要求测网络、下载速度或 YouTube 流畅度时，用 subscription_list 定位订阅 ID。对该 ID 调用 subscription_probe，mode=list 获取已发布节点名，再按完整 node 名逐个调用。mode 可选 network（普通网络）、download、youtube、both（下载和视频），video 可传 11 位 YouTube 视频 ID。每次仅测一个节点，说明会消耗流量。未指定范围时先选一个有代表性的节点。需要本机 Mihomo，实播还需要 Chrome 或 Chromium。
 

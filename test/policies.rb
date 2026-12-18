@@ -323,3 +323,21 @@ class StrategyTest < Minitest::Test
     scheduler.each([1], budget: 0) { flunk 'expired budget' }
   end
 end
+
+class MeasurementUsageTest < Minitest::Test
+  def test_device_experience_requires_fresh_matching_observations
+    row = {'samples_ms' => [1, 2, 3], 'measured_at' => 100, 'device' => 'a', 'network_id' => 'wifi'}
+    args = {usage: :user_experience, device: 'a', network: 'wifi', now: 120}
+    key = 'network.median_ms'
+    data = MetricSet.from(row, origin: :device)
+    assert_equal 2, data.point(key, **args).value
+    assert_equal :wrong_scope, data.point(key, **args.merge(device: 'b')).status
+    assert_equal :wrong_scope, data.point(key, **args.merge(network: 'office')).status
+    assert_nil data.point(key, **args.merge(now: 1900)).value
+    assert_equal :wrong_origin, MetricSet.from(row, origin: :server).point(key, **args).status
+    assert_raises(ArgumentError) { MetricSet.from(row.merge('origin' => 'server'), origin: :device) }
+    registry = CapabilityRegistry.new
+    registry.register(:probe, scope: :node, provides: [key]) { flunk 'wrong origin must not run' }
+    assert_raises(ArgumentError) { registry.call(:probe, origin: :server, usage: :user_experience) }
+  end
+end

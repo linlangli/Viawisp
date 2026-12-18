@@ -1,8 +1,6 @@
 """V2 control plane. V1 remains the sole public download endpoint."""
 import hmac
-import hashlib
-import statistics
-import yaml
+import device_metrics
 import json
 import os
 import sqlite3
@@ -41,16 +39,6 @@ class Source(Model):
         if url.scheme != "https" or not url.hostname or url.username or url.fragment:
             raise ValueError("https")
         return value
-
-
-class DeviceSample(Model):
-    index: int = Field(ge=0)
-    samples_ms: list[Annotated[int, Field(ge=0, le=120000)] | None] = Field(min_length=3, max_length=3)
-
-
-class DeviceReport(Model):
-    digest: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-    nodes: list[DeviceSample] = Field(min_length=1, max_length=2000)
 
 
 class Condition(Model):
@@ -328,7 +316,7 @@ def create_app(store=None, admin=None, operator=None):
     def health():
         with store.transaction(False) as db:
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
-        return {"api": 2, "pending": pending, "server_digest": digest}
+        return {"api": 2, "pending": pending, "server_digest": digest, "device_metrics": 1}
 
     @app.get(base + "/capabilities", dependencies=private)
     def capabilities():
@@ -392,7 +380,7 @@ def create_app(store=None, admin=None, operator=None):
         from measurements import report
         with store.transaction(False) as db:
             one(db, "SELECT id FROM profiles WHERE id=?", id)
-            return report(store, db, id)
+            return dict(report(store, db, id), origin="server", usage="server_health")
 
     @app.delete(base + "/profiles/{id}", dependencies=private)
     def remove_profile(id: Id):
@@ -440,34 +428,16 @@ def create_app(store=None, admin=None, operator=None):
     reports = links + "/{id}/devices"
 
     @app.put(reports + "/{device}/{network}", dependencies=private)
-    def upload_report(id: Id, device: Id, network: Id, data: DeviceReport):
-        with store.transaction(False) as db:
-            row = one(db, "SELECT profile,pid FROM subscriptions JOIN bindings ON sid=id WHERE id=? AND paused=0", id)
-        body = row["profile"]
-        if hashlib.sha256(body.encode()).hexdigest() != data.digest:
-            raise HTTPException(409, "subscription_changed")
-        proxies = yaml.safe_load(body)["proxies"]
-        if sorted(n.index for n in data.nodes) != list(range(len(proxies))):
-            raise HTTPException(422, "invalid_node_indices")
-        from measurements import node_id
-        ranked = []
-        for sample in data.nodes:
-            good = [n for n in sample.samples_ms if n is not None]
-            ranked.append(dict(name=proxies[sample.index]["name"], node_id=node_id(proxies[sample.index]),
-                               samples_ms=sample.samples_ms,
-                               successes=len(good), median_ms=statistics.median(good) if good else None))
-        ranked.sort(key=lambda n: (-n["successes"], n["median_ms"] or 0, n["name"]))
-        payload = store.cipher.encrypt(json.dumps(dict(digest=data.digest, nodes=ranked)).encode())
-        now = int(time.time())
-        with store.transaction() as db:
-            live = one(db, "SELECT profile,pid FROM subscriptions JOIN bindings ON sid=id WHERE id=? AND paused=0", id)
-            if tuple(live) != tuple(row):
-                raise HTTPException(409, "subscription_changed")
-            db.execute("DELETE FROM device_reports WHERE measured<?", (now - 30 * 86400,))
-            db.execute("INSERT OR REPLACE INTO device_reports VALUES(?,?,?,?,?)", (id, device, network, now, payload))
-            db.execute("""DELETE FROM device_reports WHERE rowid IN (SELECT rowid FROM device_reports WHERE sid=?
-                          ORDER BY measured DESC,rowid DESC LIMIT -1 OFFSET 64)""", (id,))
-        return dict(device=device, network=network, measured=now, count=len(ranked))
+    def upload_report(id: Id, device: Id, network: Id, data: device_metrics.DeviceReport):
+        return device_metrics.save(store, id, device, network, data)
+
+    @app.put(reports + "/{device}/{network}/metrics", dependencies=private)
+    def upload_metrics(id: Id, device: Id, network: Id, data: device_metrics.SingleReport):
+        return device_metrics.save(store, id, device, network, data)
+
+    @app.get(reports + "/{device}/{network}/metrics", dependencies=private)
+    def device_measurements(id: Id, device: Id, network: Id):
+        return device_metrics.read(store, id, device, network)
 
     @app.get(reports, dependencies=private)
     def devices(id: Id):
@@ -477,13 +447,7 @@ def create_app(store=None, admin=None, operator=None):
 
     @app.get(reports + "/{device}/{network}", dependencies=private)
     def device_report(id: Id, device: Id, network: Id):
-        with store.transaction(False) as db:
-            row = one(db, """SELECT measured,payload,profile FROM device_reports JOIN subscriptions ON sid=id
-                             WHERE sid=? AND device=? AND network=? AND measured>=?""",
-                      id, device, network, int(time.time()) - 30 * 86400)
-        report = json.loads(store.cipher.decrypt(row["payload"]))
-        current = report["digest"] == hashlib.sha256(row["profile"].encode()).hexdigest()
-        return dict(device=device, network=network, measured=row["measured"], current=current, nodes=report["nodes"])
+        return device_metrics.read(store, id, device, network, ranking=True)
 
     @app.get(links)
     def listing():

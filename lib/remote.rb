@@ -63,6 +63,19 @@ class PilotRemote < PilotMenu
         rows.unshift(sample)
         write_private(path, JSON.generate(rows.first(500)))
       end
+      rows.each do |row|
+        age = Time.now.to_i - Time.iso8601(row.fetch('measured_at')).to_i
+        row['freshness'] = MetricSet::DEVICE_TTL.each_with_object({}) do |(kind, ttl), states|
+          next unless row[kind]
+          states[kind] = if !row['device'] || !row['network_id'] || age.negative?
+                           'unknown'
+                         elsif age >= ttl
+                           'expired'
+                         else
+                           row[kind]['error'] ? 'failed' : 'fresh'
+                         end
+        end
+      end unless sample
       rows
     end
   end
@@ -73,17 +86,32 @@ class PilotRemote < PilotMenu
     raise '未知订阅 ID' unless entry
     mode = data.fetch('mode')
     raise '未知检测模式' unless %w[list network download youtube both].include?(mode)
-    nodes = Dir.mktmpdir('viawisp-probe-') do |dir|
+    upload = data['upload'] == true
+    raise '请先确认上传本次测速结果' if upload && data['confirm'] != true
+    if upload
+      raise '需要已绑定且未暂停的订阅' unless entry['pid'] && entry['paused'] == 0
+      raise '请先升级 Viawisp 服务端以支持单次测速回传' unless v2('GET', 'health')['device_metrics'] == 1
+    end
+    origin = publishing_origin(access_settings.fetch('url')).to_s
+    body = Dir.mktmpdir('viawisp-probe-') do |dir|
       path = File.join(dir, 'subscription.yaml')
       export(entry, path)
-      profile_yaml(File.read(path)).fetch('proxies')
+      File.read(path)
     end
+    nodes = profile_yaml(body).fetch('proxies')
     return {'nodes' => nodes.map { |node| node.fetch('name') }} if mode == 'list'
     targets = nodes.select { |node| node.fetch('name') == data['node'] }
     raise '请用 list 查询并指定唯一的完整节点名' unless targets.size == 1
     raise '请通过 VIAWISP_MIHOMO 指定本机 Mihomo 路径' unless File.executable?(mihomo_core)
+    device = device_id(origin)
+    begin
+      network_id = device_network(device, data['network'])
+    rescue RuntimeError
+      raise if upload
+    end
+    started = Time.now.utc.iso8601
     sample = with_probe_kernel(nodes, targets) do |port, listeners|
-      scheduler = ProbeScheduler.new(capabilities, origin: :device)
+      scheduler = ProbeScheduler.new(capabilities, origin: :device, usage: :user_experience)
       if mode == 'network'
         network = scheduler.collect(:network, port: port, name: data.fetch('node'), attempts: 3)
         network['secondary_ms'] = scheduler.collect(:secondary, port: port, name: data.fetch('node'))
@@ -92,8 +120,10 @@ class PilotRemote < PilotMenu
       scheduler.collect(mode.to_sym, port: listeners.first.fetch('port'), video: data['video'])
     end
     sample.merge!('node' => data.fetch('node'), 'node_id' => NodeIdentity.id(targets.first),
-                  'measured_at' => Time.now.utc.iso8601)
+                  'origin' => 'device', 'device' => device, 'network_id' => network_id, 'measured_at' => started)
+    verify_device_context(origin, device, network_id, data['network'])
     local_measurements(id, sample)
+    sample['uploaded'] = upload_sample(id, body, nodes.index(targets.first), sample) if upload
     sample
   end
 

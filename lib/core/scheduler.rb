@@ -3,9 +3,10 @@
 # One scheduler per probe kernel. Only identical requests in the same round
 # share results. Retries/supplementary samples must have distinct slots.
 class ProbeScheduler
-  def initialize(registry, origin:, workers: 12)
+  def initialize(registry, origin:, workers: 12, usage: nil)
     raise ArgumentError unless workers.positive?
     @registry, @origin, @workers = registry, origin, workers
+    @usage = usage
     @slots, @guard = {}, Mutex.new
   end
 
@@ -14,7 +15,7 @@ class ProbeScheduler
     lock, cached = @guard.synchronize { @slots[key] ||= [Mutex.new, []] }
     lock.synchronize do
       return cached.first unless cached.empty?
-      result = @registry.call(id, origin: @origin, **args)
+      result = @registry.call(id, origin: @origin, usage: @usage, **args)
       cached << result
       result
     end

@@ -217,6 +217,63 @@ class Migration(unittest.TestCase):
         self.call("PUT", target, report, 409)
         self.assertFalse(self.call("GET", target)["current"])
 
+    def test_device_metric_freshness_merge_and_scope(self):
+        from unittest.mock import patch
+        import hashlib
+        import time
+        now = int(time.time())
+        body = "proxies: [{name: A, type: direct}, {name: B, type: reject}]"
+        with self.store.transaction() as db:
+            self.store.replace(db, self.id, body, "{}")
+        digest = hashlib.sha256(body.encode()).hexdigest()
+        base = self.link + "/devices/laptop/home"
+        path = base + "/metrics"
+        self.assertEqual(self.call("GET", path)["status"], "missing")
+        report = dict(digest=digest, measured_at=now, interval_minutes=30, nodes=[
+            dict(index=0, samples_ms=[0, 10, 12]), dict(index=1, samples_ms=[None] * 3)])
+        self.call("PUT", base, report)
+        sample = dict(digest=digest, index=0, measured_at=now,
+                      download=dict(mbps=52.3, first_byte_ms=150, total_ms=500, bytes=2097152, complete=True),
+                      youtube=dict(error="failed"))
+        self.call("PUT", path, sample, 403, self.operator)
+        self.call("GET", path, status=403, headers=self.operator)
+        for changes in [dict(origin="server"), dict(index=3), dict(measured_at=now+120),
+                        dict(download=dict(sample["download"], secret="oops")), dict(youtube=dict(video="x"))]:
+            self.call("PUT", path, dict(sample, **changes), 422)
+        self.call("PUT", path, sample)
+        self.call("PUT", path, dict(sample, measured_at=now-100), 409)
+        self.call("PUT", base, report)
+        result = self.call("GET", path)
+        self.assertEqual(result["origin"], "device")
+        first, second = [r["metrics"] for r in result["nodes"]]
+        self.assertEqual(first["network"]["values"]["jitter_ms"], 6)
+        self.assertEqual(first["download"]["values"]["mbps"], 52.3)
+        self.assertEqual(first["youtube"]["status"], "failed")
+        self.assertFalse(second["network"]["values"]["available"])
+        self.assertEqual(second["download"]["status"], "missing")
+        self.assertEqual(self.call("GET", path.replace("/home/", "/other/"))["status"], "missing")
+        video = dict(resolution="1920x1080", startup_ms=240, sample_ms=15000, played_ms=14900,
+                     stalls=1, buffering_ms=100, buffering_percent=0.67, min_buffer_ms=0,
+                     frames=380, dropped_frames=0, dropped_percent=0)
+        self.call("PUT", path, dict(digest=digest, measured_at=now, index=1, youtube=video))
+        self.assertEqual(self.call("GET", path)["nodes"][1]["metrics"]["youtube"]["values"], video)
+        with patch("device_metrics.time.time", return_value=now+1800):
+            self.assertEqual(self.call("GET", base)["status"], "expired")
+            result = self.call("GET", path)
+            self.assertEqual(result["fallback"], "client_probe")
+            first = result["nodes"][0]["metrics"]
+            self.assertNotIn("values", first["network"])
+            self.assertEqual(first["download"]["status"], "fresh")
+        with patch("device_metrics.time.time", return_value=now+4000):
+            result = self.call("GET", path)
+            self.assertEqual(result["status"], "offline_suspected")
+            self.assertEqual(result["nodes"], [])
+        self.assertEqual(self.download(), body)
+        with self.store.transaction() as db:
+            self.store.replace(db, self.id, body+"\n", "{}")
+        self.assertEqual(self.call("GET", path)["status"], "version_changed")
+        self.call("PUT", path, sample, 409)
+
     def test_auto_monitor_independent_from_ai_and_preserves_publication(self):
         from worker import monitor_once
         from unittest.mock import patch

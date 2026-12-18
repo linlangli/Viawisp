@@ -63,7 +63,9 @@ try {
     const r = await c.callTool({name:'capability_describe',arguments:{origin:'server',id:'network'}})
     if (r.structuredContent.result.types['network.available'] !== 'boolean') throw Error('capability discovery')
   }
-  const r=await c.callTool({name:'subscription_device',arguments:args})
+  const tool=({probe:'subscription_probe',history:'subscription_measurements'})[args.action] || 'subscription_device'
+  if (tool !== 'subscription_device') delete args.action
+  const r=await c.callTool({name:tool,arguments:args})
   console.log(JSON.stringify(r.structuredContent.result))
 } finally {await c.close()}
 """
@@ -90,6 +92,16 @@ try {
     report = call('ranking', device=setup['device'], network='home')
     assert report['current'] and report['nodes'][0]['successes'] == 3, report
     assert report['nodes'][1]['successes'] == 0
+    local = call('probe', mode='network', node='offline', network='office')
+    assert 'uploaded' not in local
+    assert call('history')[0]['freshness']['network'] == 'fresh'
+    assert call('metrics', device=setup['device'], network='office')['status'] == 'missing'
+    single = call('probe', mode='network', node='offline', network='office', upload=True, confirm=True)
+    assert single['uploaded']['device'] == setup['device']
+    metrics = call('metrics', device=setup['device'], network='office')
+    assert metrics['nodes'][0]['metrics']['network']['values']['available'] is False
+    assert metrics['nodes'][1]['metrics']['network']['status'] == 'missing'
+    assert call('ranking', device=setup['device'], network='office')['nodes'] == []
     assert call('status')['last']['count'] == 2
     assert not call('disable', confirm=True)['configured']
     assert not config.exists()

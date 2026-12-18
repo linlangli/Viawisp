@@ -5,6 +5,9 @@ require_relative '../measurements'
 # A common read view over existing wire formats. Missing is distinct from a
 # completed negative probe, an explicit error and an expired observation.
 class MetricSet
+  DEVICE_TTL = {'network' => 1800, 'download' => 3600, 'youtube' => 3600}.freeze
+  USAGE_ORIGIN = {user_experience: :device, server_health: :server}.freeze
+
   Point = Struct.new(:value, :status, :unit, keyword_init: true)
   UNITS = {'ms' => 'ms', 'percent' => '%', 'bytes' => 'bytes', 'mbps' => 'Mbps',
            'expires_at' => 'unix_s', 'seconds_to_expiry' => 's', 'purity' => 'points'}.freeze
@@ -23,12 +26,24 @@ class MetricSet
     @points[key] = Point.new(value: value, status: status, unit: unit).freeze
   end
 
-  def point(key, max_age: nil, now: Time.now.to_i)
+  def point(key, max_age: nil, now: Time.now.to_i, usage: nil, device: nil, network: nil)
+    if usage
+      return Point.new(status: :wrong_origin) unless origin == USAGE_ORIGIN.fetch(usage)
+      if usage == :user_experience
+        return Point.new(status: :wrong_scope) unless device && network && device == @device && network == @network
+        ttl = DEVICE_TTL[key.split('.').first]
+        return Point.new(status: :unsupported) unless ttl
+        max_age = [max_age, ttl].compact.min
+        return Point.new(status: :unknown) unless measured_at && measured_at <= now
+      end
+    end
     data = @points[key]
     return Point.new(status: :failed) if !data && @points[key.split('.').first]&.status == :failed
     return Point.new(status: :unmeasured) unless data
-    return data unless max_age && measured_at && now - measured_at > max_age
-    Point.new(value: data.value, status: :expired, unit: data.unit)
+    return data unless max_age && measured_at
+    age = now - measured_at
+    return data if age < max_age || (!usage && age == max_age)
+    Point.new(value: usage ? nil : data.value, status: :expired, unit: data.unit)
   end
 
   def [](key)
@@ -46,6 +61,14 @@ class MetricSet
   def self.from(row, origin:, measured_at: nil, device: nil, network: nil)
     stamp = row['fetched_at'] || row['measured_at'] || measured_at
     stamp = Time.iso8601(stamp).to_i if stamp.is_a?(String)
+    if row['origin'] && row['origin'] != origin.to_s
+      raise ArgumentError, 'measurement origin mismatch'
+    end
+    if (device && row['device'] && device != row['device']) || (network && row['network_id'] && network != row['network_id'])
+      raise ArgumentError, 'measurement scope mismatch'
+    end
+    device ||= row['device']
+    network ||= row['network_id']
     set = new(origin: origin, node_id: row['node_id'], measured_at: stamp, device: device, network: network)
     row.fetch('extensions', {}).each { |namespace, fields| set.add(namespace, fields) }
     net = row['network']
