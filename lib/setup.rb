@@ -7,6 +7,8 @@ module PilotSetup
   NAME = 'viawisp'
   CLI = File.expand_path('../bin/viawisp', __dir__)
   SKILL_TOOL = File.expand_path('../agent/skill.mjs', __dir__)
+  SYNC_TOOL = File.expand_path('../agent/sync.mjs', __dir__)
+  class SyncError < RuntimeError; end
   CLIENTS = {'codex' => 'agents', 'claude' => 'claude'}.freeze
   LABELS = {'codex' => 'Codex', 'claude' => 'Claude Code'}.freeze
 
@@ -197,6 +199,9 @@ module PilotSetup
       return puts '  已跳过服务配置。稍后可运行 viawisp setup。'
     end
     puts style('  请勿在对话里粘贴密码、SSH 私钥或管理密钥。', '2')
+  rescue SyncError => error
+    warn "  服务端同步未完成。#{error.message}"
+    exit 1
   rescue StandardError => error
     warn "  服务检查未完成。#{error.instance_of?(RuntimeError) ? error.message : '请检查本机配置。'}"
     puts '  重启 Agent 后说「请检查并恢复已有的 Viawisp 连接」。'
@@ -223,9 +228,83 @@ module PilotSetup
     if status['v1']
       puts '  当前为旧版服务，沿用本地兼容模式。'
     elsif status['admin']
-      puts '  重启 Agent 后可直接管理已有订阅。'
+      puts '  重启 Agent 后加载最新 MCP 工具和 Skill。'
+      sync_service(origin, token, health) if origin.scheme == 'https' && origin.port == 443
     else
       puts '  当前仅有本地操作权限。若需 Agent 管理，请接入此服务的管理员凭证。'
     end
+  end
+
+  def sync_command(action, params = {})
+    output, _, status = Open3.capture3('node', SYNC_TOOL, stdin_data: JSON.generate(params.merge(action: action)))
+    result = JSON.parse(output)
+    raise SyncError, "请核对 SSH、实例和服务状态（#{result['error']}）。" unless status.success?
+    result
+  end
+
+  def sync_service(origin, token, health)
+    return puts '  已选择仅更新本地。' if ENV['VIAWISP_SETUP_LOCAL'] == '1'
+    digest = sync_command('digest').fetch('digest')
+    current = health['server_digest']
+    path = deployment_path(origin)
+    saved = File.file?(path) ? JSON.parse(File.read(path)) : {}
+    if ENV['VIAWISP_SETUP_ASK'] == '1' && saved.delete('auto_from')
+      write_private(path, JSON.generate(saved))
+      puts '  已关闭此实例在本机的自动同步。'
+    end
+    ssh = saved['ssh']
+    if ENV['VIAWISP_SETUP_SSH']
+      user, _, host = ENV['VIAWISP_SETUP_SSH'].rpartition('@')
+      ssh = {'host' => host}
+      ssh['user'] = user unless user.empty?
+    end
+    if current == digest && !ENV['VIAWISP_SETUP_SSH']
+      return puts "  ✓ 服务端已是当前版本  #{digest[0, 10]}"
+    end
+    unless ssh
+      puts current ? '  服务端与本地版本不同。' : '  旧服务未提供版本指纹。'
+      return puts '  请用 bash install.sh --ssh 用户@主机 关联已部署的服务器，或由 Agent 通过 SSH 连接已有实例。'
+    end
+    puts "  正在核对 #{origin.host} 的 SSH 主机和 HTTPS 实例…"
+    target = {domain: origin.host, ssh: ssh}
+    release = sync_command('verify', target)
+    if saved['instance'] && saved['instance'] != release.fetch('instance')
+      raise SyncError, '实例标识已变化。请通过 Agent 重新核对并连接。'
+    end
+    raise SyncError, '运行中的服务与部署目录版本不一致。' unless release['digest'] == current
+    binding = {'ssh' => ssh, 'instance' => release.fetch('instance')}
+    write_private(path, JSON.generate(binding)) if ENV['VIAWISP_SETUP_SSH'] && saved.slice('ssh', 'instance') != binding
+    if current == digest
+      return puts "  ✓ 服务端已是当前版本  #{digest[0, 10]}"
+    end
+    puts "  服务端  #{current ? current[0, 10] : '旧版（无指纹）'} → #{digest[0, 10]}"
+    auto = current && saved['auto_from'] == current && saved.slice('ssh', 'instance') == binding
+    puts "  目标 #{ssh['host']} · 先备份数据库，再重启容器，订阅下载可能短暂中断。"
+    if auto
+      puts '  已启用此实例的自动同步。'
+    else
+      choices = {once: '同步升级服务端', auto: '同步升级，以后安装时自动同步此实例', skip: '稍后处理'}
+      action = pick(choices.keys) do |active|
+        choices.map { |key, label| choice_row(label, active == key) }
+      end
+      return puts '  已跳过服务端升级。' if !action || action == :skip
+      auto = action == :auto
+    end
+    server_request(origin, token, 'GET', route: 'profiles')
+    latest = server_request(origin, token, 'GET', route: 'health')
+    raise SyncError, '服务版本已变化，请重新检查。' unless latest['server_digest'] == current
+    raise SyncError, '有更新任务正在运行，完成后重新执行安装。' unless latest['pending'] == 0
+    puts '  正在构建并升级服务端…'
+    result = sync_command('sync', target.merge(expected: release, digest: digest))
+    puts "  数据库快照  #{result.fetch('backup')}"
+    after = server_request(origin, token, 'GET', route: 'health')
+    raise SyncError, '升级后实例或版本验证失败。' unless result['verified'] && after['server_digest'] == digest
+    binding['auto_from'] = digest if auto
+    write_private(path, JSON.generate(binding))
+    puts "  ✓ 服务端已同步，组件和 HTTPS 验证通过  #{digest[0, 10]}"
+  rescue SyncError
+    raise
+  rescue StandardError
+    raise SyncError, '请检查部署记录、管理员权限及服务状态。'
   end
 end

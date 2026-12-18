@@ -22,6 +22,7 @@ jobs:
           npm ci --ignore-scripts
           npm test
           /usr/bin/ruby test/client_auth.rb
+          /usr/bin/ruby test/setup_sync.rb
           bash -n install.sh
           sh -n agent/bootstrap.sh
           python3 test/onboarding_test.py

@@ -318,6 +318,13 @@ def install(domain, files, upgrade, mode="caddy", migrate=False):
     return dict(installed=True, backup=saved)
 
 
+def release_identity():
+    instance = next(v.split("=", 1)[1] for v in ENV.read_text().splitlines() if v.startswith("INSTANCE="))
+    package = CURRENT / "package.json"
+    digest = json.loads(package.read_text()).get("serverDigest") if package.is_file() else None
+    return {"instance": instance, "digest": digest}
+
+
 def main(op, domain, snapshot_id="", requested="auto"):
     if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", domain):
         raise ValueError("invalid_domain")
@@ -342,8 +349,7 @@ def main(op, domain, snapshot_id="", requested="auto"):
             expected = {"worker", "api", "scheduler"}
             if proxy_mode() == "caddy":
                 expected.add("gateway")
-            instance = next(v.split("=", 1)[1] for v in ENV.read_text().splitlines() if v.startswith("INSTANCE="))
-            return {"missing": sorted(expected.difference(services)), "instance": instance}
+            return {"missing": sorted(expected.difference(services)), **release_identity()}
         if op == "connect":
             config = dict(line.split("=", 1) for line in ENV.read_text().splitlines() if "=" in line)
             return dict(token=config["PILOT_SUBSCRIPTION_ADMIN_KEY"], instance=config["INSTANCE"])
@@ -359,6 +365,11 @@ def main(op, domain, snapshot_id="", requested="auto"):
                 finally:
                     start(CURRENT)
                 return dict(restored=snapshot_id, backup=saved)
+        if op == "sync":
+            request = json.load(sys.stdin)
+            if request["expected"] != release_identity() or domain not in (primary(), alias_name()):
+                raise ValueError("release_changed")
+            return install(domain, request["files"], True)
         if op == "upgrade":
             return install(domain, json.load(sys.stdin), True)
         if creating:

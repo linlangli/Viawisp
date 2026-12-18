@@ -212,6 +212,8 @@ def settings():
 
 
 def create_app(store=None, admin=None, operator=None):
+    package = Path(__file__).resolve().parent.parent / "package.json"
+    digest = json.loads(package.read_text()).get("serverDigest") if package.is_file() else None
     store = store or settings()
     admin = admin or os.environ["PILOT_SUBSCRIPTION_ADMIN_KEY"]
     operator = operator or os.getenv("PILOT_OPERATOR_KEY")
@@ -254,7 +256,7 @@ def create_app(store=None, admin=None, operator=None):
     def health():
         with store.transaction(False) as db:
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
-        return {"api": 2, "pending": pending}
+        return {"api": 2, "pending": pending, "server_digest": digest}
 
     @app.get(base + "/sources", dependencies=private)
     def sources():

@@ -36,6 +36,27 @@ class Deployment(unittest.TestCase):
         with patch('sys.stdin', io.StringIO(json.dumps({'server/compose/compose.yaml': 'fixture'}))):
             return manage.main("deploy", self.domain)
 
+    def test_sync_checks_instance_and_previous_release_under_lock(self):
+        self.deploy()
+        self.volumes = b'viawisp_state\n'
+        release = manage.release_identity()
+        self.assertIsNone(release['digest'])
+
+        def sync(expected):
+            payload = {'expected': expected, 'files': {'file': 'contents'}}
+            with patch('sys.stdin', io.StringIO(json.dumps(payload))):
+                return manage.main("sync", self.domain)
+
+        with patch.object(manage, 'install') as install:
+            with self.assertRaisesRegex(ValueError, 'release_changed'):
+                sync(dict(release, instance='other'))
+            (manage.CURRENT / 'package.json').write_text(json.dumps({'serverDigest': 'b' * 64}))
+            with self.assertRaisesRegex(ValueError, 'release_changed'):
+                sync(release)
+            install.assert_not_called()
+            sync(dict(release, digest='b' * 64))
+            install.assert_called_once_with(self.domain, {'file': 'contents'}, True)
+
     def test_existing_volume_and_paths_are_never_adopted(self):
         self.volumes = b'viawisp_state\n'
         with self.assertRaises(ValueError):

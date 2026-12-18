@@ -1,0 +1,104 @@
+# frozen_string_literal: true
+
+require 'json'
+require 'tmpdir'
+require 'uri'
+require 'minitest/autorun'
+require_relative '../lib/setup'
+
+class SetupSyncTest < Minitest::Test
+  define_method(:sync_service, PilotSetup.instance_method(:sync_service))
+
+  def setup
+    @dir = Dir.mktmpdir
+    @path = File.join(@dir, 'target.json')
+    @origin = URI('https://sub.example.org')
+    @instance = '1' * 32
+    @local = 'a' * 64
+    @current = nil
+    @actions = []
+    @env = ENV.to_h.select { |k, _| k.start_with?('VIAWISP_SETUP_') }
+    @env.each_key { |k| ENV.delete(k) }
+    ENV['VIAWISP_SETUP_SSH'] = 'root@host'
+  end
+
+  def teardown
+    ENV.keys.grep(/^VIAWISP_SETUP_/).each { |k| ENV.delete(k) }
+    ENV.update(@env)
+    FileUtils.remove_entry(@dir)
+  end
+
+  def deployment_path(_origin)
+    @path
+  end
+
+  def write_private(path, content)
+    File.write(path, content)
+  end
+
+  def server_request(*args, route:)
+    route == 'health' ? {'server_digest' => @current, 'pending' => @pending} : []
+  end
+
+  def pick(choices)
+    @actions << 'menu'
+    assert_includes choices, @choice
+    @choice
+  end
+
+  def sync_command(action, params = {})
+    @actions << action
+    release = {'instance' => @instance, 'digest' => @current}
+    case action
+    when 'digest' then {'digest' => @local}
+    when 'verify' then release
+    when 'sync'
+      assert_equal release, params[:expected]
+      @current = params.fetch(:digest)
+      {'backup' => 'b' * 24, 'verified' => true}
+    end
+  end
+
+  def wizard(choice = nil, pending: 0)
+    @actions.clear
+    @pending = pending
+    @choice = choice
+    capture_io { sync_service(@origin, 'key', {'server_digest' => @current, 'pending' => pending}) }
+    @actions
+  end
+
+  def test_skip_remembers_only_verified_target_and_once_does_not_opt_in
+    assert_equal %w[digest verify menu], wizard(:skip)
+    ENV.delete('VIAWISP_SETUP_SSH')
+    assert_equal %w[digest verify menu sync], wizard(:once)
+    assert_equal %w[digest], wizard
+    @local = 'b' * 64
+    assert_equal %w[digest verify menu], wizard(:skip)
+  end
+
+  def test_auto_only_follows_last_known_release_and_instance
+    assert_equal %w[digest verify menu sync], wizard(:auto)
+    ENV.delete('VIAWISP_SETUP_SSH')
+    @local = 'b' * 64
+    assert_equal %w[digest verify sync], wizard
+    @current = 'c' * 64
+    assert_equal %w[digest verify menu], wizard(:skip)
+    @instance = '2' * 32
+    assert_raises(PilotSetup::SyncError) { wizard }
+    refute_includes @actions, 'sync'
+  end
+
+  def test_busy_service_and_local_only_and_revoke
+    wizard(:auto)
+    ENV.delete('VIAWISP_SETUP_SSH')
+    @local = 'b' * 64
+    assert_raises(PilotSetup::SyncError) { wizard(pending: 1) }
+    refute_includes @actions, 'sync'
+    ENV['VIAWISP_SETUP_LOCAL'] = '1'
+    assert_empty wizard
+    ENV.delete('VIAWISP_SETUP_LOCAL')
+    ENV['VIAWISP_SETUP_ASK'] = '1'
+    assert_equal %w[digest verify menu], wizard(:skip)
+    refute JSON.parse(File.read(@path)).key?('auto_from')
+  end
+end

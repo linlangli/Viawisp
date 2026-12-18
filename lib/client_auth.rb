@@ -128,8 +128,18 @@ module PilotClientAuth
       token = data['token'] || keychain_access(origin, 'admin', :read) || keychain_access(origin, 'operator', :read)
       raise '未找到当前地址的凭证，请使用已部署主机或本机私有接入文件。' unless token
       save_access(origin, token, nil, setup: true)
+      if data['deployment']
+        target = data['deployment'].slice('instance', 'ssh')
+        path = deployment_path(origin)
+        prior = File.file?(path) ? JSON.parse(File.read(path)) : {}
+        write_private(path, JSON.generate(target)) unless prior.slice('instance', 'ssh') == target
+      end
       auth_status
     end
+  end
+
+  def deployment_path(origin)
+    File.join(STATE, 'deployments', Digest::SHA256.hexdigest(origin.to_s) + '.json')
   end
 
   def login_access(origin, role)

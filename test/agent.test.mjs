@@ -8,6 +8,22 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { bundle, serverDigest } from '../agent/servers.mjs'
+
+test('server fingerprint tracks runtime changes independently of local setup and npm version', () => {
+  const files = bundle()
+  const digest = serverDigest(files)
+  assert.equal(JSON.parse(files['package.json']).serverDigest, digest)
+  assert.equal(serverDigest(Object.fromEntries(Object.entries(files).reverse())), digest)
+  for (const path of ['lib/setup.rb', 'lib/menu.rb', 'package.json']) {
+    assert.equal(serverDigest({ ...files, [path]: 'changed' }), digest)
+  }
+  for (const path of ['server/control.py', 'lib/engine.rb', 'server/measurements.py',
+    'templates/base.yaml', 'server/compose/Dockerfile']) {
+    assert.ok(files[path])
+    assert.notEqual(serverDigest({ ...files, [path]: 'changed' }), digest)
+  }
+})
 
 const cli = fileURLToPath(new URL('../bin/viawisp', import.meta.url))
 const skillTool = fileURLToPath(new URL('../agent/skill.mjs', import.meta.url))

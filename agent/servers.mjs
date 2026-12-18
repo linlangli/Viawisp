@@ -1,4 +1,5 @@
 import { execute, ssh } from './ssh.mjs'
+import { createHash } from 'node:crypto'
 import { endpoint as domain, hostname, registerOnboarding, checkGateway } from './onboarding.mjs'
 import { readFileSync, lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -15,20 +16,37 @@ const confirm = z.literal(true).describe('向用户说明目标、影响并取�
 const snapshot = z.string().regex(/^[0-9a-f]{24}$/)
 const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 
+// All server sources and shared engine code count, including when npm's version stays the same.
+const clientOnly = new Set(['package.json', 'lib/setup.rb', 'lib/remote.rb', 'lib/menu.rb',
+  'lib/navigation.rb', 'lib/workspace_menu.rb', 'lib/subscription_address_menu.rb', 'lib/schedule.rb'])
+
+export function serverDigest(files) {
+  const hash = createHash('sha256')
+  for (const path of Object.keys(files).sort()) {
+    if (!clientOnly.has(path)) hash.update(JSON.stringify([path, files[path]]))
+  }
+  return hash.digest('hex')
+}
+
 export function bundle() {
   const files = JSON.parse(load('package.json')).files.filter(path => path.endsWith('.rb'))
   files.push('package.json', 'bin/viawisp.rb', 'templates/base.yaml',
     'server/requirements.txt', ...['control', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements'].map(n => 'server/' + n + '.py'),
     ...['Dockerfile', 'compose.yaml', 'external.yaml', 'Caddyfile', 'Caddyfile.ip'].map(n => 'server/compose/' + n))
-  return Object.fromEntries(files.map(path => [path, load(path)]))
+  const contents = Object.fromEntries(files.map(path => [path, load(path)]))
+  const metadata = JSON.parse(contents['package.json'])
+  metadata.serverDigest = serverDigest(contents)
+  contents['package.json'] = JSON.stringify(metadata)
+  return contents
 }
 
 // OpenSSH passes its final command through the remote shell. Only fixed code,
 // enum operations, a validated DNS name and a hexadecimal snapshot ID go there.
-async function remote(action, { ssh, domain, backup, proxy, alias }, signal) {
+export async function remote(action, { ssh, domain, backup, proxy, alias, expected, files }, signal) {
   const program = Buffer.from(load('server/compose/manage.py')).toString('base64')
   const command = `python3 -c "import base64;exec(base64.b64decode('${program}'))" ${action} ${domain} ${proxy ? `'' ${proxy}` : (backup || alias || '')}`
-  const input = ['deploy', 'migrate', 'upgrade'].includes(action) ? JSON.stringify(bundle()) : ''
+  const input = action === 'sync' ? JSON.stringify({ expected, files })
+    : ['deploy', 'migrate', 'upgrade'].includes(action) ? JSON.stringify(bundle()) : ''
   return JSON.parse(await execute(ssh, command, input, signal))
 }
 
@@ -109,6 +127,7 @@ export function registerServers(server, run) {
         const probe = await checkGateway(args.domain, instance, signal)
         if (!probe.verified) return response(probe, true)
         data.token = token.parse(result.token)
+        data.deployment = { instance, ssh: args.ssh }
       } else if (args.use_file) {
         const file = join(homedir(), '.config/viawisp/connect.json')
         const info = lstatSync(file)
