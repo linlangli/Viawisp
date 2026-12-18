@@ -243,27 +243,34 @@ module PilotSetup
   end
 
   def sync_service(origin, token, health)
-    return puts '  已选择仅更新本地。' if ENV['VIAWISP_SETUP_LOCAL'] == '1'
+    # A TUI check is always interactive, even when setup has permission to auto-sync.
+    manual = block_given?
+    return puts '  已选择仅更新本地。' if !manual && ENV['VIAWISP_SETUP_LOCAL'] == '1'
+    override = ENV['VIAWISP_SETUP_SSH'] unless manual
     digest = sync_command('digest').fetch('digest')
     current = health['server_digest']
+    raise SyncError, '服务端指纹异常。' unless current.nil? || /\A[a-f0-9]{64}\z/.match?(current)
+    version = JSON.parse(File.read(File.expand_path('../package.json', __dir__))).fetch('version')
+    comparison = "服务端  #{current ? current[0, 10] : '旧版（无指纹）'}\n本机包  v#{version} · #{digest[0, 10]}"
+    puts comparison if manual
     path = deployment_path(origin)
     saved = File.file?(path) ? JSON.parse(File.read(path)) : {}
-    if ENV['VIAWISP_SETUP_ASK'] == '1' && saved.delete('auto_from')
+    if !manual && ENV['VIAWISP_SETUP_ASK'] == '1' && saved.delete('auto_from')
       write_private(path, JSON.generate(saved))
       puts '  已关闭此实例在本机的自动同步。'
     end
     ssh = saved['ssh']
-    if ENV['VIAWISP_SETUP_SSH']
-      user, _, host = ENV['VIAWISP_SETUP_SSH'].rpartition('@')
+    if override
+      user, _, host = override.rpartition('@')
       ssh = {'host' => host}
       ssh['user'] = user unless user.empty?
     end
-    if current == digest && !ENV['VIAWISP_SETUP_SSH']
-      return puts "  ✓ 服务端已是当前版本  #{digest[0, 10]}"
+    if current == digest && !override
+      return puts '  ✓ 服务端与本机包一致，无需更新。'
     end
     unless ssh
       puts current ? '  服务端与本地版本不同。' : '  旧服务未提供版本指纹。'
-      return puts '  请用 bash install.sh --ssh 用户@主机 关联已部署的服务器，或由 Agent 通过 SSH 连接已有实例。'
+      return puts '  请用 viawisp setup --ssh 用户@主机 关联已有服务器，或让 Agent 通过 SSH 连接已有实例。'
     end
     puts "  正在核对 #{origin.host} 的 SSH 主机和 HTTPS 实例…"
     target = {domain: origin.host, ssh: ssh}
@@ -273,14 +280,18 @@ module PilotSetup
     end
     raise SyncError, '运行中的服务与部署目录版本不一致。' unless release['digest'] == current
     binding = {'ssh' => ssh, 'instance' => release.fetch('instance')}
-    write_private(path, JSON.generate(binding)) if ENV['VIAWISP_SETUP_SSH'] && saved.slice('ssh', 'instance') != binding
+    write_private(path, JSON.generate(binding)) if override && saved.slice('ssh', 'instance') != binding
     if current == digest
       return puts "  ✓ 服务端已是当前版本  #{digest[0, 10]}"
     end
-    puts "  服务端  #{current ? current[0, 10] : '旧版（无指纹）'} → #{digest[0, 10]}"
+    puts comparison unless manual
     auto = current && saved['auto_from'] == current && saved.slice('ssh', 'instance') == binding
-    puts "  目标 #{ssh['host']} · 先备份数据库，再重启容器，订阅下载可能短暂中断。"
-    if auto
+    impact = "目标 #{origin.host} · #{ssh['host']}\n将使用本机包覆盖服务端，旧包可能导致降级。\n先备份数据库，再重启容器，订阅下载可能短暂中断。"
+    puts impact unless manual
+    if manual
+      return puts '  已取消，服务端未改动。' unless yield "Viawisp · 更新服务端\n#{comparison}\n#{impact}"
+      auto = saved.key?('auto_from') && saved.slice('ssh', 'instance') == binding
+    elsif auto
       puts '  已启用此实例的自动同步。'
     else
       choices = {once: '同步升级服务端', auto: '同步升级，以后安装时自动同步此实例', skip: '稍后处理'}
@@ -293,7 +304,7 @@ module PilotSetup
     server_request(origin, token, 'GET', route: 'profiles')
     latest = server_request(origin, token, 'GET', route: 'health')
     raise SyncError, '服务版本已变化，请重新检查。' unless latest['server_digest'] == current
-    raise SyncError, '有更新任务正在运行，完成后重新执行安装。' unless latest['pending'] == 0
+    raise SyncError, '有更新任务排队或运行中，请完成后重试。' unless latest['pending'] == 0
     puts '  正在构建并升级服务端…'
     result = sync_command('sync', target.merge(expected: release, digest: digest))
     puts "  数据库快照  #{result.fetch('backup')}"

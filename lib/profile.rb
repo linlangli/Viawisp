@@ -74,7 +74,7 @@ module PilotProfile
       raise '组名已占用或含有逗号、控制字符，请使用其他名称（例如「我的 AI」）' if name.strip.empty? || name.match?(/[,[:cntrl:]]/) || names.include?(name.downcase)
       names << name.downcase
       raise '不支持的策略' unless STRATEGIES.key?(g['type'])
-      raise '请选择成员来源' unless %w[all ai keyword selected none].include?(g['source'])
+      raise '请选择成员来源' unless %w[all auto ai keyword selected none].include?(g['source'])
       raise '请输入节点关键字' if g['source'] == 'keyword' && g['keyword'].to_s.empty?
       raise '至少选择一个成员' if g['source'] == 'selected' && Array(g['members']).empty?
       assigned = Array(g['roles'])
@@ -108,12 +108,13 @@ module PilotProfile
     edges.each_key { |name| visit.call(name, []) }
   end
 
-  def compile_groups(specs, normal, ai)
+  def compile_groups(specs, normal, ai, automatic = [])
     validate_groups(specs)
     specs.map do |g|
       members = case g['source']
                 when 'none' then []
                 when 'all' then normal
+                when 'auto' then automatic
                 when 'ai' then ai
                 when 'keyword' then normal.select { |n| plain_node(n).downcase.include?(g.fetch('keyword').downcase) }
                 when 'selected'

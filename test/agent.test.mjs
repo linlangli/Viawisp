@@ -147,6 +147,22 @@ test('public entry point cannot dispatch legacy management or deployment', t => 
   assert.match(execFileSync(cli, ['--help'], { env }).toString(), /Viawisp/)
 })
 
+test('npm setup forwards only supported installer options to the wizard', t => {
+  const env = sandbox(t)
+  env.PATH = env.HOME + ':' + env.PATH
+  writeFileSync(join(env.HOME, 'ruby'), `#!/usr/bin/env node
+const { VIAWISP_SETUP_SSH: ssh, VIAWISP_SETUP_LOCAL: local, VIAWISP_SETUP_ASK: ask } = process.env
+console.log(JSON.stringify({ args: process.argv.slice(3), ssh, local, ask }))
+`, { mode: 0o700 })
+  const run = (...args) => JSON.parse(execFileSync(cli, ['setup', ...args], { env, stdio: 'pipe' }))
+  assert.deepEqual(run('--ssh', 'user@host'), { args: ['setup'], ssh: 'user@host' })
+  assert.deepEqual(run('--local-only'), { args: ['setup'], local: '1' })
+  assert.deepEqual(run('--ask'), { args: ['setup'], ask: '1' })
+  assert.throws(() => run('--ssh'), { status: 2 })
+  assert.throws(() => run('--ssh', '--ask'), { status: 2 })
+  assert.throws(() => run('--local-only', '--ask'), { status: 2 })
+})
+
 test('MCP uses a fixed SSH operation, bundles only server files and redacts errors', async t => {
   const env = sandbox(t)
   env.PATH = env.HOME + ':' + env.PATH

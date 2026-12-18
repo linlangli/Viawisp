@@ -11,6 +11,41 @@ require_relative '../lib/saved_profiles'
 require_relative '../lib/run_state'
 require_relative '../lib/schedule'
 require_relative '../lib/measurements'
+require_relative '../lib/auto_ranking'
+
+class AutoRankingTest < Minitest::Test
+  def sample(name, delays = [100, 100, 100], secondary: 100, purity: 50, tor: false)
+    net = Measurements.network(delays)
+    net['secondary_ms'] = secondary unless secondary == :unknown
+    {'name' => name, 'key' => name, 'reachable' => delays.first(2).compact.any?, 'network' => net,
+     'reputation' => {purity: purity, flags: {'tor' => tor}}}
+  end
+
+  def rank(*rows, past: {})
+    AutoRanking.rank(rows.map { |n| n['name'] }, rows, past)
+  end
+
+  def test_availability_precedes_speed_and_purity
+    stable = sample('stable', [400, 400, 400], purity: 5)
+    flaky = sample('flaky', [20, nil, 20], purity: 100)
+    partial = sample('partial', [20, 20, 20], secondary: nil)
+    assert_equal %w[stable flaky partial], rank(partial, flaky, stable)
+    assert_empty rank(sample('offline', [nil, nil, 20]), sample('fluke', [30, nil, nil], secondary: nil))
+    assert_equal ['budget'], rank(sample('budget', [60], secondary: :unknown))
+    assert_empty AutoRanking.rank([], [stable], {})
+  end
+
+  def test_performance_history_risk_and_consistent_ties
+    base = sample('base', purity: 10)
+    assert_equal 'base', rank(base, sample('slow', [900, 900, 900], purity: 100)).first
+    assert_equal 'base', rank(sample('spiky', [3000, 40, 40], purity: 100), base).first
+    assert_equal 'base', rank(sample('unstable', purity: 100), base, past: {'unstable' => [1, 20]}).first
+    assert_equal 'base', rank(sample('backup', secondary: 1400), base).first
+    assert_equal %w[clean unknown base tor], rank(base, sample('clean', purity: 90),
+                                                  sample('tor', purity: 95, tor: true), sample('unknown', purity: nil))
+    assert_equal %w[a b], rank(sample('b'), sample('a'))
+  end
+end
 
 class MeasurementsTest < Minitest::Test
   def test_quota_and_multiplier
@@ -89,6 +124,16 @@ class PolicyTest < Minitest::Test
     assert_equal ['REJECT'], compile_groups(specs, ['唯一可用'], []).find { |g| g['name'] == '应用' }.fetch('proxies')
     ai['include'] = ['应用']
     assert_raises(RuntimeError) { validate_groups(specs) }
+  end
+
+  def test_auto_source_is_independent_of_manual_and_ai_order
+    specs = default_groups
+    specs[1]['source'] = 'auto'
+    groups = compile_groups(specs, %w[A B C], %w[C A], %w[B A])
+    assert_equal %w[自动切换 A B C], groups[0]['proxies']
+    assert_equal %w[B A], groups[1]['proxies']
+    assert_equal %w[C A], groups[2]['proxies']
+    assert_equal %w[REJECT], compile_groups(specs, %w[A], %w[A], [])[1]['proxies']
   end
 
   def test_rule_precedence_and_sensitive_diff

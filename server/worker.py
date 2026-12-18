@@ -30,9 +30,13 @@ def source_caches(sources, state):
 def engine(spec, sources, validate_only=False, store=None, job=None):
     with TemporaryDirectory(prefix="pilot-build-") as work:
         state = Path(work)
+        policy = dict(spec, validate_only=validate_only)
         caches = [("proxycheck", state / "cache/proxycheck.json"), *source_caches(sources, state)]
         if store:
             with store.transaction(False) as db:
+                if job and any(g["source"] == "auto" for g in spec.get("groups") or []):
+                    from measurements import availability
+                    policy["availability"] = availability(store, db, job["pid"])
                 for key, path in caches:
                     record = db.execute("SELECT value FROM control_meta WHERE name=?", (key,)).fetchone()
                     if record:
@@ -52,7 +56,7 @@ def engine(spec, sources, validate_only=False, store=None, job=None):
         proc = subprocess.Popen(command, cwd=work, env=env, stdin=subprocess.PIPE,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
-            proc.communicate(json.dumps(dict(spec, validate_only=validate_only)).encode(),
+            proc.communicate(json.dumps(policy).encode(),
                              timeout=15 if validate_only else 900)
         except BaseException:
             os.killpg(proc.pid, signal.SIGKILL)

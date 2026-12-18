@@ -136,8 +136,8 @@ module WorkspaceMenu
     strategies = PilotProfile::STRATEGIES
     type = menu("第 2 步 · 为「#{name}」选择策略", strategies.values, old ? strategies.keys.index(old['type']) : 0)
     return unless type
-    sources = %w[all ai keyword selected none]
-    choice = menu('第 3 步 · 哪些节点可以加入？', ['所有普通可用节点', '已通过 ChatGPT 检测的日本 Ai 节点', '名称包含指定关键字的可用节点', '从最近一次检测中指定成员和顺序', '仅使用引用成员'], old ? sources.index(old['source']) : 0)
+    sources = %w[all ai keyword selected none auto]
+    choice = menu('第 3 步 · 哪些节点可以加入？', ['所有普通可用节点', '已通过 ChatGPT 检测的日本 Ai 节点', '名称包含指定关键字的可用节点', '从最近一次检测中指定成员和顺序', '仅使用引用成员', '普通节点按可用性与速度优选'], old ? sources.index(old['source']) : 0)
     return unless choice
     spec = (old || {}).merge('name' => name, 'type' => strategies.keys[type], 'source' => sources[choice])
     if choice == 2

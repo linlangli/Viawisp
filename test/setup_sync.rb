@@ -59,12 +59,39 @@ class SetupSyncTest < Minitest::Test
     end
   end
 
-  def wizard(choice = nil, pending: 0)
+  def wizard(choice = nil, pending: 0, &confirm)
     @actions.clear
     @pending = pending
     @choice = choice
-    capture_io { sync_service(@origin, 'key', {'server_digest' => @current, 'pending' => pending}) }
+    capture_io { sync_service(@origin, 'key', {'server_digest' => @current, 'pending' => pending}, &confirm) }
     @actions
+  end
+
+  def test_tui_uses_pinned_target_and_requires_confirmation_even_when_auto_is_on
+    wizard(:auto)
+    ENV['VIAWISP_SETUP_SSH'] = 'unrelated'
+    assert_equal %w[digest], wizard { flunk 'matching packages should skip confirmation' }
+    @local = 'b' * 64
+    before = File.read(@path)
+    actions = wizard do |summary|
+      assert_includes summary, @origin.host
+      assert_includes summary, '备份数据库'
+      refute_includes summary, 'unrelated'
+      false
+    end
+    assert_equal %w[digest verify], actions
+    assert_equal before, File.read(@path)
+    assert_raises(PilotSetup::SyncError) { wizard(pending: 1) { true } }
+    assert_equal %w[digest verify sync], wizard { true }
+    assert_equal @local, JSON.parse(File.read(@path))['auto_from']
+  end
+
+  def test_tui_does_not_create_a_binding_or_enable_auto_sync
+    assert_equal %w[digest], wizard { flunk 'no saved SSH binding' }
+    refute File.exist?(@path)
+    wizard(:skip)
+    assert_equal %w[digest verify sync], wizard { true }
+    refute JSON.parse(File.read(@path)).key?('auto_from')
   end
 
   def test_skip_remembers_only_verified_target_and_once_does_not_opt_in

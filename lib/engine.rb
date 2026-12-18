@@ -1,5 +1,6 @@
 # Shared by desktop builds and isolated server jobs.
 require_relative 'measurements'
+require_relative 'auto_ranking'
 def proxy_domains
   return [] unless File.exist?(proxy_domains_path)
   domains = JSON.parse(File.read(proxy_domains_path))
@@ -463,7 +464,9 @@ def healthy_nodes(nodes)
       results.select! { |name, _, _| names.include?(name) }
     end
     ai_names = rank_ai_nodes(results, reputation)
-    collect_measurements(port, samples, reputation) if @policy && @observations
+    if @observations && (@policy || custom_groups.any? { |g| g['source'] == 'auto' })
+      collect_measurements(port, samples, reputation)
+    end
     if (run = @menu_run || @cli_run)
       probes = results.map { |name, successes, median| [name, [successes, median]] }.to_h
       run['details'] = nodes.map do |node|
@@ -478,13 +481,13 @@ def healthy_nodes(nodes)
   end
 end
 
-def build_config(nodes, ai_names)
+def build_config(nodes, ai_names, auto_names = [])
   path = base_path
   raise '找不到基础配置 base.yaml' unless File.file?(path)
   config = YAML.safe_load(File.read(path), permitted_classes: [], permitted_symbols: [], aliases: true)
   config['rule-providers'] = @policy['rule_providers'] if @policy && @policy['rule_providers']
   specs = custom_groups
-  groups = compile_groups(specs, nodes.map { |node| node.fetch('name') }, ai_names)
+  groups = compile_groups(specs, nodes.map { |node| node.fetch('name') }, ai_names, auto_names)
   config['rules'] = configured_rules(specs)
   dns = config.fetch('dns', {})
   if dns['enhanced-mode'] == 'fake-ip'

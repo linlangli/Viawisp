@@ -96,6 +96,29 @@ class ClientAuthTest < Minitest::Test
     assert_match(/Agent/, command('doctor', success: false)['error'])
   end
 
+  def test_tui_service_update_is_global_with_zero_one_or_many_subscriptions
+    login('admin', @admin)
+    File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))
+    @calls.clear
+    [0, 1, 2].each do |count|
+      @subscriptions = Array.new(count) { |i| {id: "test#{i}", name: "线路#{i}"} }
+      PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+        number = count == 1 ? 4 : count + 1
+        assert r.expect("#{number}. 检查并更新服务端", 5)
+        w.puts number
+        assert r.expect('仅支持使用 HTTPS 默认端口', 5)
+        assert r.expect('按回车继续', 5)
+        w.puts
+        assert r.expect('检查并更新服务端', 5)
+        w.puts 'q'
+        r.read
+        Process.wait(pid)
+        assert_predicate $?, :success?
+      end
+    end
+    assert_equal [['/api/v2/subscriptions', :admin]], @calls.uniq
+  end
+
   def test_tui_refresh_waits_for_publication
     login('admin', @admin)
     login('operator', @operator)
@@ -137,6 +160,7 @@ class ClientAuthTest < Minitest::Test
       assert list
       assert_includes list.first, '日常·三机场 · #paused-o · 已暂停'
       assert_includes list.first, '日常·三机场 · #daily'
+      refute_includes list.first, '检查并更新服务端'
       w.puts '2'
       detail = r.expect('输入编号', 5)
       assert detail

@@ -2,14 +2,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 unset VIAWISP_SETUP_SSH VIAWISP_SETUP_LOCAL VIAWISP_SETUP_ASK
-case "${1:-}" in
-  --ssh)
-    [[ $# == 2 && -n $2 ]] || { echo '用法：bash install.sh --ssh [用户@]主机或别名' >&2; exit 1; }
-    export VIAWISP_SETUP_SSH="$2"
-    shift 2 ;;
-  --local-only) export VIAWISP_SETUP_LOCAL=1; shift ;;
-  --ask) export VIAWISP_SETUP_ASK=1; shift ;;
-esac
 [[ $(uname -s) == Darwin || $(uname -s) == Linux ]] || { echo '需要 macOS 或 Linux。' >&2; exit 1; }
 for cmd in ruby node npm; do
   command -v "$cmd" >/dev/null || { echo "请先安装 $cmd。" >&2; exit 1; }

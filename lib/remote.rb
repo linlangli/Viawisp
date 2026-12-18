@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 class PilotRemote < PilotMenu
+  SERVICE_UPDATE = '检查并更新服务端'
+
   def split_screen?
     false
   end
@@ -180,15 +182,36 @@ class PilotRemote < PilotMenu
     puts "无法完成更新检查：#{message(error)}"
   end
 
+  def update_service(origin, settings)
+    require_relative 'setup'
+    unless origin.scheme == 'https' && origin.port == 443
+      return puts '服务端更新仅支持使用 HTTPS 默认端口的 Viawisp Compose 实例。'
+    end
+    token = client_token(origin, settings, 'health')
+    puts "正在检查 #{origin.host} 的服务版本…"
+    health = server_request(origin, token, 'GET', route: 'health')
+    raise '无法确认服务端版本。' unless health.is_a?(Hash) && health['api'] == 2
+    PilotSetup.sync_service(origin, token, health) do |summary|
+      menu(summary, ['返回，暂不更新', '备份并更新服务端']) == 1
+    end
+  rescue PilotSetup::SyncError => error
+    puts "服务端更新未完成。#{error.message}"
+  rescue StandardError => error
+    puts "服务端检查未完成。#{message(error)}"
+  ensure
+    pause
+  end
+
   def dashboard
     settings = access_settings
     origin = publishing_origin(settings.fetch('url'))
     list = entries
-    if list.empty?
+    can_update = !settings['v1'] && menu_role(settings) == 'admin'
+    if list.empty? && !can_update
       puts "Viawisp · #{origin} · 暂无订阅，请由 Agent 创建。"
       exit
     end
-    title = "Viawisp · 我的订阅（#{list.length}）"
+    title = list.empty? ? 'Viawisp · 暂无订阅，请由 Agent 创建。' : "Viawisp · 我的订阅（#{list.length}）"
     names = list.map { |row| row.fetch('name').gsub(/[[:cntrl:]]/, ' ') }
     counts = names.each_with_object(Hash.new(0)) { |name, totals| totals[name] += 1 }
     columns = STDOUT.winsize.last
@@ -203,8 +226,10 @@ class PilotRemote < PilotMenu
       name + suffix
     end
     selected = list.index { |row| row['id'] == @selected_subscription_id } || 0
+    labels << SERVICE_UPDATE if can_update && list.length != 1
     index = list.length == 1 ? 0 : menu("#{title}\n#{origin}", labels, selected, home: true)
     exit unless index
+    return update_service(origin, settings) if index == list.length
     entry = list.fetch(index)
     @selected_subscription_id = entry.fetch('id')
     name = names.fetch(index)
@@ -221,7 +246,9 @@ class PilotRemote < PilotMenu
     if columns.positive?
       heading = heading.flat_map { |line| TerminalTable.wrap(line, [columns - 1, 2].max) }
     end
-    action = menu(heading.join("\n"), ['查看订阅地址', '导出订阅文件', '立即更新订阅'], 0, home: list.length == 1)
+    actions = ['查看订阅地址', '导出订阅文件', '立即更新订阅']
+    actions << SERVICE_UPDATE if can_update && list.length == 1
+    action = menu(heading.join("\n"), actions, 0, home: list.length == 1)
     exit if !action && list.length == 1
     case action
     when 0 then show_subscription_address(entry_info(entry))
@@ -232,6 +259,7 @@ class PilotRemote < PilotMenu
     when 2
       update_subscription(entry)
       pause
+    when 3 then update_service(origin, settings)
     end
   end
 

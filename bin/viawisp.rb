@@ -217,6 +217,12 @@ def run_pipeline(command, output, dry, backup_digest = nil)
     run['details'] ||= []
   end
   puts '所有候选均不可用，本次配置不包含订阅节点。' if nodes.empty?
+  auto_names = []
+  if custom_groups.any? { |group| group['source'] == 'auto' }
+    auto_names = AutoRanking.rank(nodes.map { |n| n.fetch('name') }, @observations.fetch('nodes'),
+                                  (@policy || {}).fetch('availability', {}))
+    run['automatic'] = {'count' => auto_names.size, 'first' => auto_names.first} if run
+  end
   display_names = reputation.each_with_object({}) do |(name, info), names|
     purity = info[:purity]
     label = purity ? "#{purity}/100" : '未知'
@@ -232,7 +238,7 @@ def run_pipeline(command, output, dry, backup_digest = nil)
   end
   ai_names = ai_names.map { |name| display_names.fetch(name, name) }
   puts "Ai 首选 #{ai_names.first}，备用 #{ai_names.size - 1} 个节点" unless ai_names.empty?
-  config = build_config(nodes, ai_names)
+  config = build_config(nodes, ai_names, auto_names.map { |name| display_names.fetch(name, name) })
   if @sync_client && command == 'sync'
     client_config = profile_yaml(File.read(@sync_client.fetch(:source))).merge(@sync_client.fetch(:overrides))
     %w[proxies proxy-groups rules rule-providers].each { |key| client_config[key] = config[key] if config.key?(key) }

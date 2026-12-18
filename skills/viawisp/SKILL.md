@@ -20,8 +20,8 @@ description: 通过 Viawisp MCP 连接和维护自托管订阅服务。换设备
 
 ### 连接方式
 
-- 更新本机后提醒重启 Agent。已有管理员连接时，安装向导会核对服务端指纹。通过 SSH 的 server_connect 会为本机记住经验证的主机和实例。旧连接可通过 `bash install.sh --ssh 用户@主机` 关联。不要从订阅域名猜测 SSH 目标。
-- 向导可为当前实例选择本次升级、以后安装时自动同步或稍后处理。仅更新本机时用 `bash install.sh --local-only`，关闭自动同步用 `bash install.sh --ask`。自动同步仅适用于该设备上运行的安装向导，不代表授权 Agent 单独调用 server_upgrade。已同步时不要重复升级。版本不一致时先核对本地源码，避免旧分支覆盖新版。
+- npm 用户先更新已安装的 Viawisp 包（正式版用 `npm install -g viawisp@latest`，预发布版用 `npm install -g viawisp@next`），无需拉取源码。管理员可在 `viawisp` 首页选择「检查并更新服务端」，手动确认后用本机包更新整个实例。「立即更新订阅」仅刷新节点。源码用户先更新源码再运行 `bash install.sh`。更新本机后提醒重启 Agent。
+- 通过 SSH 的 server_connect 会记住经验证的主机和实例。已有连接可用 `viawisp setup --ssh 用户@主机` 关联。不要从订阅域名猜测 SSH 目标。安装向导 `viawisp setup` 可为当前实例选择本次升级、以后安装时自动同步或稍后处理。用 `--local-only` 仅配置本机，用 `--ask` 关闭自动同步，源码安装脚本支持同样的参数。自动同步仅适用于该设备上的安装向导，不代表授权 Agent 单独调用 server_upgrade。已同步时不要重复升级。版本不一致时先核对本机包，避免用旧版覆盖新版。
 
 - 优先复用已连接的服务。用 doctor 检查 v2，subscription_list 确认目标。已有链接时不要重新部署、创建或轮换令牌。v1 只支持兼容读取、导出和已配置的本地更新。旧 systemd 服务要切换到 Compose 时使用专门的迁移流程。
 - 连接现有服务用 server_connect，domain 为不含协议和端口的实际域名或公网 IPv4。默认复用该地址已有凭证。新设备连接 Viawisp Compose 可提供 ssh 对象（host 为已信任的 SSH 别名或主机，user 和 port 可省略）。其他已部署服务可让用户自行在本机准备权限 0600 的 ~/.config/viawisp/connect.json，字段 url 为完整 HTTPS 根地址，token 为管理密钥，调用时设置 use_file=true，成功后提醒清理。不要读取该文件、私钥或钥匙串，不要让用户在对话中提交密钥。
@@ -66,7 +66,8 @@ ranking:
   weights: {purity: 60, connectivity: 30, latency: 10}
 ```
 
-- 省略 groups 使用默认组。自定义时每组提供 name、type、source。type 支持 select、fallback、url-test。source 支持 all、ai、none、keyword 搭配 keyword 或 selected 搭配 members。include 引用其他组或 DIRECT、REJECT。domains 绑定域名后缀。roles 中 proxy、ai、final 决定默认规则去向，遗漏角色会走 REJECT。
+- 省略 groups 使用默认组。自定义时每组提供 name、type、source。type 支持 select、fallback、url-test。source 支持 all、auto、ai、none、keyword 搭配 keyword 或 selected 搭配 members。include 引用其他组或 DIRECT、REJECT。domains 绑定域名后缀。roles 中 proxy、ai、final 决定默认规则去向，遗漏角色会走 REJECT。
+- 日常上网优先稳定流畅时，使用 source=auto 和 type=fallback。只调整目标分组，保留手选和 AI 规则。普通检测与硬过滤通过后，先按主、辅目标可用性分档，再按延迟中位数 40%、抖动 20%、同策略历史在线率 20%、辅目标延迟 15%、出口信誉 5% 排序。每次更新重新评估，客户端按序故障切换。通过任务结果 automatic 查看候选数和首选，preferred 仍为 AI 首选。旧服务验证不支持 auto 时先说明升级需求，不要用静态列表代替。
 - ranking 是 AI 优选逻辑，允许降级。订阅硬过滤用 allowed_countries 和 minimum_purity。权重为总和 100 的整数。interval_hours 为 0 关闭定时更新。每次 apply 整体保存并重设计划，影响所有绑定该策略的订阅。
 - profile_preview 针对已保存策略运行检测，不发布。需要隔离试验时使用独立策略 ID 且 interval_hours=0。本地旧配置迁移用 profile_migrate，先 dry_run=true；确认目标和上传授权后才传 false，不自动绑定。
 - source_remove 和 profile_remove 仅删除未使用的对象。先核对引用和用户授权。
@@ -74,7 +75,7 @@ ranking:
 ## 测量记录
 
 - 通过 subscription_list 找到 pid，使用 profile_metrics（id 为 pid）查看服务端最近一轮检测和历史统计。无样本时报告尚未采集，旧服务返回 404 时说明版本限制。普通网络检测的 samples_ms 保留超时空值，secondary_ms 是独立目标结果，缺字段表示未测。历史在线率按原始连通性统计，分别说明机场拉取成功率与节点在线率。
-- quota 中的 expires_at 是 Unix 秒，remaining_bytes 是剩余流量。缺失表示未知，state=cache 时注明 fetched_at 对应的原始采集时间。multiplier 是从节点名估算的流量倍率。这些信息仅供观察，不自动更改策略，不在 TUI 中展示套餐数据。
+- quota 中的 expires_at 是 Unix 秒，remaining_bytes 是剩余流量。缺失表示未知，state=cache 时注明 fetched_at 对应的原始采集时间。multiplier 是从节点名估算的流量倍率。这些套餐信息仅供观察，不参与自动切换排序，不在 TUI 中展示。
 - subscription_measurements（id 为订阅 ID）查询当前设备本地测速历史。区分设备与服务端的网络路径，保留不完整样本和失败标记。
 
 ## 本机节点测速

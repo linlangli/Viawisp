@@ -1,4 +1,4 @@
-"""Private, bounded observations. Publication and ranking never read these samples."""
+"""Private, bounded observations and per-profile network history."""
 from collections import defaultdict
 import json
 import statistics
@@ -26,6 +26,22 @@ def history(values):
                 consecutive_failures=failures)
 
 
+def recent_samples(store, db, pid, now):
+    for row in db.execute("""SELECT sample FROM measurements WHERE pid=? AND measured>=?
+                             ORDER BY measured DESC, rowid DESC LIMIT ?""", (pid, now - WINDOW, MAX_RUNS)):
+        yield json.loads(store.cipher.decrypt(row[0]))
+
+
+def availability(store, db, pid):
+    counts = defaultdict(lambda: [0, 0])
+    for sample in recent_samples(store, db, pid, int(time.time())):
+        for node in sample["nodes"]:
+            count = counts[node["key"]]
+            count[0] += node["reachable"]
+            count[1] += 1
+    return dict(counts)
+
+
 def report(store, db, pid):
     now = int(time.time())
     nodes = defaultdict(list)
@@ -33,9 +49,7 @@ def report(store, db, pid):
     counts = defaultdict(lambda: [0, 0])
     latest = None
     runs = 0
-    for row in db.execute("""SELECT sample FROM measurements WHERE pid=? AND measured>=?
-                             ORDER BY measured DESC, rowid DESC""", (pid, now - WINDOW)):
-        sample = json.loads(store.cipher.decrypt(row[0]))
+    for sample in recent_samples(store, db, pid, now):
         runs += 1
         if latest is None:
             latest = sample

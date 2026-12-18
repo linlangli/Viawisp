@@ -43,7 +43,7 @@ class Source(Model):
 class Group(Model):
     name: Name
     type: Literal["select", "fallback", "url-test"]
-    source: Literal["all", "ai", "keyword", "selected", "none"]
+    source: Literal["all", "auto", "ai", "keyword", "selected", "none"]
     include: list[Name] = []
     roles: list[Literal["proxy", "ai", "final"]] = []
     domains: list[Name] = []

@@ -204,7 +204,7 @@ class Migration(unittest.TestCase):
         self.assertEqual(len(self.call("GET", self.link + "/versions")), 20)
 
     def test_measurement_history_and_retention(self):
-        from measurements import record
+        from measurements import availability, record
         from unittest.mock import patch
         path = "/profiles/personal/metrics"
         self.assertEqual(self.call("GET", path)["runs"], 0)
@@ -216,6 +216,8 @@ class Migration(unittest.TestCase):
                 record(self.store, db, {"pid": "personal", "kind": "refresh"},
                        {"nodes": [node], "sources": [source]})
             self.assertNotIn(b"node-", db.execute("SELECT sample FROM measurements").fetchone()[0])
+            self.assertEqual(availability(self.store, db, 'personal'), {'stable': [1, 3]})
+            self.assertEqual(availability(self.store, db, 'other'), {})
         metrics = self.call("GET", path)
         self.assertEqual(metrics["runs"], 3)
         self.assertEqual(metrics["nodes"][0]["name"], "node-3")
@@ -266,7 +268,10 @@ TracePoint.new(:call) do |event|
 end.enable
 """)
         providers = yaml.safe_load((ROOT / "templates/base.yaml").read_text())["rule-providers"]
-        spec = dict(self.spec, min_retained_percent=0, rule_providers={
+        groups = [dict(name="Proxies", type="select", source="all", roles=["proxy"]),
+                  dict(name="自动切换", type="fallback", source="auto"),
+                  dict(name="Ai", type="fallback", source="ai", roles=["ai"])]
+        spec = dict(self.spec, groups=groups, min_retained_percent=0, rule_providers={
             k: {"type": "inline", "behavior": "domain", "payload": ["example.org"]} for k in providers
         })
         self.call("PUT", "/profiles/personal", spec)
@@ -287,6 +292,7 @@ end.enable
         result = self.call("GET", "/jobs/" + job["job"])
         self.assertEqual(result["state"], "done", result)
         self.assertEqual(result["result"]["preferred"]["purity"], 96.4)
+        self.assertEqual(result["result"]["automatic"], {"count": 1, "first": "nice | JP Tokyo 0.5x"})
         self.call("GET", "/profiles/personal/metrics", status=403, headers=self.operator)
         metrics = self.call("GET", "/profiles/personal/metrics")
         quota = metrics["sources"][0]["quota"]
@@ -307,6 +313,7 @@ end.enable
         current = yaml.safe_load(self.download())
         self.assertEqual(len(current["proxies"]), 1)
         self.assertIn("JP Tokyo", current["proxies"][0]["name"])
+        self.assertEqual(current["proxy-groups"][1]["proxies"], [current["proxies"][0]["name"]])
         self.assertNotIn("external-controller", current)
 
     def test_v1_client_compatibility(self):

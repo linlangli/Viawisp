@@ -13,6 +13,7 @@
     "lib/measurements.rb",
     "lib/remote.rb",
     "lib/ai_ranking.rb",
+    "lib/auto_ranking.rb",
     "lib/ip_reputation.rb",
     "lib/menu.rb",
     "lib/navigation.rb",
