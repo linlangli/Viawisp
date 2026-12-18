@@ -95,6 +95,8 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   const source = { id: 'a', name: '机场', url: 'https://example.org/secret' }
   for (const [tool, args, method, path, data = '', request] of [
     ['doctor', {}, 'GET', 'health'],
+    ['subscription_device', {id:'s', action:'list'}, 'GET', 'subscriptions/s/devices'],
+    ['subscription_device', {id:'s', action:'ranking', device:'phone', network:'wifi'}, 'GET', 'subscriptions/s/devices/phone/wifi'],
     ['source_apply', source, 'PUT', 'sources/a', source],
     ['profile_validate', { profile }, 'POST', 'profiles/validate', profile],
     ['profile_apply', { profile }, 'PUT', 'profiles/p', profile],

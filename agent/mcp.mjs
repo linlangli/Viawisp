@@ -73,6 +73,12 @@ tool('profile list', '列出策略配置', {}, undefined, read)
 tool('profile get', '读取完整策略，修改前保留未涉及的字段', { id }, undefined, read)
 tool('profile metrics', '读取策略最近的服务端节点、机场套餐和历史可用性测量值', { id }, undefined, read)
 tool('subscription measurements', '读取本机该订阅的测速记录，按时间倒序返回', { id }, undefined, read)
+tool('subscription device', '设备网络测速。run 单次测速并上传，enable 开启定时任务，disable 停止，status 本机状态，list 列出设备和网络，ranking 查看指定设备网络排名。测速消耗流量，需用户同意。', {
+  id, action: z.enum(['enable', 'disable', 'run', 'status', 'list', 'ranking']),
+  network: id.optional().describe('默认按网关自动识别，可指定固定网络代号。查排名时必填'),
+  device: id.optional(), minutes: z.number().int().min(5).max(1440).optional(),
+  confirm: z.literal(true).optional()
+}, data => ({ data }))
 tool('profile validate', '校验完整策略，不保存', { profile }, a => ({ data: a.profile }), read)
 tool('profile apply', '整体保存策略，会影响后续定时更新', { profile }, a => ({ data: a.profile }))
 tool('profile preview', '对已保存策略提交真实检测任务，不发布。用 job_status 查询', { id })

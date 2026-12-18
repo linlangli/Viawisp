@@ -74,6 +74,8 @@ ranking:
 
 ## 测量记录
 
+- 自动切换监控默认关闭。用 profile_get 找到目标组，要求 type=fallback、source=auto 或 all、无 include。将 auto_monitor 设为该组的精确名称，auto_monitor_ms 为 100–5000 毫秒整数，默认 1500。关闭时移除这两个字段。按原策略验证、保存，单独更改监控设置保留定时计划，不需要立即重发。订阅已有发布配置后可用 subscription_list 查看 auto_monitor 的 checked、status、failures、triggered 和 job。每约 2 分钟检查已发布首选的普通网络 204 响应，连续 3 次失败或超阈值触发重新筛选，冷却 30 分钟。探测错误不算节点故障。服务器并不知道某台客户端实际切换到了哪个备用节点。
+
 - 服务端 AI 监控由策略字段 ai_monitor 开关，默认关闭。适用于默认 Ai 组或无 include 的 ai 来源 fallback 组。仅切换开关保留原定时计划，无需立即重新发布。按订阅查看 subscription_list 的 ai_monitor，checked 和 triggered 为 Unix 秒，failures 为当前连续失败次数，job 可查最近监控触发的更新。status 为 ok、failed、error（探测异常）或 pending。空值表示尚无记录，结合 profile_get 核对开关。
 - 后台空闲时约每 2 分钟通过已发布 AI 首选探测 ChatGPT，连续 3 次失败自动重筛，冷却 30 分钟。客户端按 fallback 切换备用节点，刷新原地址后加载新配置。服务端探测结果仅反映服务器网络。
 
@@ -82,6 +84,12 @@ ranking:
 - subscription_measurements（id 为订阅 ID）查询当前设备本地测速历史。区分设备与服务端的网络路径，保留不完整样本和失败标记。
 
 ## 本机节点测速
+
+### 设备定时探测和独立排名
+
+1. 先用 subscription_list 核对订阅 ID，要求管理员接入、已绑定、未暂停。用 subscription_device 的 action=list 检查服务端支持，404 时核对服务版本。缺少工具则更新插件并重启 Agent。用户希望在某台设备上运行时，需要在那台设备执行。支持 macOS launchd 和 Linux systemd 用户服务。需要 Mihomo，可设 VIAWISP_MIHOMO 或放入 PATH。
+2. 说明会对全部已发布节点各做 3 次普通网络请求，并上传设备随机代号、网络代号、订阅版本摘要、节点序号和延迟样本。取得用户同意后，subscription_device 传 id、action=enable、minutes（默认 30，5–1440）、confirm=true。单次采集用 run。默认按网关自动识别网络，无法识别时请用户选一个固定 network 代号，如 home。固定代号不会随网络切换，避免混用。不要使用真实 Wi-Fi 名或密钥。停用用 disable 和 confirm=true，卸载前先停用。
+3. status 返回本机配置和上次结果。list 返回设备、网络和采集时间。ranking 需要 id、device、network，返回最近一轮按成功次数和延迟中位数排列的全部节点，包括失败项。current=false 代表旧订阅版本，明确说明时间及版本。排名只供分析，不自动修改分组、筛选、客户端选择和订阅发布顺序。设备网络切换或重新发布途中产生的失效样本会被拒绝。
 
 用户要求测网络、下载速度或 YouTube 流畅度时，用 subscription_list 定位订阅 ID。对该 ID 调用 subscription_probe，mode=list 获取已发布节点名，再按完整 node 名逐个调用。mode 可选 network（普通网络）、download、youtube、both（下载和视频），video 可传 11 位 YouTube 视频 ID。每次仅测一个节点，说明会消耗流量。未指定范围时先选一个有代表性的节点。需要本机 Mihomo，实播还需要 Chrome 或 Chromium。
 

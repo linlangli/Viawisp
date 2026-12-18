@@ -1,5 +1,8 @@
 """V2 control plane. V1 remains the sole public download endpoint."""
 import hmac
+import hashlib
+import statistics
+import yaml
 import json
 import os
 import sqlite3
@@ -38,6 +41,16 @@ class Source(Model):
         if url.scheme != "https" or not url.hostname or url.username or url.fragment:
             raise ValueError("https")
         return value
+
+
+class DeviceSample(Model):
+    index: int = Field(ge=0)
+    samples_ms: list[Annotated[int, Field(ge=0, le=120000)] | None] = Field(min_length=3, max_length=3)
+
+
+class DeviceReport(Model):
+    digest: Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
+    nodes: list[DeviceSample] = Field(min_length=1, max_length=2000)
 
 
 class Group(Model):
@@ -93,6 +106,8 @@ class Profile(Model):
     rule_providers: dict[str, dict] | None = None
     ranking: Ranking = Ranking()
     ai_monitor: bool | None = None
+    auto_monitor: Name | None = None
+    auto_monitor_ms: int | None = Field(None, ge=100, le=5000)
     interval_hours: int = Field(6, ge=0, le=720)
     min_retained_percent: int = Field(50, ge=0, le=100)
 
@@ -135,6 +150,14 @@ CREATE INDEX IF NOT EXISTS measurements_by_profile ON measurements(pid,measured)
 CREATE TRIGGER IF NOT EXISTS cleanup_measurements AFTER DELETE ON profiles
  BEGIN DELETE FROM measurements WHERE pid=OLD.id; END;
 CREATE TABLE IF NOT EXISTS bindings(sid TEXT PRIMARY KEY,pid TEXT,summary TEXT,legacy TEXT,writing INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS device_reports(sid TEXT,device TEXT,network TEXT,measured INTEGER,
+ payload BLOB,PRIMARY KEY(sid,device,network));
+CREATE TRIGGER IF NOT EXISTS clear_device_reports AFTER DELETE ON subscriptions
+ BEGIN DELETE FROM device_reports WHERE sid=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS unbind_device_reports AFTER DELETE ON bindings
+ BEGIN DELETE FROM device_reports WHERE sid=OLD.sid; END;
+CREATE TRIGGER IF NOT EXISTS rebind_device_reports AFTER UPDATE OF pid ON bindings WHEN NEW.pid!=OLD.pid
+ BEGIN DELETE FROM device_reports WHERE sid=OLD.sid; END;
 CREATE TABLE IF NOT EXISTS ai_checks(sid TEXT PRIMARY KEY, checked INTEGER, status TEXT,
  failures INTEGER, triggered INTEGER, job TEXT);
 CREATE TRIGGER IF NOT EXISTS clear_ai_check AFTER DELETE ON bindings
@@ -143,6 +166,14 @@ CREATE TRIGGER IF NOT EXISTS rebind_ai_check AFTER UPDATE OF pid ON bindings WHE
  BEGIN DELETE FROM ai_checks WHERE sid=OLD.sid; END;
 CREATE TRIGGER IF NOT EXISTS reset_ai_check AFTER UPDATE OF profile,paused ON subscriptions
  BEGIN UPDATE ai_checks SET failures=0,checked=0,status='pending' WHERE sid=NEW.id; END;
+CREATE TABLE IF NOT EXISTS auto_checks(sid TEXT PRIMARY KEY, checked INTEGER, status TEXT,
+ failures INTEGER, triggered INTEGER, job TEXT);
+CREATE TRIGGER IF NOT EXISTS clear_auto_check AFTER DELETE ON bindings
+ BEGIN DELETE FROM auto_checks WHERE sid=OLD.sid; END;
+CREATE TRIGGER IF NOT EXISTS rebind_auto_check AFTER UPDATE OF pid ON bindings WHEN NEW.pid!=OLD.pid
+ BEGIN DELETE FROM auto_checks WHERE sid=OLD.sid; END;
+CREATE TRIGGER IF NOT EXISTS reset_auto_check AFTER UPDATE OF profile,paused ON subscriptions
+ BEGIN UPDATE auto_checks SET failures=0,checked=0,status='pending' WHERE sid=NEW.id; END;
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT,pid TEXT,sid TEXT,name TEXT,
  state TEXT,created TEXT,result TEXT,request_key TEXT UNIQUE);
 CREATE UNIQUE INDEX IF NOT EXISTS pending ON jobs(kind,pid,ifnull(sid,''),ifnull(name,''))
@@ -351,10 +382,12 @@ def create_app(store=None, admin=None, operator=None):
                 due = int(time.time()) + data.interval_hours * 3600
                 if prior:
                     old = json.loads(prior["spec"])
-                    if old.get("ai_monitor") != spec.get("ai_monitor"):
-                        db.execute("DELETE FROM ai_checks WHERE sid IN (SELECT sid FROM bindings WHERE pid=?)", (data.id,))
-                        if dict(old, ai_monitor=data.ai_monitor) == dict(spec, ai_monitor=data.ai_monitor):
-                            due = prior["due"]
+                    controls = {"ai_monitor", "auto_monitor", "auto_monitor_ms"}
+                    for kind in ("ai", "auto"):
+                        if any(old.get(k) != spec.get(k) for k in controls if k.startswith(kind + "_")):
+                            db.execute(f"DELETE FROM {kind}_checks WHERE sid IN (SELECT sid FROM bindings WHERE pid=?)", (data.id,))
+                    if {k:v for k,v in old.items() if k not in controls} == {k:v for k,v in spec.items() if k not in controls} and old != spec:
+                        due = prior["due"]
                 db.execute("""INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
                               spec=excluded.spec,due=excluded.due""",
                            (data.id, json.dumps(spec), due))
@@ -367,13 +400,59 @@ def create_app(store=None, admin=None, operator=None):
             return enqueue(db, "preview", id)
 
     links = base + "/subscriptions"
+    reports = links + "/{id}/devices"
+
+    @app.put(reports + "/{device}/{network}", dependencies=private)
+    def upload_report(id: Id, device: Id, network: Id, data: DeviceReport):
+        with store.transaction(False) as db:
+            row = one(db, "SELECT profile,pid FROM subscriptions JOIN bindings ON sid=id WHERE id=? AND paused=0", id)
+        body = row["profile"]
+        if hashlib.sha256(body.encode()).hexdigest() != data.digest:
+            raise HTTPException(409, "subscription_changed")
+        proxies = yaml.safe_load(body)["proxies"]
+        if sorted(n.index for n in data.nodes) != list(range(len(proxies))):
+            raise HTTPException(422, "invalid_node_indices")
+        ranked = []
+        for sample in data.nodes:
+            good = [n for n in sample.samples_ms if n is not None]
+            ranked.append(dict(name=proxies[sample.index]["name"], samples_ms=sample.samples_ms,
+                               successes=len(good), median_ms=statistics.median(good) if good else None))
+        ranked.sort(key=lambda n: (-n["successes"], n["median_ms"] or 0, n["name"]))
+        payload = store.cipher.encrypt(json.dumps(dict(digest=data.digest, nodes=ranked)).encode())
+        now = int(time.time())
+        with store.transaction() as db:
+            live = one(db, "SELECT profile,pid FROM subscriptions JOIN bindings ON sid=id WHERE id=? AND paused=0", id)
+            if tuple(live) != tuple(row):
+                raise HTTPException(409, "subscription_changed")
+            db.execute("DELETE FROM device_reports WHERE measured<?", (now - 30 * 86400,))
+            db.execute("INSERT OR REPLACE INTO device_reports VALUES(?,?,?,?,?)", (id, device, network, now, payload))
+            db.execute("""DELETE FROM device_reports WHERE rowid IN (SELECT rowid FROM device_reports WHERE sid=?
+                          ORDER BY measured DESC,rowid DESC LIMIT -1 OFFSET 64)""", (id,))
+        return dict(device=device, network=network, measured=now, count=len(ranked))
+
+    @app.get(reports, dependencies=private)
+    def devices(id: Id):
+        with store.transaction(False) as db:
+            return [dict(r) for r in db.execute("SELECT device,network,measured FROM device_reports WHERE sid=? AND measured>=? ORDER BY measured DESC",
+                                                (id, int(time.time()) - 30 * 86400))]
+
+    @app.get(reports + "/{device}/{network}", dependencies=private)
+    def device_report(id: Id, device: Id, network: Id):
+        with store.transaction(False) as db:
+            row = one(db, """SELECT measured,payload,profile FROM device_reports JOIN subscriptions ON sid=id
+                             WHERE sid=? AND device=? AND network=? AND measured>=?""",
+                      id, device, network, int(time.time()) - 30 * 86400)
+        report = json.loads(store.cipher.decrypt(row["payload"]))
+        current = report["digest"] == hashlib.sha256(row["profile"].encode()).hexdigest()
+        return dict(device=device, network=network, measured=row["measured"], current=current, nodes=report["nodes"])
 
     @app.get(links)
     def listing():
         with store.transaction(False) as db:
+            auto = {r["sid"]: dict(r) for r in db.execute("SELECT * FROM auto_checks")}
             checks = {r["sid"]: dict(r) for r in db.execute("SELECT * FROM ai_checks")}
             return [{**dict(r), "summary": json.loads(r["summary"] or "{}"),
-                     "ai_monitor": checks.get(r["id"])} for r in db.execute(
+                     "ai_monitor": checks.get(r["id"]), "auto_monitor": auto.get(r["id"])} for r in db.execute(
                 """SELECT id,name,paused,updated_at,pid,summary FROM subscriptions
                    LEFT JOIN bindings ON id=sid ORDER BY name""")]
 

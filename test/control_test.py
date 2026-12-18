@@ -155,6 +155,53 @@ class Migration(unittest.TestCase):
         self.call("GET", "/subscriptions/no-such-id", status=404)
         self.assertEqual(self.download(), self.original)
 
+    def test_device_rankings_are_private_scoped_and_never_publish(self):
+        import hashlib
+        path = self.link + "/devices"
+        before = self.download()
+        body = "proxies:\n" + "".join(f"  - name: test-{i}\n" for i in range(4))
+        with self.store.transaction() as db:
+            self.store.replace(db, self.id, body, "{}")
+        report = dict(digest=hashlib.sha256(body.encode()).hexdigest(), nodes=[
+            dict(index=i, samples_ms=values) for i, values in enumerate(
+                [[50, 60, 55], [5, None, 6], [None]*3, [11, 10, 12]])])
+        target = path + "/laptop/home"
+        self.call("PUT", target, report, 403, self.operator)
+        self.call("PUT", target, report)
+        self.call("GET", target, status=403, headers=self.operator)
+        report["nodes"][0]["samples_ms"] = [1, 2, 3]
+        self.call("PUT", path + "/phone/home", report)
+        self.call("PUT", path + "/laptop/office", report)
+        self.assertEqual(len(self.call("GET", path)), 3)
+        self.assertEqual(self.call("GET", path + "/laptop/office")["nodes"][0]["name"], "test-0")
+        self.assertEqual([n["name"] for n in self.call("GET", target)["nodes"]],
+                         ["test-3", "test-0", "test-1", "test-2"])
+        self.assertEqual(self.download(), body)
+        self.assertEqual(self.call("GET", "/health")["pending"], 0)
+        self.call("PUT", target, dict(report, nodes=report["nodes"][:1]), 422)
+        with self.store.transaction() as db:
+            self.assertNotIn(b"test-0", db.execute("SELECT payload FROM device_reports").fetchone()[0])
+            self.store.replace(db, self.id, before, "{}")
+        self.call("PUT", target, report, 409)
+        self.assertFalse(self.call("GET", target)["current"])
+
+    def test_auto_monitor_independent_from_ai_and_preserves_publication(self):
+        from worker import monitor_once
+        from unittest.mock import patch
+        self.call("POST", "/profiles/validate", dict(self.spec, auto_monitor="Ai"), 422)
+        self.call("PUT", "/profiles/personal", dict(self.spec, auto_monitor="自动切换", ai_monitor=True))
+        for i in range(3):
+            with patch("worker.time.time", return_value=2000000000+i*120):
+                monitor_once(self.store, lambda *_: True)
+                monitor_once(self.store, lambda *_: False, "auto")
+        status = self.call("GET", "/subscriptions")[0]
+        self.assertEqual(status["ai_monitor"]["status"], "ok")
+        job = status["auto_monitor"]["job"]
+        self.assertTrue(job)
+        run_once(self.store, lambda *_: ("proxies: [A,B,C]\nproxy-groups: []", {"passed": 3}))
+        self.assertEqual(self.call("GET", "/jobs/" + job)["result"]["error"], "no_auto_replacement")
+        self.assertEqual(self.download(), self.original)
+
     def test_monitor_threshold_cooldown_and_publication_guard(self):
         from unittest.mock import patch
         from worker import monitor_once
@@ -368,9 +415,11 @@ end.enable
         self.assertEqual(len(current["proxies"]), 1)
         self.assertIn("JP Tokyo", current["proxies"][0]["name"])
         from worker import monitor_once
-        self.call("PUT", "/profiles/personal", dict(spec, ai_monitor=True))
+        self.call("PUT", "/profiles/personal", dict(spec, ai_monitor=True, auto_monitor="自动切换"))
         with patch("worker.subprocess.Popen", local_probe):
             monitor_once(self.store)
+            monitor_once(self.store, kind="auto")
+        self.assertEqual(self.call("GET", "/subscriptions")[0]["auto_monitor"]["status"], "ok")
         self.assertEqual(self.call("GET", "/subscriptions")[0]["ai_monitor"]["status"], "ok")
         self.assertEqual(current["proxy-groups"][1]["proxies"], [current["proxies"][0]["name"]])
         self.assertNotIn("external-controller", current)

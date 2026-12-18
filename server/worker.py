@@ -101,9 +101,20 @@ def ai_group(spec):
     return group["name"]
 
 
-def probe_ai(spec, body):
+def auto_group(spec):
+    name = spec["auto_monitor"]
+    if not spec.get("groups") and name == "自动切换":
+        return name
+    for group in spec.get("groups") or []:
+        if (group["name"] == name and group["source"] in ("auto", "all")
+                and group["type"] == "fallback" and not group.get("include")):
+            return name
+    raise ValueError("invalid_auto_group")
+
+
+def probe_group(spec, body, kind):
     config = yaml.safe_load(body)
-    name = ai_group(spec)
+    name = ai_group(spec) if kind == "ai" else auto_group(spec)
     group = next(g for g in config["proxy-groups"] if g["name"] == name)
     members = group["proxies"]
     if members == ["REJECT"]:
@@ -112,33 +123,40 @@ def probe_ai(spec, body):
     if not any(p["name"] == members[0] for p in proxies):
         raise ValueError("missing_node")
     # Include dialer dependencies, but send only one ChatGPT probe.
-    return engine(dict(proxy_domains=[], monitor_node=members[0], monitor_proxies=proxies), [])
+    return engine(dict(proxy_domains=[], monitor_node=members[0], monitor_proxies=proxies,
+                       monitor_kind=kind, monitor_limit=spec.get("auto_monitor_ms", 1500)), [])
 
 
-def monitor_once(store, probe=probe_ai):
+def monitor_once(store, probe=None, kind="ai"):
+    table, enabled = {
+        "ai": ("ai_checks", "json_extract(p.spec,'$.ai_monitor')=1"),
+        "auto": ("auto_checks", "json_extract(p.spec,'$.auto_monitor') IS NOT NULL")
+    }[kind]
     # Called by the single worker when idle. Never hold a transaction while probing.
     now = int(time.time())
     with store.transaction(False) as db:
-        row = db.execute("""SELECT b.sid,b.pid,p.spec,s.profile,s.updated_at,
+        row = db.execute(f"""SELECT b.sid,b.pid,p.spec,s.profile,s.updated_at,
                             coalesce(c.checked,0) checked, coalesce(c.failures,0) failures,
                             c.triggered,c.job
                             FROM bindings b JOIN subscriptions s ON s.id=b.sid
-                            JOIN profiles p ON p.id=b.pid LEFT JOIN ai_checks c ON c.sid=b.sid
-                            WHERE s.paused=0 AND json_extract(p.spec,'$.ai_monitor')=1
+                            JOIN profiles p ON p.id=b.pid LEFT JOIN {table} c ON c.sid=b.sid
+                            WHERE s.paused=0 AND {enabled}
                             AND coalesce(c.checked,0)<=?
                             ORDER BY coalesce(c.checked,0),b.sid LIMIT 1""", (now - 120,)).fetchone()
     if not row:
         return
     try:
-        status = "ok" if probe(json.loads(row["spec"]), row["profile"]) else "failed"
+        spec = json.loads(row["spec"])
+        ok = probe(spec, row["profile"]) if probe else probe_group(spec, row["profile"], kind)
+        status = "ok" if ok else "failed"
     except Exception:
         # A broken probe or malformed publication is not evidence of a failed node.
         status = "error"
     sid, pid = row["sid"], row["pid"]
     with store.transaction() as db:
-        live = db.execute("""SELECT p.spec,s.profile,s.updated_at,coalesce(c.checked,0) checked
+        live = db.execute(f"""SELECT p.spec,s.profile,s.updated_at,coalesce(c.checked,0) checked
                              FROM bindings b JOIN subscriptions s ON s.id=b.sid
-                             JOIN profiles p ON p.id=b.pid LEFT JOIN ai_checks c ON c.sid=b.sid
+                             JOIN profiles p ON p.id=b.pid LEFT JOIN {table} c ON c.sid=b.sid
                              WHERE b.sid=? AND b.pid=? AND s.paused=0""", (sid, pid)).fetchone()
         if not live or any(live[k] != row[k] for k in live.keys()):
             return
@@ -150,7 +168,7 @@ def monitor_once(store, probe=probe_ai):
                 job = enqueue(db, "refresh", pid, sid)["job"]
                 triggered = now
                 failures = 0
-        db.execute("INSERT OR REPLACE INTO ai_checks VALUES(?,?,?,?,?,?)",
+        db.execute(f"INSERT OR REPLACE INTO {table} VALUES(?,?,?,?,?,?)",
                    (sid, now, status, failures, triggered, job))
 
 
@@ -158,6 +176,8 @@ def validate(spec):
     try:
         if spec.get("ai_monitor"):
             ai_group(spec)
+        if spec.get("auto_monitor"):
+            auto_group(spec)
         engine(spec, [], True)
     except (ValueError, subprocess.TimeoutExpired):
         raise HTTPException(422, "invalid_policy") from None
@@ -229,6 +249,12 @@ def run_once(store, build=None):
                 ).fetchone():
                     error = "no_ai_replacement"
                     raise ValueError()
+                if db.execute("SELECT 1 FROM auto_checks WHERE sid=? AND job=?", (sid, job["id"])).fetchone():
+                    error = "no_auto_replacement"
+                    target = auto_group(spec)
+                    groups = yaml.safe_load(body)["proxy-groups"]
+                    if not any(g["name"] == target and g["proxies"] and g["proxies"] != ["REJECT"] for g in groups):
+                        raise ValueError()
                 error = "node_count_guard"
                 old = one(db, "SELECT profile FROM subscriptions WHERE id=?", sid)[0]
                 count = len(yaml.safe_load(old).get("proxies", []))
@@ -262,9 +288,10 @@ if __name__ == "__main__":
             while True:
                 if not run_once(store):
                     if time.monotonic() >= next_check:
-                        try:
-                            monitor_once(store)
-                        except Exception:
-                            print("AI monitor unavailable", file=sys.stderr)
+                        for kind in ("ai", "auto"):
+                            try:
+                                monitor_once(store, kind=kind)
+                            except Exception:
+                                print(f"{kind} monitor unavailable", file=sys.stderr)
                         next_check = time.monotonic() + 10
                     time.sleep(2)

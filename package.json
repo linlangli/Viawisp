@@ -12,6 +12,7 @@
     "lib/engine.rb",
     "lib/measurements.rb",
     "lib/remote.rb",
+    "lib/device_probe.rb",
     "lib/ai_ranking.rb",
     "lib/auto_ranking.rb",
     "lib/ip_reputation.rb",

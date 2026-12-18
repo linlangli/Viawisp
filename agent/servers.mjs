@@ -18,7 +18,7 @@ const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 
 // All server sources and shared engine code count, including when npm's version stays the same.
 const clientOnly = new Set(['package.json', 'lib/setup.rb', 'lib/remote.rb', 'lib/menu.rb',
-  'lib/navigation.rb', 'lib/workspace_menu.rb', 'lib/subscription_address_menu.rb', 'lib/schedule.rb'])
+  'lib/navigation.rb', 'lib/workspace_menu.rb', 'lib/subscription_address_menu.rb', 'lib/schedule.rb', 'lib/device_probe.rb'])
 
 export function serverDigest(files) {
   const hash = createHash('sha256')

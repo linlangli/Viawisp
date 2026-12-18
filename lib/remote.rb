@@ -1,6 +1,9 @@
 # frozen_string_literal: true
 
+require_relative 'device_probe'
+
 class PilotRemote < PilotMenu
+  include DeviceProbe
   SERVICE_UPDATE = '检查并更新服务端'
 
   def split_screen?
@@ -310,6 +313,7 @@ class PilotRemote < PilotMenu
              when ['profile', 'preview'] then v2('POST', "profiles/#{identifier(id)}/preview")
              when ['subscription', 'list'] then entries
              when ['subscription', 'probe'] then probe_subscription(data)
+             when ['subscription', 'device'] then device_action(data)
              when ['subscription', 'create']
                v2('POST', 'subscriptions', {'name' => opts.fetch(:name), 'profile' => identifier(opts[:profile])})
              when ['subscription', 'unbind'] then v2('DELETE', "subscriptions/#{identifier(id)}/binding")
