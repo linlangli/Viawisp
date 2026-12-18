@@ -77,6 +77,11 @@ tool('profile preview', '对已保存策略提交真实检测任务，不发布�
 tool('profile migrate', '迁移本地配置。默认仅检查，dry_run=false 会上传来源凭据和策略',
   { id, dry_run: z.boolean().default(true) }, a => ({ flags: a.dry_run ? ['--dry-run'] : [] }))
 tool('subscription list', '列出订阅及绑定状态，不含下载令牌', {}, undefined, read)
+tool('subscription probe', '本机按节点采集下载速度和 YouTube 实播。list 列出节点，其余模式指定完整节点名，每次测一个节点，会消耗流量。', {
+  id, mode: z.enum(['list', 'download', 'youtube', 'both']),
+  node: z.string().min(1).max(512).optional(),
+  video: z.string().regex(/^[a-zA-Z0-9_-]{11}$/).optional()
+}, data => ({ data }))
 tool('subscription create', '提交创建独立订阅任务，返回 job',
   { profile: id, name, request_id }, a => ({ flags: ['--profile', a.profile, '--name', a.name], request_id: a.request_id }))
 tool('subscription bind', '绑定策略并接管旧订阅更新', { id, profile: id }, a => ({ flags: ['--profile', a.profile] }))

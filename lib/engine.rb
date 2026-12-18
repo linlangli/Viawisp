@@ -298,16 +298,13 @@ def rank_ai_nodes(results, reputation)
   rows.map(&:first)
 end
 
-def healthy_nodes(nodes)
-  return [[], [], {}] if nodes.empty?
-  japan_only = !@policy || @policy.dig('ranking', 'countries').nil? || @policy.dig('ranking', 'countries') == ['JP']
-  probe_ai = custom_groups.any? { |g| g['source'] == 'ai' }
+def with_probe_kernel(nodes, targets = nodes)
   Dir.mktmpdir('offerpilot-') do |dir|
     sockets = []
     begin
       sockets << TCPServer.new('127.0.0.1', 0)
       port = sockets.first.addr[1]
-      listeners = nodes.map.with_index do |node, index|
+      listeners = targets.map.with_index do |node, index|
         sockets << TCPServer.new('127.0.0.1', 0)
         {'name' => "exit-probe-#{index}", 'type' => 'mixed', 'listen' => '127.0.0.1',
          'port' => sockets.last.addr[1], 'proxy' => node.fetch('name')}
@@ -335,86 +332,95 @@ def healthy_nodes(nodes)
         sleep 0.1
       end
       raise '测试内核未能加载全部候选节点' unless ready
-      queue = Queue.new
-      nodes.each { |node| queue << node }
-      passed = Queue.new
-      ai_results = Queue.new
-      completed = 0
-      progress = Mutex.new
-      threads = Array.new([nodes.length, 12].min) do
-        Thread.new do
-          loop do
-            begin
-              node = queue.pop(true)
-            rescue ThreadError
-              break
-            end
-            name = node.fetch('name')
-            reachable = 2.times.any? { node_delay(port, name, TEST_URL, '204') }
-            passed << name if reachable
-            if @menu_run
-              progress.synchronize do
-                completed += 1
-                print "\r普通检测 #{completed} / #{nodes.size}"; STDOUT.flush
-              end
-            end
-            next unless reachable && probe_ai && (!japan_only || japanese_node?(node))
-
-            delays = AI_TEST_ATTEMPTS.times.map { node_delay(port, name, AI_TEST_URL, '200') }.compact.sort
-            median = (delays[(delays.size - 1) / 2] + delays[delays.size / 2]) / 2.0 unless delays.empty?
-            ai_results << [name, delays.size, median]
-          end
-        end
-      end
-      threads.each(&:value)
-      puts if @menu_run
-      names = []
-      names << passed.pop until passed.empty?
-      results = []
-      results << ai_results.pop until ai_results.empty?
-      results.sort_by! { |name, successes, median| [-successes, median || Float::INFINITY, name] }
-      if @menu_run
-        rows = results.map { |name, successes, median| [name, "#{successes}/#{AI_TEST_ATTEMPTS}", median || '—'] }
-        TerminalTable.print_rows('Ai 检测', %w[节点 成功次数 延迟中位数(ms)], rows)
-      else
-        results.each do |name, successes, median|
-          timing = median ? "，延迟中位数 #{median} ms" : ''
-          puts "Ai 检测 #{name}：#{successes}/#{AI_TEST_ATTEMPTS} 成功#{timing}"
-        end
-      end
-      # A crashed test kernel must not be mistaken for every node going offline.
-      api(port, :get, '/version')
-      ai_names = results.select { |_, successes, _| successes.positive? }.map(&:first)
-      reputation = report_exit_ips(listeners.select { |listener| names.include?(listener['proxy']) })
-      if @menu_run
-        puts "日本名称候选 #{results.size} · ChatGPT 探测成功 #{ai_names.size} · 成功且确认为 JP #{ai_names.count { |n| reputation.fetch(n, {})[:country] == 'JP' }}"
-      end
-      if @policy
-        countries = @policy.fetch('allowed_countries', [])
-        minimum = @policy.fetch('minimum_purity', 0)
-        names.select! do |name|
-          info = reputation.fetch(name, {})
-          (countries.empty? || countries.include?(info[:country])) &&
-            (minimum.zero? || (info[:purity] && info[:purity] >= minimum))
-        end
-        results.select! { |name, _, _| names.include?(name) }
-      end
-      ai_names = rank_ai_nodes(results, reputation)
-      if (run = @menu_run || @cli_run)
-        probes = results.map { |name, successes, median| [name, [successes, median]] }.to_h
-        run['details'] = nodes.map do |node|
-          name = node.fetch('name')
-          hits, delay = probes[name]
-          info = reputation.fetch(name, {})
-          {'name' => name, 'passed' => names.include?(name), 'ai' => ai_names.include?(name),
-           'hits' => hits, 'delay' => delay}.merge(info.transform_keys(&:to_s))
-        end
-      end
-      [nodes.select { |node| names.include?(node['name']) }, ai_names, reputation]
+      yield port, listeners
     ensure
       Process.kill('TERM', pid) rescue nil
       Process.wait(pid) rescue nil
     end
+  end
+end
+
+def healthy_nodes(nodes)
+  return [[], [], {}] if nodes.empty?
+  japan_only = !@policy || @policy.dig('ranking', 'countries').nil? || @policy.dig('ranking', 'countries') == ['JP']
+  probe_ai = custom_groups.any? { |g| g['source'] == 'ai' }
+  with_probe_kernel(nodes) do |port, listeners|
+    queue = Queue.new
+    nodes.each { |node| queue << node }
+    passed = Queue.new
+    ai_results = Queue.new
+    completed = 0
+    progress = Mutex.new
+    threads = Array.new([nodes.length, 12].min) do
+      Thread.new do
+        loop do
+          begin
+            node = queue.pop(true)
+          rescue ThreadError
+            break
+          end
+          name = node.fetch('name')
+          reachable = 2.times.any? { node_delay(port, name, TEST_URL, '204') }
+          passed << name if reachable
+          if @menu_run
+            progress.synchronize do
+              completed += 1
+              print "\r普通检测 #{completed} / #{nodes.size}"; STDOUT.flush
+            end
+          end
+          next unless reachable && probe_ai && (!japan_only || japanese_node?(node))
+
+          delays = AI_TEST_ATTEMPTS.times.map { node_delay(port, name, AI_TEST_URL, '200') }.compact.sort
+          median = (delays[(delays.size - 1) / 2] + delays[delays.size / 2]) / 2.0 unless delays.empty?
+          ai_results << [name, delays.size, median]
+        end
+      end
+    end
+    threads.each(&:value)
+    puts if @menu_run
+    names = []
+    names << passed.pop until passed.empty?
+    results = []
+    results << ai_results.pop until ai_results.empty?
+    results.sort_by! { |name, successes, median| [-successes, median || Float::INFINITY, name] }
+    if @menu_run
+      rows = results.map { |name, successes, median| [name, "#{successes}/#{AI_TEST_ATTEMPTS}", median || '—'] }
+      TerminalTable.print_rows('Ai 检测', %w[节点 成功次数 延迟中位数(ms)], rows)
+    else
+      results.each do |name, successes, median|
+        timing = median ? "，延迟中位数 #{median} ms" : ''
+        puts "Ai 检测 #{name}：#{successes}/#{AI_TEST_ATTEMPTS} 成功#{timing}"
+      end
+    end
+    # A crashed test kernel must not be mistaken for every node going offline.
+    api(port, :get, '/version')
+    ai_names = results.select { |_, successes, _| successes.positive? }.map(&:first)
+    reputation = report_exit_ips(listeners.select { |listener| names.include?(listener['proxy']) })
+    if @menu_run
+      puts "日本名称候选 #{results.size} · ChatGPT 探测成功 #{ai_names.size} · 成功且确认为 JP #{ai_names.count { |n| reputation.fetch(n, {})[:country] == 'JP' }}"
+    end
+    if @policy
+      countries = @policy.fetch('allowed_countries', [])
+      minimum = @policy.fetch('minimum_purity', 0)
+      names.select! do |name|
+        info = reputation.fetch(name, {})
+        (countries.empty? || countries.include?(info[:country])) &&
+          (minimum.zero? || (info[:purity] && info[:purity] >= minimum))
+      end
+      results.select! { |name, _, _| names.include?(name) }
+    end
+    ai_names = rank_ai_nodes(results, reputation)
+    if (run = @menu_run || @cli_run)
+      probes = results.map { |name, successes, median| [name, [successes, median]] }.to_h
+      run['details'] = nodes.map do |node|
+        name = node.fetch('name')
+        hits, delay = probes[name]
+        info = reputation.fetch(name, {})
+        {'name' => name, 'passed' => names.include?(name), 'ai' => ai_names.include?(name),
+         'hits' => hits, 'delay' => delay}.merge(info.transform_keys(&:to_s))
+      end
+    end
+    [nodes.select { |node| names.include?(node['name']) }, ai_names, reputation]
   end
 end
 

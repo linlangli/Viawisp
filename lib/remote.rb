@@ -43,6 +43,30 @@ class PilotRemote < PilotMenu
     {'file' => path}
   end
 
+  def probe_subscription(data)
+    id = identifier(data.fetch('id'))
+    entry = entries.find { |row| row['id'] == id }
+    raise '未知订阅 ID' unless entry
+    mode = data.fetch('mode')
+    raise '未知检测模式' unless %w[list download youtube both].include?(mode)
+    nodes = Dir.mktmpdir('viawisp-probe-') do |dir|
+      path = File.join(dir, 'subscription.yaml')
+      export(entry, path)
+      profile_yaml(File.read(path)).fetch('proxies')
+    end
+    return {'nodes' => nodes.map { |node| node.fetch('name') }} if mode == 'list'
+    targets = nodes.select { |node| node.fetch('name') == data['node'] }
+    raise '请用 list 查询并指定唯一的完整节点名' unless targets.size == 1
+    raise '请通过 VIAWISP_MIHOMO 指定本机 Mihomo 路径' unless File.executable?(mihomo_core)
+    with_probe_kernel(nodes, targets) do |_, listeners|
+      script = File.expand_path('../agent/probe.mjs', __dir__)
+      input = {port: listeners.first.fetch('port'), mode: mode, video: data['video']}
+      output, status = Open3.capture2('node', script, stdin_data: JSON.generate(input))
+      raise '本机采集失败，请检查 Node.js 和依赖' unless status.success?
+      JSON.parse(output).merge('node' => data.fetch('node'), 'measured_at' => Time.now.utc.iso8601)
+    end
+  end
+
   def wait_for(job)
     return job unless job['job']
     last = nil
@@ -228,6 +252,7 @@ class PilotRemote < PilotMenu
              when ['profile', 'get'] then v2('GET', "profiles/#{identifier(id)}")
              when ['profile', 'preview'] then v2('POST', "profiles/#{identifier(id)}/preview")
              when ['subscription', 'list'] then entries
+             when ['subscription', 'probe'] then probe_subscription(data)
              when ['subscription', 'create']
                v2('POST', 'subscriptions', {'name' => opts.fetch(:name), 'profile' => identifier(opts[:profile])})
              when ['subscription', 'unbind'] then v2('DELETE', "subscriptions/#{identifier(id)}/binding")

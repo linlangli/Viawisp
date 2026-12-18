@@ -38,6 +38,7 @@ HELP = <<~TEXT
   viawisp.rb profile migrate LOCAL_ID [--dry-run]
   viawisp.rb subscription list | create --profile ID --name NAME | bind ID --profile PROFILE | unbind ID
   viawisp.rb subscription update ID|--all [--wait] | url ID | export ID -o FILE
+  viawisp.rb subscription probe --file FILE
   viawisp.rb job status ID | history list ID | rollback ID --version N | doctor
   viawisp.rb sub add|edit|remove NAME [--state-dir DIR]
   viawisp.rb sub list [--state-dir DIR]
@@ -106,6 +107,7 @@ STATE = File.expand_path(options[:state] || PilotClientAuth.default_state)
 TARGET = File.join(ROOT, 'offerpilot.yaml')
 BACKUP = File.join(ROOT, '.offerpilot.previous.yaml')
 DEFAULT_BASE = File.expand_path('../templates/base.yaml', __dir__)
+options[:core] ||= ENV['VIAWISP_MIHOMO'] if command == 'subscription' && ARGV.first == 'probe'
 CORE = File.expand_path(options[:core] || '~/Library/Application Support/com.metacubex.ClashX.meta/.private_core/com.metacubex.ClashX.ProxyConfigHelper.meta')
 TEST_URL = ENV.fetch('OFFERPILOT_TEST_URL', 'https://www.gstatic.com/generate_204')
 AI_TEST_URL = 'https://chatgpt.com/cdn-cgi/trace'
