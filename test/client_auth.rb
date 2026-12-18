@@ -244,7 +244,10 @@ class ClientAuthTest < Minitest::Test
 
   def test_service_choices
     setup_tools
-    assert_includes wizard, '复用订阅和定时计划'
+    guide = wizard
+    assert_includes guide, '复用订阅和定时计划'
+    assert_includes guide, '在本机终端执行配对命令'
+    assert_includes guide, '创建日常订阅'
     assert_includes wizard(skipped: true, service: "\e[B\r"), '先检查是否已有'
     assert_includes wizard(skipped: true, service: "\e[A\r"), '已跳过服务配置'
     refute File.exist?(@file)
@@ -255,7 +258,11 @@ class ClientAuthTest < Minitest::Test
     login('admin', @admin)
     @calls.clear
     original = File.binread(@file)
-    assert_includes wizard(service: nil), '已连接已有服务'
+    guide = wizard(service: nil)
+    assert_includes guide, '已连接已有服务'
+    assert_includes guide, '先预演'
+    assert_includes guide, '实际使用的设备和网络'
+    refute_includes guide, '空白主机'
     assert_equal [['/api/v2/health', :admin]], @calls
     @admin = SecureRandom.urlsafe_base64(32)
     output = wizard(skipped: true, service: nil)

@@ -179,6 +179,36 @@ module PilotSetup
     end
   end
 
+  def agent_guide(action)
+    puts
+    puts style('  下一步 · 用 Agent 管理 Viawisp', '1')
+    puts '  重启已接入的 Codex 或 Claude Code，打开新会话。'
+    case action
+    when :connect
+      puts '  将示例地址替换成服务根地址，发送给 Agent'
+      puts '  「用 Viawisp 连接 https://sub.example.com，复用订阅和定时计划，列出已有订阅。」'
+    when :deploy
+      puts '  将示例 IP 换成你的服务器 IP，有域名也一起提供'
+      puts '  「用 Viawisp 先检查是否已有服务。目标是 192.0.2.10，已有就连接，空白主机再向我确认部署。」'
+    when :connected
+      puts '  「用 Viawisp 检查当前服务，列出订阅名称、分组和更新计划。」'
+    end
+    unless action == :connected
+      puts '  如需配对，按 Agent 提示在本机终端执行配对命令。'
+      puts '  请勿在对话中粘贴密码、私钥、管理密钥或带令牌的下载链接。'
+    end
+    puts
+    puts style('  连接后可直接对 Agent 说', '1')
+    puts '  新建  「帮我接入机场，创建日常订阅，每 6 小时更新。」'
+    puts '  修改  「给日常订阅加一个日本分组，先预演给我看。」'
+    puts '  测速  「检查这台电脑上日常订阅的延迟，列出最快的节点。」'
+    puts '  维护  「检查 Viawisp 服务是否需要升级，说明影响后等我确认。」'
+    puts
+    puts '  请在实际使用的设备和网络上测速，需要本机 Mihomo。'
+    puts '  电脑关机后，服务器仍可定时更新订阅和检测出口 IP 信誉。'
+    puts '  在终端运行 viawisp 可查看订阅地址、导出或手动刷新。'
+  end
+
   def guidance
     puts "  #{style('服务配置', '1')}\n\n"
     status = auth_status
@@ -188,17 +218,8 @@ module PilotSetup
     action = pick(options.keys) do |current|
       options.map { |key, label| choice_row(label, current == key) }
     end
-    case action
-    when :connect
-      puts '  重启 Agent，提供服务域名或公网 IP，在新会话中说'
-      puts '  「帮我连接已有的 Viawisp 服务，复用订阅和定时计划。」'
-    when :deploy
-      puts '  重启 Agent，提供服务器 IP，在新会话中说'
-      puts '  「先检查是否已有 Viawisp 服务，已有就连接，确认是空白主机后再部署。」'
-    else
-      return puts '  已跳过服务配置。稍后可运行 viawisp setup。'
-    end
-    puts style('  请勿在对话里粘贴密码、SSH 私钥或管理密钥。', '2')
+    return puts '  已跳过服务配置。稍后可运行 viawisp setup。' unless [:connect, :deploy].include?(action)
+    agent_guide(action)
   rescue SyncError => error
     warn "  服务端同步未完成。#{error.message}"
     exit 1
@@ -224,12 +245,12 @@ module PilotSetup
       health = server_request(origin, token, 'GET', route: 'health')
       raise '服务版本无法确认。' unless health.is_a?(Hash) && health['api'] == 2
     end
-    puts "  #{style('✓', '32')} 已连接已有服务。运行 viawisp 查看、更新订阅或导出 YAML。"
+    puts "  #{style('✓', '32')} 已连接已有服务。"
     if status['v1']
       puts '  当前为旧版服务，沿用本地兼容模式。'
     elsif status['admin']
-      puts '  重启 Agent 后加载最新 MCP 工具和 Skill。'
       sync_service(origin, token, health) if origin.scheme == 'https' && origin.port == 443
+      agent_guide(:connected)
     else
       puts '  当前仅有本地操作权限。若需 Agent 管理，请接入此服务的管理员凭证。'
     end
