@@ -235,10 +235,42 @@ module PilotSetup
     end
   end
 
+  SYNC_STAGES = {
+    'viawisp:build' => '正在构建服务镜像，首次下载依赖可能需要几分钟…',
+    'viawisp:backup' => '镜像已构建，正在备份数据库…',
+    'viawisp:restart' => '正在切换版本并重启服务，等待容器就绪…',
+    'viawisp:rollback' => '新版本启动失败，正在尝试恢复原版本…',
+    'viawisp:verify' => '正在验证服务组件、实例身份和 HTTPS 连接…'
+  }.freeze
+
   def sync_command(action, params = {})
-    output, _, status = Open3.capture3('node', SYNC_TOOL, stdin_data: JSON.generate(params.merge(action: action)))
+    output, status = Open3.popen3('node', SYNC_TOOL) do |input, out, err, process|
+      reader = Thread.new { out.read }
+      input.write(JSON.generate(params.merge(action: action)))
+      input.close
+      err.each_line do |line|
+        stage = line.chomp
+        if (label = SYNC_STAGES[stage])
+          puts "  #{label}"
+        elsif (snapshot = stage[/\Aviawisp:snapshot:([a-f0-9]{24})\z/, 1])
+          puts "  ✓ 数据库已备份，快照编号 #{snapshot}"
+        end
+        $stdout.flush
+      end
+      [reader.value, process.value]
+    end
     result = JSON.parse(output)
-    raise SyncError, "请核对 SSH、实例和服务状态（#{result['error']}）。" unless status.success?
+    unless status.success?
+      hint = case result['error']
+             when 'host_key_changed' then '主机指纹已变化，请先向服务器提供商核实。'
+             when 'unknown_host_key', 'authentication_failed' then '主机未配对或认证失败，请通过 Viawisp MCP 检查配对。'
+             when 'sudo_required' then '部署账号权限不足，请检查部署主机的权限配置。'
+             when 'instance_mismatch', 'release_changed', 'local_changed' then '实例或版本已变化，请重新检查更新。'
+             when 'api_route_or_auth_failed', 'https_not_ready' then 'HTTPS 或管理接口验证失败，请检查证书和反向代理。'
+             else '请通过 Viawisp MCP 的 server_verify 核对主机连接和服务组件状态。'
+             end
+      raise SyncError, hint
+    end
     result
   end
 
@@ -252,7 +284,7 @@ module PilotSetup
     raise SyncError, '服务端指纹异常。' unless current.nil? || /\A[a-f0-9]{64}\z/.match?(current)
     version = JSON.parse(File.read(File.expand_path('../package.json', __dir__))).fetch('version')
     comparison = "服务端  #{current ? current[0, 10] : '旧版（无指纹）'}\n本机包  v#{version} · #{digest[0, 10]}"
-    puts comparison if manual
+    puts comparison
     path = deployment_path(origin)
     saved = File.file?(path) ? JSON.parse(File.read(path)) : {}
     if !manual && ENV['VIAWISP_SETUP_ASK'] == '1' && saved.delete('auto_from')
@@ -268,9 +300,10 @@ module PilotSetup
     if current == digest && !override
       return puts '  ✓ 服务端与本机包一致，无需更新。'
     end
+    notice = current ? '发现版本差异，可将服务端同步到本机包版本。' : '旧服务未提供版本指纹，无法判断版本新旧。'
+    puts "  #{notice}" unless current == digest
     unless ssh
-      puts current ? '  服务端与本地版本不同。' : '  旧服务未提供版本指纹。'
-      return puts '  请用 viawisp setup --ssh 用户@主机 关联已有服务器，或让 Agent 通过 SSH 连接已有实例。'
+      return puts '  尚未关联部署主机，未执行更新。请让 Agent 通过 Viawisp MCP 的 server_connect 关联已有实例。'
     end
     puts "  正在核对 #{origin.host} 的 SSH 主机和 HTTPS 实例…"
     target = {domain: origin.host, ssh: ssh}
@@ -284,12 +317,12 @@ module PilotSetup
     if current == digest
       return puts "  ✓ 服务端已是当前版本  #{digest[0, 10]}"
     end
-    puts comparison unless manual
+    puts '  ✓ 已确认部署主机与 HTTPS 服务属于同一实例。'
     auto = current && saved['auto_from'] == current && saved.slice('ssh', 'instance') == binding
-    impact = "目标 #{origin.host} · #{ssh['host']}\n将使用本机包覆盖服务端，旧包可能导致降级。\n先备份数据库，再重启容器，订阅下载可能短暂中断。"
+    impact = "目标 #{origin.host} · #{ssh['host']}\n更新影响全部订阅，使用较旧的本机包会导致降级。\n先备份数据库，再重启容器，订阅下载可能短暂中断。"
     puts impact unless manual
     if manual
-      return puts '  已取消，服务端未改动。' unless yield "Viawisp · 更新服务端\n#{comparison}\n#{impact}"
+      return puts '  已取消，服务端未改动。' unless yield "Viawisp · 更新服务端\n#{notice}\n#{comparison}\n#{impact}"
       auto = saved.key?('auto_from') && saved.slice('ssh', 'instance') == binding
     elsif auto
       puts '  已启用此实例的自动同步。'
@@ -301,18 +334,20 @@ module PilotSetup
       return puts '  已跳过服务端升级。' if !action || action == :skip
       auto = action == :auto
     end
+    puts '  正在复核管理员权限、服务版本和任务队列…'
     server_request(origin, token, 'GET', route: 'profiles')
     latest = server_request(origin, token, 'GET', route: 'health')
     raise SyncError, '服务版本已变化，请重新检查。' unless latest['server_digest'] == current
     raise SyncError, '有更新任务排队或运行中，请完成后重试。' unless latest['pending'] == 0
-    puts '  正在构建并升级服务端…'
+    puts "  正在向 #{origin.host} 同步本机包 v#{version}，请保持终端开启…"
+    $stdout.flush
     result = sync_command('sync', target.merge(expected: release, digest: digest))
-    puts "  数据库快照  #{result.fetch('backup')}"
+    puts '  正在核对运行中的服务版本…'
     after = server_request(origin, token, 'GET', route: 'health')
     raise SyncError, '升级后实例或版本验证失败。' unless result['verified'] && after['server_digest'] == digest
     binding['auto_from'] = digest if auto
     write_private(path, JSON.generate(binding))
-    puts "  ✓ 服务端已同步，组件和 HTTPS 验证通过  #{digest[0, 10]}"
+    puts "  ✓ #{origin.host} 已同步至本机包 v#{version} · #{digest[0, 10]}，组件和 HTTPS 验证通过。"
   rescue SyncError
     raise
   rescue StandardError

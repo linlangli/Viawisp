@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSy
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { createInterface } from 'node:readline'
 
 export const ssh = z.strictObject({
   host: z.string().max(253).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).describe('SSH 别名、主机名或 IPv4'),
@@ -28,7 +29,7 @@ function options(target, interactive = false) {
 }
 
 // Only package-defined commands are passed here. No shell text in tool inputs.
-export function execute(target, command, input, signal) {
+export function execute(target, command, input, signal, onProgress) {
   const prefix = target.sudo ? 'sudo -n -H ' : ''
   return new Promise((resolve, reject) => {
     const child = execFile('ssh', [...options(target), prefix + command],
@@ -40,6 +41,11 @@ export function execute(target, command, input, signal) {
           : /sudo:/.test(stderr) ? 'sudo_required' : 'ssh_or_command_failed'
         reject(new Error(reason))
       })
+    if (onProgress) {
+      createInterface({ input: child.stderr }).on('line', line => {
+        if (/^viawisp:(build|backup|restart|rollback|snapshot:[a-f0-9]{24})$/.test(line)) onProgress(line)
+      })
+    }
     child.stdin.on('error', () => {})
     child.stdin.end(input)
   })

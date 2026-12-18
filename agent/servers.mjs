@@ -42,12 +42,12 @@ export function bundle() {
 
 // OpenSSH passes its final command through the remote shell. Only fixed code,
 // enum operations, a validated DNS name and a hexadecimal snapshot ID go there.
-export async function remote(action, { ssh, domain, backup, proxy, alias, expected, files }, signal) {
+export async function remote(action, { ssh, domain, backup, proxy, alias, expected, files }, signal, onProgress) {
   const program = Buffer.from(load('server/compose/manage.py')).toString('base64')
   const command = `python3 -c "import base64;exec(base64.b64decode('${program}'))" ${action} ${domain} ${proxy ? `'' ${proxy}` : (backup || alias || '')}`
   const input = action === 'sync' ? JSON.stringify({ expected, files })
     : ['deploy', 'migrate', 'upgrade'].includes(action) ? JSON.stringify(bundle()) : ''
-  return JSON.parse(await execute(ssh, command, input, signal))
+  return JSON.parse(await execute(ssh, command, input, signal, onProgress))
 }
 
 function response(value, isError = false) {

@@ -55,7 +55,17 @@ class Deployment(unittest.TestCase):
                 sync(release)
             install.assert_not_called()
             sync(dict(release, digest='b' * 64))
-            install.assert_called_once_with(self.domain, {'file': 'contents'}, True)
+            install.assert_called_once_with(self.domain, {'file': 'contents'}, True, progress=True)
+
+    def test_sync_reports_snapshot_before_failed_restart(self):
+        self.deploy()
+        with patch('sys.stderr', io.StringIO()) as events, patch.object(manage, 'backup', return_value='a' * 24), \
+                patch.object(manage, 'activate', side_effect=RuntimeError('failed')):
+            with self.assertRaises(RuntimeError):
+                manage.install(self.domain, {}, True, progress=True)
+            self.assertEqual(events.getvalue().splitlines(), [
+                'viawisp:build', 'viawisp:backup', 'viawisp:snapshot:' + 'a' * 24,
+                'viawisp:restart', 'viawisp:rollback'])
 
     def test_existing_volume_and_paths_are_never_adopted(self):
         self.volumes = b'viawisp_state\n'

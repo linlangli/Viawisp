@@ -63,7 +63,7 @@ class SetupSyncTest < Minitest::Test
     @actions.clear
     @pending = pending
     @choice = choice
-    capture_io { sync_service(@origin, 'key', {'server_digest' => @current, 'pending' => pending}, &confirm) }
+    @output, = capture_io { sync_service(@origin, 'key', {'server_digest' => @current, 'pending' => pending}, &confirm) }
     @actions
   end
 
@@ -71,18 +71,22 @@ class SetupSyncTest < Minitest::Test
     wizard(:auto)
     ENV['VIAWISP_SETUP_SSH'] = 'unrelated'
     assert_equal %w[digest], wizard { flunk 'matching packages should skip confirmation' }
+    assert_includes @output, '无需更新'
     @local = 'b' * 64
     before = File.read(@path)
     actions = wizard do |summary|
+      assert_includes summary, '发现版本差异'
       assert_includes summary, @origin.host
       assert_includes summary, '备份数据库'
       refute_includes summary, 'unrelated'
       false
     end
     assert_equal %w[digest verify], actions
+    assert_includes @output, '已取消'
     assert_equal before, File.read(@path)
     assert_raises(PilotSetup::SyncError) { wizard(pending: 1) { true } }
     assert_equal %w[digest verify sync], wizard { true }
+    assert_includes @output, '组件和 HTTPS 验证通过'
     assert_equal @local, JSON.parse(File.read(@path))['auto_from']
   end
 

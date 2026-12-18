@@ -267,7 +267,11 @@ def activate(release, migrate):
     start(release)
 
 
-def install(domain, files, upgrade, mode="caddy", migrate=False):
+def install(domain, files, upgrade, mode="caddy", migrate=False, progress=False):
+    def report(stage):
+        if progress:
+            print("viawisp:" + stage, file=sys.stderr, flush=True)
+
     release = Path(tempfile.mkdtemp(dir=ROOT, prefix="release-"))
     for name, content in files.items():
         path = release / name
@@ -280,11 +284,14 @@ def install(domain, files, upgrade, mode="caddy", migrate=False):
         folder = release / "server/compose"
         (folder / "Caddyfile").write_text(render_ip_site(folder, alias_name()))
     image = "viawisp:" + release.name.lower()
+    report("build")
     docker("build", "-t", image, "-f", release / "server/compose/Dockerfile", release, stdout=QUIET)
     if upgrade:
         previous = ENV.read_text()
         config = re.sub(r"(?m)^VIAWISP_IMAGE=.*$", "VIAWISP_IMAGE=" + image, previous)
+        report("backup")
         saved = backup()
+        report("snapshot:" + saved)
     else:
         if migrate:
             credentials = legacy_config()
@@ -303,9 +310,11 @@ def install(domain, files, upgrade, mode="caddy", migrate=False):
     temp.write_text(config)
     temp.replace(ENV)
     try:
+        report("restart")
         activate(release, migrate)
     except Exception:
         if upgrade:
+            report("rollback")
             ENV.write_text(previous)
             start(CURRENT)
         raise
@@ -369,7 +378,7 @@ def main(op, domain, snapshot_id="", requested="auto"):
             request = json.load(sys.stdin)
             if request["expected"] != release_identity() or domain not in (primary(), alias_name()):
                 raise ValueError("release_changed")
-            return install(domain, request["files"], True)
+            return install(domain, request["files"], True, progress=True)
         if op == "upgrade":
             return install(domain, json.load(sys.stdin), True)
         if creating:

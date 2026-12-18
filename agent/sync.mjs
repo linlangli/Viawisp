@@ -29,8 +29,9 @@ async function run(input) {
   const expected = identity.parse(input.expected)
   const current = await verify(target)
   if (current.instance !== expected.instance || current.digest !== expected.digest) throw Error('release_changed')
-  const result = await remote('sync', { ...target, expected, files })
+  const result = await remote('sync', { ...target, expected, files }, undefined, line => console.error(line))
   const backup = z.string().regex(/^[a-f0-9]{24}$/).parse(result.backup)
+  console.error('viawisp:verify')
   const after = await verify(target)
   return { backup, verified: after.instance === expected.instance && after.digest === digest }
 }
