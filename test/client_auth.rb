@@ -33,8 +33,8 @@ class ClientAuthTest < Minitest::Test
                  when req.path == '/api/v2/sources' && role == :operator
                    res.status = 403
                    '{"detail":"admin_required"}'
-                 when @subscription && req.path == '/api/v2/subscriptions'
-                   JSON.generate([@subscription])
+                 when req.path == '/api/v2/subscriptions'
+                   JSON.generate(@subscriptions || [@subscription].compact)
                  when req.request_method == 'POST' && req.path == '/api/v2/subscriptions/daily/refresh'
                    '{"job":"refresh1"}'
                  when req.path == '/api/v2/jobs/refresh1'
@@ -121,6 +121,40 @@ class ClientAuthTest < Minitest::Test
     end
     assert_equal 2, @calls.count { |path, role| path.end_with?('/refresh') && role == :operator }
     assert_equal 3, @calls.count { |path, _| path.end_with?('/jobs/refresh1') }
+  end
+
+  def test_tui_distinguishes_subscriptions_with_the_same_name
+    login('operator', @operator)
+    @subscriptions = [
+      {id: 'paused-other', name: '日常·三机场', pid: 'other', paused: 1},
+      {id: 'daily', name: '日常·三机场', pid: 'default', paused: 0,
+       summary: {passed: 5, expires_at: '排除到期字段', remaining_bytes: '排除流量字段'}}
+    ]
+    @job_states = [{state: 'done'}]
+    @calls.clear
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+      list = r.expect('输入编号', 5)
+      assert list
+      assert_includes list.first, '日常·三机场 · #paused-o · 已暂停'
+      assert_includes list.first, '日常·三机场 · #daily'
+      w.puts '2'
+      detail = r.expect('输入编号', 5)
+      assert detail
+      assert_includes detail.first, 'ID daily'
+      assert_includes detail.first, '可用节点 5'
+      refute_includes list.first + detail.first, '排除'
+      w.puts '3'
+      assert r.expect('更新成功', 5)
+      assert r.expect('按回车继续', 5)
+      w.puts
+      assert r.expect('回车选 2', 5)
+      w.puts 'q'
+      r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+    end
+    assert_equal [['/api/v2/subscriptions/daily/refresh', :operator]],
+                 @calls.select { |path, _| path.end_with?('/refresh') }
   end
 
   def wizard(action = 'setup', success: true, skipped: false, keys: "\r", service: "\r")

@@ -137,16 +137,40 @@ class PilotRemote < PilotMenu
       puts "Viawisp · #{origin} · 暂无订阅，请由 Agent 创建。"
       exit
     end
-    labels = list.map do |row|
-      stats = row['summary'] || {}
-      [row['name'], row['paused'] == 1 ? '暂停' : row['updated_at'],
-       stats['passed'] && "可用 #{stats['passed']}", stats.dig('preferred', 'name')].compact.join(' · ')
+    title = "Viawisp · 我的订阅（#{list.length}）"
+    names = list.map { |row| row.fetch('name').gsub(/[[:cntrl:]]/, ' ') }
+    counts = names.each_with_object(Hash.new(0)) { |name, totals| totals[name] += 1 }
+    columns = STDOUT.winsize.last
+    labels = list.each_with_index.map do |row, i|
+      name = names[i]
+      suffix = counts.fetch(name) > 1 ? " · ##{row.fetch('id')[0, 8]}" : ''
+      suffix += ' · 已暂停' if row['paused'] == 1
+      if @rich
+        width = columns - list.length.to_s.size - 6 - TerminalTable.width(suffix)
+        name = clipped(name, width)
+      end
+      name + suffix
     end
-    title = "Viawisp · 我的订阅 · #{origin}"
-    index = list.length == 1 ? 0 : menu(title, labels, 0, home: true)
+    selected = list.index { |row| row['id'] == @selected_subscription_id } || 0
+    index = list.length == 1 ? 0 : menu("#{title}\n#{origin}", labels, selected, home: true)
     exit unless index
-    entry = list[index]
-    action = menu("#{title}\n#{labels[index]}", ['查看订阅地址', '导出订阅文件', '立即更新订阅'], 0, home: list.length == 1)
+    entry = list.fetch(index)
+    @selected_subscription_id = entry.fetch('id')
+    name = names.fetch(index)
+    details = []
+    details << "ID #{@selected_subscription_id}" if counts.fetch(name) > 1
+    details << '已暂停' if entry['paused'] == 1
+    details << "最近更新 #{entry['updated_at']}" if entry['updated_at']
+    passed = entry.dig('summary', 'passed')
+    details << "可用节点 #{passed}" if passed
+    preferred = entry.dig('summary', 'preferred', 'name')
+    heading = [title, origin, name, details.join(' · '), preferred].compact.map do |line|
+      line.to_s.gsub(/[[:cntrl:]]/, ' ')
+    end.reject(&:empty?)
+    if columns.positive?
+      heading = heading.flat_map { |line| TerminalTable.wrap(line, [columns - 1, 2].max) }
+    end
+    action = menu(heading.join("\n"), ['查看订阅地址', '导出订阅文件', '立即更新订阅'], 0, home: list.length == 1)
     exit if !action && list.length == 1
     case action
     when 0 then show_subscription_address(entry_info(entry))
