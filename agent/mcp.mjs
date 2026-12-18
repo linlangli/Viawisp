@@ -82,8 +82,8 @@ tool('subscription device', '设备网络测速。run 单次测速并上传，en
   device: id.optional(), minutes: z.number().int().min(5).max(1440).optional(),
   confirm: z.literal(true).optional()
 }, data => ({ data }))
-tool('profile validate', '校验完整策略，不保存', { profile }, a => ({ data: a.profile }), read)
-tool('profile apply', '整体保存策略，会影响后续定时更新', { profile }, a => ({ data: a.profile }))
+tool('profile validate', '校验完整策略并返回展开的分组，不保存。新版服务新建时默认基础模式，groups=basic 显式重建四组', { profile }, a => ({ data: a.profile }), read)
+tool('profile apply', '整体保存策略，会影响后续定时更新。修改前先获取完整策略，groups=basic 会重置分组', { profile }, a => ({ data: a.profile }))
 tool('profile preview', '对已保存策略提交真实检测任务，不发布。用 job_status 查询', { id })
 tool('profile migrate', '迁移本地配置。默认仅检查，dry_run=false 会上传来源凭据和策略',
   { id, dry_run: z.boolean().default(true) }, a => ({ flags: a.dry_run ? ['--dry-run'] : [] }))

@@ -84,6 +84,16 @@ class Group(Model):
     check: dict | None = None
 
 
+def basic_groups():
+    # Persist expanded groups so agents can inspect and edit one group at a time.
+    return [
+        Group(name="Proxies", type="select", source="all", include=["自动切换"], roles=["proxy"]),
+        Group(name="自动切换", type="url-test", source="all", check={"tolerance": 50}),
+        Group(name="Ai", type="fallback", source="ai", roles=["ai"]),
+        Group(name="Final", type="select", source="none", include=["Proxies", "DIRECT"], roles=["final"]),
+    ]
+
+
 Country = Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]
 
 
@@ -130,6 +140,11 @@ class Profile(Model):
     auto_monitor_ms: int | None = Field(None, ge=100, le=5000)
     interval_hours: int = Field(6, ge=0, le=720)
     min_retained_percent: int = Field(50, ge=0, le=100)
+
+    @field_validator("groups", mode="before")
+    @classmethod
+    def expand_preset(cls, value):
+        return basic_groups() if value == "basic" else value
 
     @field_validator("sources")
     @classmethod
@@ -397,6 +412,16 @@ def create_app(store=None, admin=None, operator=None):
         from worker import validate
         if request.path_params.get("id", data.id) != data.id:
             raise HTTPException(400, "id_mismatch")
+        # Omitted groups must never migrate a saved profile (including implicit
+        # legacy fallback/DIRECT). Explicit first-node monitoring needs fallback.
+        inherit = data.groups is None
+        if inherit:
+            with store.transaction(False) as db:
+                previous = db.execute("SELECT spec FROM profiles WHERE id=?", (data.id,)).fetchone()
+            if previous:
+                data.groups = Profile.model_validate_json(previous["spec"]).groups
+            elif not data.auto_monitor:
+                data.groups = basic_groups()
         spec = data.model_dump(exclude_none=True)
         validate(spec)
         with store.transaction() as db:
@@ -404,6 +429,8 @@ def create_app(store=None, admin=None, operator=None):
                 one(db, "SELECT id FROM sources WHERE id=?", source_id)
             if request.method == "PUT":
                 prior = db.execute("SELECT spec,due FROM profiles WHERE id=?", (data.id,)).fetchone()
+                if inherit and (prior and prior["spec"]) != (previous and previous["spec"]):
+                    raise HTTPException(409, "profile_changed")
                 due = int(time.time()) + data.interval_hours * 3600
                 if prior:
                     old = json.loads(prior["spec"])

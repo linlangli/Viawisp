@@ -111,6 +111,10 @@ module WorkspaceMenu
           current = {'url' => fallback ? AI_TEST_URL : TEST_URL, 'interval' => 300,
                      'timeout' => TIMEOUT, 'expected-status' => fallback ? 200 : 204}.merge(old.fetch('check', {}))
           labels = {'url' => '探测 URL', 'interval' => '间隔（秒）', 'timeout' => '超时（毫秒）', 'expected-status' => '期望 HTTP 状态码'}
+          if old['type'] == 'url-test'
+            current['tolerance'] ||= 0
+            labels['tolerance'] = '切换容差（毫秒）'
+          end
           spec['check'] = labels.to_h do |k, label|
             print "#{label}（回车保留 #{current[k]}）："
             value = read_line
@@ -140,6 +144,9 @@ module WorkspaceMenu
     choice = menu('第 3 步 · 哪些节点可以加入？', ['所有普通可用节点', '已通过 ChatGPT 检测的日本 Ai 节点', '名称包含指定关键字的可用节点', '从最近一次检测中指定成员和顺序', '仅使用引用成员', '普通节点按可用性与速度优选'], old ? sources.index(old['source']) : 0)
     return unless choice
     spec = (old || {}).merge('name' => name, 'type' => strategies.keys[type], 'source' => sources[choice])
+    if spec['type'] != 'url-test' && spec['check']
+      spec['check'] = spec['check'].reject { |k, _| k == 'tolerance' }
+    end
     if choice == 2
       spec['keyword'] = ask('输入关键字，例如 东京')
     elsif choice == 3

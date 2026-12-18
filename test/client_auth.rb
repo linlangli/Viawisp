@@ -262,6 +262,7 @@ class ClientAuthTest < Minitest::Test
     assert_includes guide, '已连接已有服务'
     assert_includes guide, '先预演'
     assert_includes guide, '实际使用的设备和网络'
+    assert_includes guide, '基础模式只需在各设备导入同一订阅'
     refute_includes guide, '空白主机'
     assert_equal [['/api/v2/health', :admin]], @calls
     @admin = SecureRandom.urlsafe_base64(32)

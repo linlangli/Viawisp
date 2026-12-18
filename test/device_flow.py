@@ -62,6 +62,10 @@ try {
   if (args.action === 'enable') {
     const r = await c.callTool({name:'capability_describe',arguments:{origin:'server',id:'network'}})
     if (r.structuredContent.result.types['network.available'] !== 'boolean') throw Error('capability discovery')
+    const profile = {id:'daily',name:'Daily',sources:['demo'],groups:'basic'}
+    const validated = await c.callTool({name:'profile_validate',arguments:{profile}})
+    const auto = validated.structuredContent.result.groups[1]
+    if (auto.type !== 'url-test' || auto.check.tolerance !== 50) throw Error('basic group preset')
   }
   const tool=({probe:'subscription_probe',history:'subscription_measurements'})[args.action] || 'subscription_device'
   if (tool !== 'subscription_device') delete args.action
@@ -116,6 +120,8 @@ with TemporaryDirectory() as tmp:
     body = json.dumps({'proxies': [{'name':'offline', 'type':'reject'}, {'name':'测试', 'type':'direct'}]})
     sid = store.create('local', body)['id']
     with store.transaction() as db:
+        db.execute("INSERT INTO sources(id,name,secret) VALUES(?,?,?)",
+                   ("demo", "Demo", store.cipher.encrypt(b"https://example.invalid/source")))
         db.execute("INSERT INTO bindings(sid,pid) VALUES(?,?)", (sid, 'example'))
     with socket.socket() as sock, ThreadingHTTPServer(('127.0.0.1', 0), Target) as target:
         sock.bind(('127.0.0.1', 0))

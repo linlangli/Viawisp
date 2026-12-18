@@ -274,11 +274,32 @@ class Migration(unittest.TestCase):
         self.assertEqual(self.call("GET", path)["status"], "version_changed")
         self.call("PUT", path, sample, 409)
 
+    def test_basic_defaults_preserve_old_and_custom_profiles(self):
+        path = "/profiles/personal"
+        spec = self.call("GET", path)
+        preset = self.call("POST", "/profiles/validate", dict(self.spec, groups="basic"))
+        self.assertEqual(spec, preset)
+        self.assertEqual([g["name"] for g in spec["groups"]], ["Proxies", "自动切换", "Ai", "Final"])
+        self.assertEqual(self.call("PUT", path, dict(self.spec, ai_monitor=True))["groups"], spec["groups"])
+        self.call("POST", "/profiles/validate", dict(self.spec, auto_monitor="自动切换"), 422)
+        custom = [dict(name="custom", type="select", source="all")]
+        saved = self.call("PUT", path, dict(self.spec, groups=custom))
+        self.assertEqual(self.call("PUT", path, self.spec)["groups"], saved["groups"])
+        # Pre-upgrade profiles without explicit groups retain legacy defaults.
+        del spec["groups"]
+        with self.store.transaction() as db:
+            db.execute("UPDATE profiles SET spec=? WHERE id='personal'", (json.dumps(spec),))
+        self.assertNotIn("groups", self.call("PUT", path, self.spec))
+        self.assertEqual(self.call("PUT", path, dict(self.spec, groups="basic")), preset)
+        self.assertEqual(self.download(), self.original)
+
     def test_auto_monitor_independent_from_ai_and_preserves_publication(self):
         from worker import monitor_once
         from unittest.mock import patch
         self.call("POST", "/profiles/validate", dict(self.spec, auto_monitor="Ai"), 422)
-        self.call("PUT", "/profiles/personal", dict(self.spec, auto_monitor="自动切换", ai_monitor=True))
+        groups = self.call("GET", "/profiles/personal")["groups"]
+        groups[1] = dict(name="自动切换", type="fallback", source="auto")
+        self.call("PUT", "/profiles/personal", dict(self.spec, groups=groups, auto_monitor="自动切换", ai_monitor=True))
         for i in range(3):
             with patch("worker.time.time", return_value=2000000000+i*120):
                 monitor_once(self.store, lambda *_: True)
@@ -522,6 +543,25 @@ end.enable
         self.assertEqual(self.call("GET", "/subscriptions")[0]["auto_monitor"]["status"], "ok")
         self.assertEqual(self.call("GET", "/subscriptions")[0]["ai_monitor"]["status"], "ok")
         self.assertEqual(current["proxy-groups"][1]["proxies"], [current["proxies"][0]["name"]])
+        self.assertNotIn("external-controller", current)
+
+        # Publish the preset through the same worker and Mihomo validator.
+        self.call("PUT", "/profiles/personal", dict(spec, groups="basic", ai_monitor=True))
+        job = self.call("POST", self.link + "/refresh")
+        with patch("worker.subprocess.Popen", local_probe):
+            self.assertTrue(run_once(self.store))
+        result = self.call("GET", "/jobs/" + job["job"])
+        self.assertEqual(result["state"], "done", result)
+        current = yaml.safe_load(self.download())
+        manual, auto, ai, final = current["proxy-groups"]
+        self.assertEqual(manual["proxies"], ["自动切换", current["proxies"][0]["name"]])
+        self.assertEqual(auto["proxies"], manual["proxies"][1:])
+        self.assertEqual([auto[k] for k in ["type", "interval", "lazy", "tolerance", "expected-status"]],
+                         ["url-test", 300, False, 50, 204])
+        self.assertEqual(ai["type"], "fallback")
+        self.assertNotIn("tolerance", ai)
+        self.assertEqual(final["proxies"], ["Proxies", "DIRECT"])
+        self.assertEqual(current["rules"][-1], "MATCH,Final")
         self.assertNotIn("external-controller", current)
 
         # A custom strategy can request ChatGPT without an AI group.

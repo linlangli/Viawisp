@@ -82,10 +82,23 @@ module PilotProfile
       roles.concat(assigned)
       if g['check']
         check = g.fetch('check')
-        uri = URI.parse(check.fetch('url')) rescue nil
-        raise '探测地址需要完整的 HTTP(S) URL' unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
-        raise '探测间隔和超时必须是正整数' unless %w[interval timeout].all? { |k| check[k].is_a?(Integer) && check[k].positive? }
-        raise '期望状态码须在 100 到 599 之间' unless (100..599).cover?(check['expected-status'])
+        if check.key?('url')
+          uri = URI.parse(check['url']) rescue nil
+          raise '探测地址需要完整的 HTTP(S) URL' unless uri.is_a?(URI::HTTP) && !uri.host.to_s.empty?
+        end
+        %w[interval timeout].each do |key|
+          next unless check.key?(key)
+          raise '探测间隔和超时必须是正整数' unless check[key].is_a?(Integer) && check[key].positive?
+        end
+        if check.key?('expected-status')
+          code = check['expected-status']
+          raise '期望状态码须在 100 到 599 之间' unless code.is_a?(Integer) && code.between?(100, 599)
+        end
+        if check.key?('tolerance')
+          tolerance = check['tolerance']
+          raise '仅自动测速组支持切换容差' unless g['type'] == 'url-test'
+          raise '切换容差须为 0 到 65535 毫秒的整数' unless tolerance.is_a?(Integer) && tolerance.between?(0, 65_535)
+        end
       end
       g.fetch('domains').each do |domain|
         raise '域名格式有误' unless normalize_proxy_domain(domain) == domain
@@ -138,7 +151,7 @@ module PilotProfile
         url = g['source'] == 'ai' ? AI_TEST_URL : TEST_URL
         group.merge!('url' => url, 'interval' => 300, 'timeout' => TIMEOUT, 'lazy' => false,
                      'expected-status' => g['source'] == 'ai' ? 200 : 204)
-        group.merge!(g.fetch('check', {}).select { |k, _| %w[url interval timeout expected-status].include?(k) })
+        group.merge!(g.fetch('check', {}).select { |k, _| %w[url interval timeout expected-status tolerance].include?(k) })
       end
       group
     end

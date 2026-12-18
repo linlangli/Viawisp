@@ -13,7 +13,7 @@ description: 通过 Viawisp MCP 连接和维护自托管订阅服务。换设备
 
 用户描述目标即可。由 Agent 通过插件完成服务接入、部署、配置、策略修改和验证，避免让用户编写 YAML 或自行执行部署脚本。用户本人只需提供缺少的信息、确认影响和执行必要的本机交互。首次连接成功后，先列出现有订阅和计划。没有订阅时说明如何接入机场和创建第一条订阅。已有订阅时给出使用实际订阅名称的修改、预演和测速示例。
 
-用户询问实际速度、延迟、抖动或视频体验时，使用目标设备、当前网络的本机探测，核对采样时间和订阅版本。没有匹配样本时说明缺测及如何在目标设备采集。服务器数据只描述服务器路径，不能用它回答客户端实际延迟。IP 信誉可由服务器查询，出口 IP 不同或会轮换时说明结果只对应已检测出口。当前自动切换仍按服务器数据排名，设备排名用于诊断。
+用户询问实际速度、延迟、抖动或视频体验时，使用目标设备、当前网络的本机探测，核对采样时间和订阅版本。没有匹配样本时说明缺测及如何在目标设备采集。服务器数据只描述服务器路径，不能用它回答客户端实际延迟。IP 信誉可由服务器查询，出口 IP 不同或会轮换时说明结果只对应已检测出口。先看实际分组类型。url-test 在各客户端独立选路，服务器看不到当前选择。Viawisp 设备排名只供诊断。
 
 ## 先查已有服务
 
@@ -74,8 +74,13 @@ ranking:
   weights: {purity: 60, connectivity: 30, latency: 10}
 ```
 
-- 省略 groups 使用默认组。自定义时每组提供 name、type、source。type 支持 select、fallback、url-test。source 支持 all、auto、ai、none、keyword 搭配 keyword 或 selected 搭配 members。include 引用其他组或 DIRECT、REJECT。domains 绑定域名后缀。roles 中 proxy、ai、final 决定默认规则去向，遗漏角色会走 REJECT。
-- 日常上网优先稳定流畅时，使用 source=auto 和 type=fallback。只调整目标分组，保留手选和 AI 规则。普通检测与硬过滤通过后，先按主、辅目标可用性分档，再按延迟中位数 40%、抖动 20%、同策略历史在线率 20%、辅目标延迟 15%、出口信誉 5% 排序。每次更新重新评估，客户端按序故障切换。通过任务结果 automatic 查看候选数和首选，preferred 仍为 AI 首选。旧服务验证不支持 auto 时先说明升级需求，不要用静态列表代替。
+### 基础模式与旧订阅
+
+- 新建日常或多设备策略优先使用基础模式。profile_validate 传 groups="basic"，核对返回的四组后用展开的配置保存。新版服务新建策略省略 groups 也使用基础模式，显式要求固定首选监控时除外。旧服务拒绝预设时说明版本要求，避免静默退回旧默认。基础模式无需在每台设备运行插件，指导用户在兼容 Mihomo 客户端导入同一订阅、使用规则模式并开启订阅自动更新。
+- Proxies 默认选自动切换。自动切换用 type=url-test、source=all，保留通过初检和硬过滤的所有节点，不按服务器速度限量。默认每 300 秒测速，lazy=false，预设 check.tolerance=50 毫秒。只对 url-test 配置 tolerance，可取 0 至 65535 的整数。探测会消耗流量。Ai 继续使用 ai 来源的 fallback。Final 默认跟随 Proxies，可选 DIRECT。提醒已保存手选结果的客户端核对当前选择。
+- 改已有策略时保留自定义分组、规则、AI 监控和计划。groups="basic" 会重建全部四组，只在用户要求重置时使用。旧策略没有 groups 时默认 Final 优先 DIRECT，改为 Proxies 会影响未匹配流量，需先说明。只改普通组时保留 Final 的顺序，检查是否存在限量策略或 auto_monitor，说明限制或停用监控的影响，用户同意后再调整。url-test 不支持固定首选监控。不要将服务器排序结果当作客户端实际选择。
+- 自定义时每组提供 name、type、source。type 支持 select、fallback、url-test。source 支持 all、auto、ai、none、keyword 搭配 keyword 或 selected 搭配 members。include 引用其他组或 DIRECT、REJECT。domains 绑定域名后缀。roles 中 proxy、ai、final 决定默认规则去向，遗漏角色会走 REJECT。
+- 用户明确要求服务器排名和按序故障切换时，使用 source=auto 和 type=fallback。只调整目标分组，保留手选和 AI 规则。普通检测与硬过滤通过后，先按主、辅目标可用性分档，再按延迟中位数 40%、抖动 20%、同策略历史在线率 20%、辅目标延迟 15%、出口信誉 5% 排序。每次更新重新评估，客户端按序故障切换。通过任务结果 automatic 查看候选数和首选，preferred 仍为 AI 首选。旧服务验证不支持 auto 时先说明升级需求，不要用静态列表代替。
 - ranking 是 AI 优选逻辑，允许降级。订阅硬过滤用 allowed_countries 和 minimum_purity。权重为总和 100 的整数。interval_hours 为 0 关闭定时更新。每次 apply 整体保存并重设计划，影响所有绑定该策略的订阅。
 - profile_preview 针对已保存策略运行检测，不发布。需要隔离试验时使用独立策略 ID 且 interval_hours=0。本地旧配置迁移用 profile_migrate，先 dry_run=true；确认目标和上传授权后才传 false，不自动绑定。
 - source_remove 和 profile_remove 仅删除未使用的对象。先核对引用和用户授权。

@@ -126,6 +126,19 @@ class PolicyTest < Minitest::Test
     assert_raises(RuntimeError) { validate_groups(specs) }
   end
 
+  def test_device_selection_keeps_candidates_and_validates_tolerance
+    g = default_groups[1].merge('type' => 'url-test', 'check' => {'tolerance' => 50})
+    group = compile_groups([g], %w[B A C], [], %w[A])[0]
+    assert_equal %w[B A C], group['proxies']
+    assert_equal [50, false, 300, TEST_URL], group.values_at('tolerance', 'lazy', 'interval', 'url')
+    assert_equal ['REJECT'], compile_groups([g], [], [])[0]['proxies']
+    assert_raises(RuntimeError) { validate_groups([g.merge('type' => 'fallback')]) }
+    [-1, 65_536, '10', 2.5, nil].each do |value|
+      assert_raises(RuntimeError) { validate_groups([g.merge('check' => {'tolerance' => value})]) }
+    end
+    assert_equal 0, compile_groups([g.merge('check' => {'tolerance' => 0})], ['A'], [])[0]['tolerance']
+  end
+
   def test_auto_source_is_independent_of_manual_and_ai_order
     specs = default_groups
     specs[1]['source'] = 'auto'
