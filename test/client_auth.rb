@@ -123,7 +123,7 @@ class ClientAuthTest < Minitest::Test
     login('admin', @admin)
     login('operator', @operator)
     @subscription = {id: 'daily', name: '日常', pid: 'default', paused: 0}
-    @job_states = [{state: 'running'}, {state: 'done', result: {passed: 5, ai: 2, sources: [{state: 'cache'}]}},
+    @job_states = [{state: 'running'}, {state: 'done', result: {passed: 5, sources: [{state: 'cache'}]}},
                    {state: 'failed', result: {error: 'node_count_guard'}}]
     @calls.clear
     PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
@@ -132,7 +132,10 @@ class ClientAuthTest < Minitest::Test
         w.puts '3'
         assert r.expect('服务器正在检测', 5) if index.zero?
         assert r.expect(expected, 6)
-        assert r.expect('按回车继续', 5)
+        feedback = r.expect('按回车继续', 5)
+        assert feedback
+        refute_includes feedback.first, 'AI 节点'
+        assert_includes feedback.first, '使用缓存 1 个' if index.zero?
         @subscription[:paused] = 1 if index == 1
         w.puts
       end
@@ -147,11 +150,15 @@ class ClientAuthTest < Minitest::Test
   end
 
   def test_tui_distinguishes_subscriptions_with_the_same_name
+    @env['TZ'] = 'Asia/Shanghai'
     login('operator', @operator)
     @subscriptions = [
       {id: 'paused-other', name: '日常·三机场', pid: 'other', paused: 1},
       {id: 'daily', name: '日常·三机场', pid: 'default', paused: 0,
-       summary: {passed: 5, expires_at: '排除到期字段', remaining_bytes: '排除流量字段'}}
+       updated_at: '2026-12-18T18:26:05+00:00',
+       summary: {passed: 5, candidates: 8, sources: [{state: 'online'}, {state: 'cache'}],
+                 ai: 2, preferred: {name: '示例机场 | 🇯🇵JP08 / 4.0x🌟'},
+                 expires_at: '排除到期字段', remaining_bytes: '排除流量字段'}}
     ]
     @job_states = [{state: 'done'}]
     @calls.clear
@@ -159,13 +166,17 @@ class ClientAuthTest < Minitest::Test
       list = r.expect('输入编号', 5)
       assert list
       assert_includes list.first, '日常·三机场 · #paused-o · 已暂停'
-      assert_includes list.first, '日常·三机场 · #daily'
+      assert_includes list.first, '日常·三机场 · #daily · 可用 5 个 · 更新于 2026-12-19 02:26'
       refute_includes list.first, '检查并更新服务端'
       w.puts '2'
       detail = r.expect('输入编号', 5)
       assert detail
       assert_includes detail.first, 'ID daily'
-      assert_includes detail.first, '可用节点 5'
+      assert_includes detail.first, '最近更新  2026-12-19 02:26（本地时间）'
+      assert_includes detail.first, '可用节点 5 个 · 候选 8 个 · 通过率 62.5%'
+      assert_includes detail.first, '订阅来源  共 2 个 · 在线 1 个 · 使用缓存 1 个'
+      refute_match(/AI 首选|AI 节点|JP08/, list.first + detail.first)
+      assert_includes detail.first, "服务地址  #{@origin}"
       refute_includes list.first + detail.first, '排除'
       w.puts '3'
       assert r.expect('更新成功', 5)

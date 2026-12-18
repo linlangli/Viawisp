@@ -166,10 +166,7 @@ class PilotRemote < PilotMenu
     case job['state']
     when 'done'
       puts '更新成功，订阅地址不变。'
-      if result['passed']
-        cached = Array(result['sources']).count { |source| source['state'] == 'cache' }
-        puts "可用节点 #{result['passed']}  ·  AI 节点 #{result['ai']}  ·  使用缓存的来源 #{cached}"
-      end
+      puts subscription_stats(result)
     when 'cancelled'
       puts '更新已取消。'
     else
@@ -205,6 +202,37 @@ class PilotRemote < PilotMenu
     pause
   end
 
+  def local_update_time(value, compact: false)
+    time = Time.iso8601(value.to_s).getlocal
+    time.strftime(compact ? '%Y-%m-%d %H:%M' : '%Y-%m-%d %H:%M（本地时间）')
+  rescue ArgumentError
+    '时间未知'
+  end
+
+  def subscription_stats(summary)
+    lines = []
+    passed = summary['passed']
+    total = summary['candidates']
+    if passed
+      nodes = +"节点统计  可用节点 #{passed} 个"
+      if total && total.positive? && passed <= total
+        nodes << " · 候选 #{total} 个 · 通过率 #{(100.0 * passed / total).round(1)}%"
+      end
+      lines << nodes
+    end
+    sources = Array(summary['sources'])
+    unless sources.empty?
+      online = sources.count { |source| source['state'] == 'online' }
+      cached = sources.count { |source| source['state'] == 'cache' }
+      status = +"订阅来源  共 #{sources.size} 个 · 在线 #{online} 个"
+      status << " · 使用缓存 #{cached} 个" if cached.positive?
+      missing = sources.size - online - cached
+      status << " · 不可用 #{missing} 个" if missing.positive?
+      lines << status
+    end
+    lines
+  end
+
   def dashboard
     settings = access_settings
     origin = publishing_origin(settings.fetch('url'))
@@ -222,28 +250,35 @@ class PilotRemote < PilotMenu
       name = names[i]
       suffix = counts.fetch(name) > 1 ? " · ##{row.fetch('id')[0, 8]}" : ''
       suffix += ' · 已暂停' if row['paused'] == 1
-      if @rich
-        width = columns - list.length.to_s.size - 6 - TerminalTable.width(suffix)
-        name = clipped(name, width)
+      passed = row.dig('summary', 'passed')
+      extras = []
+      extras << "可用 #{passed} 个" if passed
+      extras << "更新于 #{local_update_time(row['updated_at'], compact: true)}" if row['updated_at']
+      width = columns - list.length.to_s.size - 7
+      extras.each do |extra|
+        candidate = "#{suffix} · #{extra}"
+        break if @rich && TerminalTable.width(candidate) + [TerminalTable.width(name), 14].min > width
+        suffix = candidate
       end
+      name = clipped(name, [width - TerminalTable.width(suffix), 2].max) if @rich
       name + suffix
     end
     selected = list.index { |row| row['id'] == @selected_subscription_id } || 0
     labels << SERVICE_UPDATE if can_update && list.length != 1
-    index = list.length == 1 ? 0 : menu("#{title}\n#{origin}", labels, selected, home: true)
+    index = list.length == 1 ? 0 : menu("#{title}\n服务地址  #{origin}", labels, selected, home: true)
     exit unless index
     return update_service(origin, settings) if index == list.length
     entry = list.fetch(index)
     @selected_subscription_id = entry.fetch('id')
     name = names.fetch(index)
-    details = []
-    details << "ID #{@selected_subscription_id}" if counts.fetch(name) > 1
-    details << '已暂停' if entry['paused'] == 1
-    details << "最近更新 #{entry['updated_at']}" if entry['updated_at']
-    passed = entry.dig('summary', 'passed')
-    details << "可用节点 #{passed}" if passed
-    preferred = entry.dig('summary', 'preferred', 'name')
-    heading = [title, origin, name, details.join(' · '), preferred].compact.map do |line|
+    title = +"Viawisp · #{name}"
+    title << " · ID #{@selected_subscription_id}" if counts.fetch(name) > 1
+    title << ' · 已暂停' if entry['paused'] == 1
+    heading = [title]
+    heading << "最近更新  #{local_update_time(entry['updated_at'])}" if entry['updated_at']
+    heading.concat(subscription_stats(entry['summary'] || {}))
+    heading << "服务地址  #{origin}"
+    heading = heading.map do |line|
       line.to_s.gsub(/[[:cntrl:]]/, ' ')
     end.reject(&:empty?)
     if columns.positive?
