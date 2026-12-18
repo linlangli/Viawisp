@@ -1,4 +1,5 @@
 # Shared by desktop builds and isolated server jobs.
+require_relative 'measurements'
 def proxy_domains
   return [] unless File.exist?(proxy_domains_path)
   domains = JSON.parse(File.read(proxy_domains_path))
@@ -26,7 +27,7 @@ def request(uri, user_agent, redirects = 4)
   return request(URI.join(uri, response['location']), user_agent, redirects - 1) if response.is_a?(Net::HTTPRedirection) && response['location']
   raise "订阅返回 HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
   raise '订阅内容过大' if response.body.bytesize > 20 * 1024 * 1024
-  response.body
+  response
 end
 
 def api(port, method, path, body = nil, secret = nil)
@@ -51,28 +52,36 @@ def validate(path)
 end
 
 def subscription_proxies(uri, user_agent)
-  content = request(uri, user_agent)
-  doc = YAML.safe_load(content, permitted_classes: [], permitted_symbols: [], aliases: true)
-  doc['proxies'] if doc.is_a?(Hash) && doc['proxies'].is_a?(Array)
+  response = request(uri, user_agent)
+  doc = YAML.safe_load(response.body, permitted_classes: [], permitted_symbols: [], aliases: true)
+  return unless doc.is_a?(Hash) && doc['proxies'].is_a?(Array)
+  [doc['proxies'], Measurements.quota(response['subscription-userinfo'])]
 end
 
 def synced_nodes(items)
   rows = []
   candidates = []
+  @observations = {'sources' => [], 'nodes' => []}
+  @node_metadata = {}
   items.each do |sub|
+    observation = {'name' => sub.fetch('name'), 'state' => 'missing'}
+    @observations['sources'] << observation
     cache = File.join(profile_state, 'cache', Digest::SHA256.hexdigest(sub.fetch('url')) + '.json')
     begin
       uri = URI(sub.fetch('url'))
-      proxies = subscription_proxies(uri, subscription_user_agent) ||
-                subscription_proxies(uri, 'clash.meta')
+      proxies, quota = subscription_proxies(uri, subscription_user_agent) ||
+                       subscription_proxies(uri, 'clash.meta')
       raise '订阅未返回 YAML proxies 数组（已尝试两种客户端标识）' unless proxies
       nodes = proxies.select { |x| x.is_a?(Hash) && x['name'].is_a?(String) && x['type'] }
       raise '订阅没有有效节点' if nodes.empty? && !proxies.empty?
-      write_private(cache, JSON.generate({'time' => Time.now.to_i, 'nodes' => nodes}))
+      fetched_at = Time.now.to_i
+      write_private(cache, JSON.generate({'time' => fetched_at, 'nodes' => nodes, 'quota' => quota}))
       source = '在线'
     rescue => e
       begin
         cached = JSON.parse(File.read(cache))
+        fetched_at = cached.fetch('time')
+        quota = cached.fetch('quota', {})
         nodes = cached.fetch('nodes')
         raise '缓存格式错误' unless nodes.is_a?(Array) && nodes.all? { |n| n.is_a?(Hash) && n['name'].is_a?(String) && n['type'] }
         source = "缓存（#{Time.at(cached.fetch('time')).strftime('%m-%d %H:%M')}）"
@@ -89,6 +98,8 @@ def synced_nodes(items)
         next
       end
     end
+    observation.merge!('state' => source == '在线' ? 'online' : 'cache',
+                       'fetched_at' => fetched_at, 'quota' => quota, 'candidates' => nodes.length)
     run = @menu_run || @cli_run
     if run
       (run['sources'] ||= []) << {'name' => sub['name'], 'state' => source == '在线' ? 'online' : 'cache',
@@ -115,6 +126,8 @@ def synced_nodes(items)
       name = "#{name} (#{hash[0,8]})"
     end
     used_names[name] = true
+    @node_metadata[name] = {'key' => hash, 'source' => source,
+                            'multiplier' => Measurements.multiplier(node.fetch('name'))}
     node.merge('name' => name)
   end
 end
@@ -254,6 +267,8 @@ def report_exit_ips(listeners)
   exits.each do |name, ip, ippure|
     result = results.fetch(ip, {})
     info = IpReputation.combine(ippure, result)
+    info[:exit_id] = Digest::SHA256.hexdigest(ip) if ip
+    info[:flags] = (result['detections'] || {}).slice('proxy', 'vpn', 'tor', 'anonymous')
     reputation[name] = info
     detection = result['detections'] || {}
     fields = %w[proxy vpn tor anonymous]
@@ -340,6 +355,39 @@ def with_probe_kernel(nodes, targets = nodes)
   end
 end
 
+# Extra samples are collected after eligibility and AI ranking are final.
+def collect_measurements(port, samples, reputation)
+  queue = Queue.new
+  samples.each_key { |name| queue << name }
+  deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 90
+  secondary = {}
+  lock = Mutex.new
+  Array.new([samples.size, 12].min) do
+    Thread.new do
+      loop do
+        begin
+          name = queue.pop(true)
+        rescue ThreadError
+          break
+        end
+        values = samples.fetch(name)
+        while values.size < 3 && Process.clock_gettime(Process::CLOCK_MONOTONIC) < deadline
+          values << node_delay(port, name, TEST_URL, '204')
+        end
+        break if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+        delay = node_delay(port, name, EXIT_IP_URL, '200')
+        lock.synchronize { secondary[name] = delay }
+      end
+    end
+  end.each(&:value)
+  @observations['nodes'] = samples.map do |name, values|
+    network = Measurements.network(values)
+    network['secondary_ms'] = secondary[name] if secondary.key?(name)
+    @node_metadata.fetch(name).merge('name' => name, 'reachable' => values.first(2).compact.any?,
+                                     'network' => network, 'reputation' => reputation[name])
+  end
+end
+
 def healthy_nodes(nodes)
   return [[], [], {}] if nodes.empty?
   japan_only = !@policy || @policy.dig('ranking', 'countries').nil? || @policy.dig('ranking', 'countries') == ['JP']
@@ -348,6 +396,7 @@ def healthy_nodes(nodes)
     queue = Queue.new
     nodes.each { |node| queue << node }
     passed = Queue.new
+    samples = nodes.to_h { |node| [node.fetch('name'), []] }
     ai_results = Queue.new
     completed = 0
     progress = Mutex.new
@@ -360,7 +409,11 @@ def healthy_nodes(nodes)
             break
           end
           name = node.fetch('name')
-          reachable = 2.times.any? { node_delay(port, name, TEST_URL, '204') }
+          reachable = 2.times.any? do
+            delay = node_delay(port, name, TEST_URL, '204')
+            samples.fetch(name) << delay
+            delay
+          end
           passed << name if reachable
           if @menu_run
             progress.synchronize do
@@ -410,6 +463,7 @@ def healthy_nodes(nodes)
       results.select! { |name, _, _| names.include?(name) }
     end
     ai_names = rank_ai_nodes(results, reputation)
+    collect_measurements(port, samples, reputation) if @policy && @observations
     if (run = @menu_run || @cli_run)
       probes = results.map { |name, successes, median| [name, [successes, median]] }.to_h
       run['details'] = nodes.map do |node|

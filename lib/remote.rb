@@ -43,12 +43,31 @@ class PilotRemote < PilotMenu
     {'file' => path}
   end
 
+  def local_measurements(id, sample = nil)
+    origin = publishing_origin(access_settings.fetch('url')).to_s
+    directory = File.join(STATE, 'measurements', Digest::SHA256.hexdigest(origin))
+    path = File.join(directory, "#{id}.json")
+    return [] unless sample || File.file?(path)
+    FileUtils.mkdir_p(directory, mode: 0700)
+    File.open(path + '.lock', File::RDWR | File::CREAT, 0600) do |lock|
+      lock.flock(File::LOCK_EX)
+      rows = File.file?(path) ? JSON.parse(File.read(path)) : []
+      cutoff = (Time.now.utc - 30 * 86_400).iso8601
+      rows.select! { |row| row.fetch('measured_at') >= cutoff }
+      if sample
+        rows.unshift(sample)
+        write_private(path, JSON.generate(rows.first(500)))
+      end
+      rows
+    end
+  end
+
   def probe_subscription(data)
     id = identifier(data.fetch('id'))
     entry = entries.find { |row| row['id'] == id }
     raise '未知订阅 ID' unless entry
     mode = data.fetch('mode')
-    raise '未知检测模式' unless %w[list download youtube both].include?(mode)
+    raise '未知检测模式' unless %w[list network download youtube both].include?(mode)
     nodes = Dir.mktmpdir('viawisp-probe-') do |dir|
       path = File.join(dir, 'subscription.yaml')
       export(entry, path)
@@ -58,13 +77,21 @@ class PilotRemote < PilotMenu
     targets = nodes.select { |node| node.fetch('name') == data['node'] }
     raise '请用 list 查询并指定唯一的完整节点名' unless targets.size == 1
     raise '请通过 VIAWISP_MIHOMO 指定本机 Mihomo 路径' unless File.executable?(mihomo_core)
-    with_probe_kernel(nodes, targets) do |_, listeners|
+    sample = with_probe_kernel(nodes, targets) do |port, listeners|
+      if mode == 'network'
+        values = Array.new(3) { node_delay(port, data.fetch('node'), TEST_URL, '204') }
+        secondary = node_delay(port, data.fetch('node'), EXIT_IP_URL, '200')
+        next {'network' => Measurements.network(values).merge('secondary_ms' => secondary)}
+      end
       script = File.expand_path('../agent/probe.mjs', __dir__)
       input = {port: listeners.first.fetch('port'), mode: mode, video: data['video']}
       output, status = Open3.capture2('node', script, stdin_data: JSON.generate(input))
       raise '本机采集失败，请检查 Node.js 和依赖' unless status.success?
-      JSON.parse(output).merge('node' => data.fetch('node'), 'measured_at' => Time.now.utc.iso8601)
+      JSON.parse(output)
     end
+    sample.merge!('node' => data.fetch('node'), 'measured_at' => Time.now.utc.iso8601)
+    local_measurements(id, sample)
+    sample
   end
 
   def wait_for(job)
@@ -250,6 +277,8 @@ class PilotRemote < PilotMenu
              when ['profile', 'migrate'] then migrate(id, opts[:dry])
              when ['profile', 'validate'] then v2('POST', 'profiles/validate', data)
              when ['profile', 'get'] then v2('GET', "profiles/#{identifier(id)}")
+             when ['profile', 'metrics'] then v2('GET', "profiles/#{identifier(id)}/metrics")
+             when ['subscription', 'measurements'] then local_measurements(identifier(id))
              when ['profile', 'preview'] then v2('POST', "profiles/#{identifier(id)}/preview")
              when ['subscription', 'list'] then entries
              when ['subscription', 'probe'] then probe_subscription(data)

@@ -68,9 +68,15 @@ ranking:
 - profile_preview 针对已保存策略运行检测，不发布。需要隔离试验时使用独立策略 ID 且 interval_hours=0。本地旧配置迁移用 profile_migrate，先 dry_run=true；确认目标和上传授权后才传 false，不自动绑定。
 - source_remove 和 profile_remove 仅删除未使用的对象。先核对引用和用户授权。
 
+## 测量记录
+
+- 通过 subscription_list 找到 pid，使用 profile_metrics（id 为 pid）查看服务端最近一轮检测和历史统计。无样本时报告尚未采集，旧服务返回 404 时说明版本限制。普通网络检测的 samples_ms 保留超时空值，secondary_ms 是独立目标结果，缺字段表示未测。历史在线率按原始连通性统计，分别说明机场拉取成功率与节点在线率。
+- quota 中的 expires_at 是 Unix 秒，remaining_bytes 是剩余流量。缺失表示未知，state=cache 时注明 fetched_at 对应的原始采集时间。multiplier 是从节点名估算的流量倍率。这些信息仅供观察，不自动更改策略，不在 TUI 中展示套餐数据。
+- subscription_measurements（id 为订阅 ID）查询当前设备本地测速历史。区分设备与服务端的网络路径，保留不完整样本和失败标记。
+
 ## 本机节点测速
 
-用户要求测下载速度或 YouTube 流畅度时，用 subscription_list 定位订阅 ID。对该 ID 调用 subscription_probe，mode=list 获取已发布节点名，再按完整 node 名逐个调用。mode 可选 download、youtube、both，video 可传 11 位 YouTube 视频 ID。每次仅测一个节点，说明会消耗流量。未指定范围时先选一个有代表性的节点。需要本机 Mihomo，实播还需要 Chrome 或 Chromium。
+用户要求测网络、下载速度或 YouTube 流畅度时，用 subscription_list 定位订阅 ID。对该 ID 调用 subscription_probe，mode=list 获取已发布节点名，再按完整 node 名逐个调用。mode 可选 network（普通网络）、download、youtube、both（下载和视频），video 可传 11 位 YouTube 视频 ID。每次仅测一个节点，说明会消耗流量。未指定范围时先选一个有代表性的节点。需要本机 Mihomo，实播还需要 Chrome 或 Chromium。
 
 报告下载 Mbps、首字节时间和样本是否完整。视频同时报告实际分辨率、起播时间、播放进度、卡顿次数与时长、掉帧率。错误或广告中断记为未取得样本。短时测量仅代表当前设备和线路，不据此修改策略。
 

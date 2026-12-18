@@ -10,6 +10,33 @@ require_relative '../lib/profile'
 require_relative '../lib/saved_profiles'
 require_relative '../lib/run_state'
 require_relative '../lib/schedule'
+require_relative '../lib/measurements'
+
+class MeasurementsTest < Minitest::Test
+  def test_quota_and_multiplier
+    quota = Measurements.quota('TOTAL=1000; download=100; upload=200; expire=0; secret=private')
+    assert_equal 700, quota['remaining_bytes']
+    assert_equal 70, quota['remaining_percent']
+    refute quota.key?('expires_at')
+    refute quota.key?('secret')
+    assert_empty Measurements.quota(nil)
+    refute Measurements.quota('download=100; total=1000').key?('remaining_bytes')
+    refute Measurements.quota('upload=0; download=0; total=0').key?('remaining_bytes')
+    assert_equal 0.5, Measurements.multiplier('JP [0.5x]')
+    assert_equal 2, Measurements.multiplier('日本 倍率：2')
+    assert_nil Measurements.multiplier('JP 1920x1080')
+    assert_nil Measurements.multiplier('JP 1x 2x')
+  end
+
+  def test_missing_delay_is_not_zero
+    result = Measurements.network([0, nil, 20])
+    assert_equal 10, result['median_ms']
+    assert_equal 20, result['jitter_ms']
+    assert_equal 66.67, result['success_percent']
+    assert_nil Measurements.network([nil, nil, nil])['median_ms']
+    assert_nil Measurements.network([nil, nil, 1])['jitter_ms']
+  end
+end
 
 class PolicyTest < Minitest::Test
   include PilotProfile

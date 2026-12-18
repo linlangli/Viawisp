@@ -27,7 +27,7 @@ def source_caches(sources, state):
         yield "source:" + digest, state / "cache" / (digest + ".json")
 
 
-def engine(spec, sources, validate_only=False, store=None):
+def engine(spec, sources, validate_only=False, store=None, job=None):
     with TemporaryDirectory(prefix="pilot-build-") as work:
         state = Path(work)
         caches = [("proxycheck", state / "cache/proxycheck.json"), *source_caches(sources, state)]
@@ -58,6 +58,16 @@ def engine(spec, sources, validate_only=False, store=None):
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait()
             raise
+        sample = state / "measurements.json"
+        if job and sample.is_file():
+            from measurements import record
+            try:
+                with store.transaction() as db:
+                    active = one(db, "SELECT state FROM jobs WHERE id=?", job["id"])[0] == "running"
+                    if active and (spec, sources) == inputs(store, db, job):
+                        record(store, db, job, json.loads(sample.read_text()))
+            except Exception:
+                print("Could not save probe measurements", file=sys.stderr)
         if proc.returncode:
             raise ValueError("engine_failed")
         if validate_only:
@@ -120,7 +130,7 @@ def run_once(store, build=None):
     try:
         with store.transaction(False) as db:
             spec, sources = inputs(store, db, job)
-        body, summary = build(spec, sources) if build else engine(spec, sources, store=store)
+        body, summary = build(spec, sources) if build else engine(spec, sources, store=store, job=job)
         if "sources" in summary and not any(s["state"] == "online" for s in summary["sources"]):
             error = "all_sources_offline"
             raise ValueError()

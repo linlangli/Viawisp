@@ -129,6 +129,10 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS control_meta(name TEXT PRIMARY KEY,value BLOB);
 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,name TEXT UNIQUE,secret BLOB);
 CREATE TABLE IF NOT EXISTS profiles(id TEXT PRIMARY KEY,spec TEXT,due INTEGER);
+CREATE TABLE IF NOT EXISTS measurements(pid TEXT, measured INTEGER, sample BLOB);
+CREATE INDEX IF NOT EXISTS measurements_by_profile ON measurements(pid,measured);
+CREATE TRIGGER IF NOT EXISTS cleanup_measurements AFTER DELETE ON profiles
+ BEGIN DELETE FROM measurements WHERE pid=OLD.id; END;
 CREATE TABLE IF NOT EXISTS bindings(sid TEXT PRIMARY KEY,pid TEXT,summary TEXT,legacy TEXT,writing INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY,kind TEXT,pid TEXT,sid TEXT,name TEXT,
  state TEXT,created TEXT,result TEXT,request_key TEXT UNIQUE);
@@ -303,6 +307,13 @@ def create_app(store=None, admin=None, operator=None):
     def profile(id: Id):
         with store.transaction(False) as db:
             return json.loads(one(db, "SELECT spec FROM profiles WHERE id=?", id)[0])
+
+    @app.get(base + "/profiles/{id}/metrics", dependencies=private)
+    def metrics(id: Id):
+        from measurements import report
+        with store.transaction(False) as db:
+            one(db, "SELECT id FROM profiles WHERE id=?", id)
+            return report(store, db, id)
 
     @app.delete(base + "/profiles/{id}", dependencies=private)
     def remove_profile(id: Id):

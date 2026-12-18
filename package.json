@@ -10,6 +10,7 @@
   "files": [
     "bin/viawisp.rb",
     "lib/engine.rb",
+    "lib/measurements.rb",
     "lib/remote.rb",
     "lib/ai_ranking.rb",
     "lib/ip_reputation.rb",

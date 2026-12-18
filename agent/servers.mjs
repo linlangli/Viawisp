@@ -18,7 +18,7 @@ const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 export function bundle() {
   const files = JSON.parse(load('package.json')).files.filter(path => path.endsWith('.rb'))
   files.push('package.json', 'bin/viawisp.rb', 'templates/base.yaml',
-    'server/requirements.txt', ...['control', 'worker', 'subscriptions', 'web', 'maintenance'].map(n => 'server/' + n + '.py'),
+    'server/requirements.txt', ...['control', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements'].map(n => 'server/' + n + '.py'),
     ...['Dockerfile', 'compose.yaml', 'external.yaml', 'Caddyfile', 'Caddyfile.ip'].map(n => 'server/compose/' + n))
   return Object.fromEntries(files.map(path => [path, load(path)]))
 }

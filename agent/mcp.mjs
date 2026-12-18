@@ -71,6 +71,8 @@ tool('source apply', '新建或替换机场来源。注意工具参数可能被�
 tool('source remove', '删除未被使用的机场来源', { id })
 tool('profile list', '列出策略配置', {}, undefined, read)
 tool('profile get', '读取完整策略，修改前保留未涉及的字段', { id }, undefined, read)
+tool('profile metrics', '读取策略最近的服务端节点、机场套餐和历史可用性测量值', { id }, undefined, read)
+tool('subscription measurements', '读取本机该订阅的测速记录，按时间倒序返回', { id }, undefined, read)
 tool('profile validate', '校验完整策略，不保存', { profile }, a => ({ data: a.profile }), read)
 tool('profile apply', '整体保存策略，会影响后续定时更新', { profile }, a => ({ data: a.profile }))
 tool('profile preview', '对已保存策略提交真实检测任务，不发布。用 job_status 查询', { id })
@@ -78,7 +80,7 @@ tool('profile migrate', '迁移本地配置。默认仅检查，dry_run=false �
   { id, dry_run: z.boolean().default(true) }, a => ({ flags: a.dry_run ? ['--dry-run'] : [] }))
 tool('subscription list', '列出订阅及绑定状态，不含下载令牌', {}, undefined, read)
 tool('subscription probe', '本机按节点采集下载速度和 YouTube 实播。list 列出节点，其余模式指定完整节点名，每次测一个节点，会消耗流量。', {
-  id, mode: z.enum(['list', 'download', 'youtube', 'both']),
+  id, mode: z.enum(['list', 'network', 'download', 'youtube', 'both']),
   node: z.string().min(1).max(512).optional(),
   video: z.string().regex(/^[a-zA-Z0-9_-]{11}$/).optional()
 }, data => ({ data }))

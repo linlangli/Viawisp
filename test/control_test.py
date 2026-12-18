@@ -203,6 +203,27 @@ class Migration(unittest.TestCase):
             self.run_job(self.call("POST", self.link + "/refresh"))
         self.assertEqual(len(self.call("GET", self.link + "/versions")), 20)
 
+    def test_measurement_history_and_retention(self):
+        from measurements import record
+        from unittest.mock import patch
+        path = "/profiles/personal/metrics"
+        self.assertEqual(self.call("GET", path)["runs"], 0)
+        with patch("measurements.MAX_RUNS", 3), self.store.transaction() as db:
+            for i, ok in enumerate([True, True, False, False]):
+                source = {"name": "nice", "state": "online" if i < 3 else "cache"}
+                node = {"key": "stable", "source": "nice", "name": f"node-{i}", "reachable": ok,
+                        "network": {"median_ms": 20 if ok else None}, "reputation": None}
+                record(self.store, db, {"pid": "personal", "kind": "refresh"},
+                       {"nodes": [node], "sources": [source]})
+            self.assertNotIn(b"node-", db.execute("SELECT sample FROM measurements").fetchone()[0])
+        metrics = self.call("GET", path)
+        self.assertEqual(metrics["runs"], 3)
+        self.assertEqual(metrics["nodes"][0]["name"], "node-3")
+        self.assertEqual(metrics["nodes"][0]["history"]["consecutive_failures"], 2)
+        self.assertEqual(metrics["nodes"][0]["history"]["online_percent"], 33.33)
+        self.assertEqual(metrics["sources"][0]["fetch_history"]["online_percent"], 66.67)
+        self.assertEqual(metrics["sources"][0]["node_online_percent"], 33.33)
+
     @unittest.skipUnless(os.getenv("MIHOMO_CORE"), "requires MIHOMO_CORE")
     def test_real_worker(self):
         import time
@@ -216,10 +237,12 @@ class Migration(unittest.TestCase):
 
             def do_GET(self):
                 self.send_response(204 if self.path == "/204" else 200)
+                if self.path == "/source":
+                    self.send_header("Subscription-Userinfo", "upload=10; download=90; total=100; expire=1700000000")
                 self.end_headers()
                 if self.path == "/source":
                     self.wfile.write(json.dumps({"proxies": [
-                        {"name": "剩余流量", "type": "direct"}, {"name": "JP Tokyo", "type": "direct"}
+                        {"name": "剩余流量", "type": "direct"}, {"name": "JP Tokyo 0.5x", "type": "direct"}
                     ]}).encode())
                 elif self.path == "/ip":
                     self.wfile.write(b'{"ip":"203.0.113.1","fraudScore":6,"countryCode":"JP"}')
@@ -236,7 +259,7 @@ class Migration(unittest.TestCase):
 TracePoint.new(:call) do |event|
   next unless event.method_id == :run_pipeline
   event.disable
-  {{TEST_URL: '204', IPPURE_URL: 'ip', AI_TEST_URL: 'ai'}}.each do |name, path|
+  {{TEST_URL: '204', IPPURE_URL: 'ip', AI_TEST_URL: 'ai', EXIT_IP_URL: 'trace'}}.each do |name, path|
     Object.send(:remove_const, name)
     Object.const_set(name, '{url}/' + path)
   end
@@ -264,6 +287,19 @@ end.enable
         result = self.call("GET", "/jobs/" + job["job"])
         self.assertEqual(result["state"], "done", result)
         self.assertEqual(result["result"]["preferred"]["purity"], 96.4)
+        self.call("GET", "/profiles/personal/metrics", status=403, headers=self.operator)
+        metrics = self.call("GET", "/profiles/personal/metrics")
+        quota = metrics["sources"][0]["quota"]
+        self.assertEqual(quota["remaining_bytes"], 0)
+        self.assertLess(quota["seconds_to_expiry"], 0)
+        node = metrics["nodes"][0]
+        self.assertEqual(node["multiplier"], 0.5)
+        self.assertEqual(node["network"]["successes"], 3)
+        self.assertIsNotNone(node["network"]["secondary_ms"])
+        self.assertEqual(node["history"]["online_percent"], 100)
+        self.assertNotIn("remaining_bytes", json.dumps(result))
+        self.assertNotIn("remaining_bytes", self.download())
+        self.assertNotIn(url, json.dumps(metrics))
         with self.store.transaction(False) as db:
             cached = db.execute("SELECT value FROM control_meta WHERE name LIKE 'source:%'").fetchone()[0]
             self.assertNotIn(b"Tokyo", cached)
