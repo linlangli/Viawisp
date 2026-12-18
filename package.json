@@ -17,6 +17,8 @@
     "lib/core/probe_pipeline.rb",
     "lib/core/registry.rb",
     "lib/core/selection.rb",
+    "lib/core/scheduler.rb",
+    "lib/core/strategy.rb",
     "lib/probe_output.rb",
     "lib/measurements.rb",
     "lib/remote.rb",

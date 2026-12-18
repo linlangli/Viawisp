@@ -47,6 +47,7 @@ class MetricSet
     stamp = row['fetched_at'] || row['measured_at'] || measured_at
     stamp = Time.iso8601(stamp).to_i if stamp.is_a?(String)
     set = new(origin: origin, node_id: row['node_id'], measured_at: stamp, device: device, network: network)
+    row.fetch('extensions', {}).each { |namespace, fields| set.add(namespace, fields) }
     net = row['network']
     net = Measurements.network(row['samples_ms']) if row['samples_ms']
     set.add('network', net).add('ip', row['reputation']).add('chatgpt', row['chatgpt'])

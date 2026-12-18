@@ -74,6 +74,23 @@ ranking:
 - profile_preview 针对已保存策略运行检测，不发布。需要隔离试验时使用独立策略 ID 且 interval_hours=0。本地旧配置迁移用 profile_migrate，先 dry_run=true；确认目标和上传授权后才传 false，不自动绑定。
 - source_remove 和 profile_remove 仅删除未使用的对象。先核对引用和用户授权。
 
+## 能力发现和命名策略
+
+- 编写服务端自定义策略前，用 capability_list 传 origin=server 确认实际能力，再用 capability_describe 传 origin=server 和 id 查询指标类型。local 为本机安装包目录。旧服务器返回 404 时说明升级需求，不推测支持情况。设备端下载、视频指标不能直接用于服务端评分。
+- 在 profile.strategies 中以短 ID 定义命名策略，目标 groups 项增加 strategy 引用。同一策略可以跨组复用。保留已有 source 的候选范围、include 和其他组。未要求更改算法时不主动绑定。例子如下。
+
+```yaml
+strategies:
+  fast:
+    filters: [{metric: network.successes, gte: 2}]
+    tiers: [[{metric: network.secondary_available, eq: true}]]
+    score: [{metric: network.median_ms, prefer: lower, min: 0, max: 1000, weight: 100}]
+    select: {limit: 8}
+```
+
+- filters 和各档内部取交集。每条条件使用单个 eq、gt、gte、lt 或 lte，文本和布尔只用 eq。tiers 首次命中的档优先。score 限数值指标，min 小于 max，prefer 取 higher 或 lower，正整数权重之和为 100。缺测默认排除，missing=zero 表示该项零分。select 可用 distinct_by 去重再 limit，缺少去重值时会排除。没有成员时回退 REJECT。
+- 用 profile_validate 校验完整配置。试验时使用独立的零调度 profile，保存后 profile_preview，用 job_status 查看 strategy_groups，核对空组与第一项。绑定策略时以该组结果为准，automatic 和 preferred 描述的是内置排序。更新现有配置前按用户要求核对影响范围。
+
 ## 测量记录
 
 - 自动切换监控默认关闭。用 profile_get 找到目标组，要求 type=fallback、source=auto 或 all、无 include。将 auto_monitor 设为该组的精确名称，auto_monitor_ms 为 100–5000 毫秒整数，默认 1500。关闭时移除这两个字段。按原策略验证、保存，单独更改监控设置保留定时计划，不需要立即重发。订阅已有发布配置后可用 subscription_list 查看 auto_monitor 的 checked、status、failures、triggered 和 job。每约 2 分钟检查已发布首选的普通网络 204 响应，连续 3 次失败或超阈值触发重新筛选，冷却 30 分钟。探测错误不算节点故障。服务器并不知道某台客户端实际切换到了哪个备用节点。

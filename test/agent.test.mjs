@@ -96,6 +96,7 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   const source = { id: 'a', name: '机场', url: 'https://example.org/secret' }
   for (const [tool, args, method, path, data = '', request] of [
     ['doctor', {}, 'GET', 'health'],
+    ['capability_list', {origin:'server'}, 'GET', 'capabilities'],
     ['subscription_device', {id:'s', action:'list'}, 'GET', 'subscriptions/s/devices'],
     ['subscription_device', {id:'s', action:'ranking', device:'phone', network:'wifi'}, 'GET', 'subscriptions/s/devices/phone/wifi'],
     ['source_apply', source, 'PUT', 'sources/a', source],
@@ -121,6 +122,12 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
     assert.deepEqual(response.structuredContent, { result: { job: 'abc' } })
     assert.deepEqual(calls.pop(), [method, '/api/v2/' + path, data, request])
   }
+  const catalog = (await call('capability_list')).structuredContent.result
+  assert.ok(catalog.some(entry => entry.id === 'chatgpt' && entry.on_demand))
+  const description = (await call('capability_describe', {id: 'download'})).structuredContent.result
+  assert.deepEqual(description.origins, ['device'])
+  assert.equal(description.types['download.mbps'], 'number')
+  assert.equal((await call('capability_describe', {id: 'unknown'})).isError, true)
   const status = (await call('auth_status')).structuredContent.result
   assert.ok(status.admin && !status.operator && !status.migration_pending)
   assert.ok(!JSON.stringify(status).includes(key))

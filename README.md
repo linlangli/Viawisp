@@ -71,6 +71,37 @@ npm 包内含服务代码，无需下载仓库。安装 npm 包本身不会修�
 
 只回传设备与网络代号、订阅内容摘要、节点序号和延迟样本。服务端加密保存每个设备和网络组合的最新一轮，每个订阅最多 64 组，超过 30 天的记录不再返回，在后续上传时清理。管理员可查看各组排名，按探测成功次数降序、延迟中位数升序展示，保留失败项。历史版本会标明已过期。排名不会影响现有筛选算法和订阅内容。
 
+## 为分组绑定可复用策略
+
+管理员通过 MCP 的 `capability_list` 查看能力目录，`capability_describe` 按 id 查看指标类型、运行位置、成本及按需探测支持。默认 origin 为 local，读取本机包的注册信息。设为 server 可查询已连接服务实际提供的能力。目录查询不执行测速，也不代表某次采集一定能取得数据。修改服务端策略前请以 server 返回的目录为准。
+
+在 profile 的 strategies 中定义命名策略，给目标组添加 strategy 引用。下例是配置片段，合并时保留原有的其他分组、角色和规则。
+
+```yaml
+strategies:
+  fast:
+    filters:
+      - {metric: network.successes, gte: 2}
+    tiers:
+      - [{metric: network.secondary_available, eq: true}]
+    score:
+      - {metric: network.median_ms, prefer: lower, min: 0, max: 1000, weight: 70}
+      - {metric: network.jitter_ms, prefer: lower, min: 0, max: 200, weight: 30, missing: zero}
+    select: {limit: 8, distinct_by: ip.exit_id}
+groups:
+  - {name: 日常浏览, type: fallback, source: all, strategy: fast}
+  - {name: 日本线路, type: select, source: keyword, keyword: 日本, strategy: fast}
+```
+
+1. 先按原有检测、订阅硬过滤和 source 取得候选节点。未绑定 strategy 的组沿用原顺序。策略只处理该组的节点，include 引用依旧排在节点之前，不计入 limit。
+2. filters 内的条件全部满足才保留。每条使用一个 eq、gt、gte、lt 或 lte，文本和布尔值只支持 eq。未知值不匹配。tiers 顺序决定优先级，每档内部条件同时满足，未命中任何档的节点放在最后一档。
+3. score 只使用数值指标。数值截断到 min 和 max 之间，线性换算为 0 到 1，lower 反向计分，higher 正向计分。整数权重合计 100。缺失默认排除，missing 为 zero 时该项贡献零分。同档同分保留来源顺序。
+4. 按 distinct_by 保留每个值的第一项，缺失去重字段的节点排除。最后按 limit 截取。没有任何成员时沿用 REJECT。上述四段均可省略。
+
+使用 profile_validate 校验完整配置。profile_preview 只对已保存的配置预演，结果的 strategy_groups 给出各绑定组的入选数和首个节点。试验阶段可另存独立配置并设置 interval_hours 为 0，避免影响已绑定的订阅。
+
+调度器在单轮、单个探测内核内复用相同请求，独立保留重试和补测。服务端普通探测并发上限为 12，网络补测预算为 90 秒，设备定时任务并发上限为 6。ChatGPT 指标可按绑定策略补测，不改变内置 AI 排名。history.online_percent 取本轮之前的历史，自动切换评分仍按原算法平滑。设备下载和视频实播不能直接用于服务端策略。
+
 ## 开发采集能力
 
 内置采集能力在 `lib/capabilities/builtins.rb` 注册。每项声明唯一标识、适用对象、可运行的位置和提供的指标。执行入口为 `collect_capability`。下载与 YouTube 实播仅允许在设备上运行。新增模块需在 `package.json` 的 files 中列出具体 Ruby 文件，npm 安装和服务部署共用这份清单。

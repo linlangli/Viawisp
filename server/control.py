@@ -53,7 +53,38 @@ class DeviceReport(Model):
     nodes: list[DeviceSample] = Field(min_length=1, max_length=2000)
 
 
+class Condition(Model):
+    metric: Name
+    eq: bool | str | float | None = None
+    gt: float | None = None
+    gte: float | None = None
+    lt: float | None = None
+    lte: float | None = None
+
+
+class ScoreTerm(Model):
+    metric: Name
+    prefer: Literal["higher", "lower"]
+    weight: int = Field(ge=1, le=100)
+    min: float = Field(ge=-1e18, le=1e18)
+    max: float = Field(ge=-1e18, le=1e18)
+    missing: Literal["exclude", "zero"] = "exclude"
+
+
+class Selection(Model):
+    limit: int | None = Field(None, ge=1, le=2000)
+    distinct_by: Name | None = None
+
+
+class Strategy(Model):
+    filters: list[Condition] = Field(default_factory=list, max_length=32)
+    tiers: list[Annotated[list[Condition], Field(min_length=1, max_length=16)]] = Field(default_factory=list, max_length=8)
+    score: list[ScoreTerm] = Field(default_factory=list, max_length=16)
+    select: Selection | None = None
+
+
 class Group(Model):
+    strategy: Id | None = None
     name: Name
     type: Literal["select", "fallback", "url-test"]
     source: Literal["all", "auto", "ai", "keyword", "selected", "none"]
@@ -104,6 +135,7 @@ class Profile(Model):
     proxy_domains: list[str] = []
     overrides: list[Override] | None = None
     rule_providers: dict[str, dict] | None = None
+    strategies: dict[Id, Strategy] | None = Field(None, max_length=64)
     ranking: Ranking = Ranking()
     ai_monitor: bool | None = None
     auto_monitor: Name | None = None
@@ -297,6 +329,11 @@ def create_app(store=None, admin=None, operator=None):
         with store.transaction(False) as db:
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
         return {"api": 2, "pending": pending, "server_digest": digest}
+
+    @app.get(base + "/capabilities", dependencies=private)
+    def capabilities():
+        from worker import capability_catalog
+        return capability_catalog()
 
     @app.get(base + "/sources", dependencies=private)
     def sources():

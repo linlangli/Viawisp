@@ -196,7 +196,15 @@ def build_config(nodes, ai_names, auto_names = [])
   config = YAML.safe_load(File.read(path), permitted_classes: [], permitted_symbols: [], aliases: true)
   config['rule-providers'] = @policy['rule_providers'] if @policy && @policy['rule_providers']
   specs = custom_groups
-  groups = compile_groups(specs, nodes.map { |node| node.fetch('name') }, ai_names, auto_names)
+  groups = compile_groups(specs, nodes.map { |node| node.fetch('name') }, ai_names, auto_names,
+                          strategies: @strategies || {}, facts: @group_facts || {})
+  if @cli_run && specs.any? { |spec| spec['strategy'] }
+    @cli_run['strategy_groups'] = specs.zip(groups).map do |spec, group|
+      next unless spec['strategy']
+      names = group.fetch('proxies') & nodes.map { |n| n.fetch('name') }
+      {'group' => spec['name'], 'strategy' => spec['strategy'], 'count' => names.size, 'first' => names.first}
+    end.compact
+  end
   config['rules'] = configured_rules(specs)
   dns = config.fetch('dns', {})
   if dns['enhanced-mode'] == 'fake-ip'

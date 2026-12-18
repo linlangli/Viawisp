@@ -58,7 +58,12 @@ import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 const c = new Client({name:'device-test', version:'1'})
 await c.connect(new StdioClientTransport({command:process.argv[1], args:['mcp'], env:process.env}))
 try {
-  const r=await c.callTool({name:'subscription_device',arguments:JSON.parse(process.argv[2])})
+  const args=JSON.parse(process.argv[2])
+  if (args.action === 'enable') {
+    const r = await c.callTool({name:'capability_describe',arguments:{origin:'server',id:'network'}})
+    if (r.structuredContent.result.types['network.available'] !== 'boolean') throw Error('capability discovery')
+  }
+  const r=await c.callTool({name:'subscription_device',arguments:args})
   console.log(JSON.stringify(r.structuredContent.result))
 } finally {await c.close()}
 """

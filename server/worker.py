@@ -1,5 +1,6 @@
 """One worker per database. No network operations inside SQLite transactions."""
 import fcntl
+from functools import lru_cache
 import hashlib
 import json
 import os
@@ -21,6 +22,13 @@ from subscriptions import PROFILE_LIMIT, timestamp
 ROOT = Path(__file__).resolve().parent.parent
 
 
+@lru_cache(maxsize=1)
+def capability_catalog():
+    data = subprocess.check_output(["ruby", str(ROOT / "bin/viawisp.rb"), "capability", "list"],
+                                   cwd=ROOT, timeout=10, stderr=subprocess.DEVNULL)
+    return [entry for entry in json.loads(data) if "server" in entry["origins"]]
+
+
 def source_caches(sources, state):
     for source in sources:
         digest = hashlib.sha256(source["url"].encode()).hexdigest()
@@ -34,7 +42,7 @@ def engine(spec, sources, validate_only=False, store=None, job=None):
         caches = [("proxycheck", state / "cache/proxycheck.json"), *source_caches(sources, state)]
         if store:
             with store.transaction(False) as db:
-                if job and any(g["source"] == "auto" for g in spec.get("groups") or []):
+                if job and any(g["source"] == "auto" or g.get("strategy") for g in spec.get("groups") or []):
                     from measurements import availability
                     policy["availability"] = availability(store, db, job["pid"])
                 for key, path in caches:
@@ -244,11 +252,15 @@ def run_once(store, build=None):
                 db.execute("INSERT INTO bindings(sid,pid,summary) VALUES(?,?,?)",
                            (sid, job["pid"], json.dumps(summary)))
             elif job["kind"] == "refresh":
-                if not summary.get("ai") and db.execute(
-                    "SELECT 1 FROM ai_checks WHERE sid=? AND job=?", (sid, job["id"])
-                ).fetchone():
+                if db.execute("SELECT 1 FROM ai_checks WHERE sid=? AND job=?", (sid, job["id"])).fetchone():
                     error = "no_ai_replacement"
-                    raise ValueError()
+                    if not summary.get("ai"):
+                        raise ValueError()
+                    if spec.get("strategies"):
+                        target = ai_group(spec)
+                        groups = yaml.safe_load(body)["proxy-groups"]
+                        if not any(g["name"] == target and g["proxies"] and g["proxies"] != ["REJECT"] for g in groups):
+                            raise ValueError()
                 if db.execute("SELECT 1 FROM auto_checks WHERE sid=? AND job=?", (sid, job["id"])).fetchone():
                     error = "no_auto_replacement"
                     target = auto_group(spec)

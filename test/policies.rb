@@ -280,3 +280,46 @@ class CapabilityContractTest < Minitest::Test
     assert NodeSelection.ai_candidate?(us, {'ranking' => {'countries' => ['US']}}, groups)
   end
 end
+
+class StrategyTest < Minitest::Test
+  include PilotProfile
+
+  def test_strategy_reuse_filtered_tiers_missing_values_and_stable_ties
+    catalog = [{origins: [:server], types: {'ip.country' => :string, 'ip.purity' => :number,
+                                            'network.median_ms' => :number, 'ip.exit_id' => :string}}]
+    spec = {'filters' => [{'metric' => 'ip.purity', 'gte' => 50}],
+            'tiers' => [[{'metric' => 'ip.country', 'eq' => 'JP'}]],
+            'score' => [{'metric' => 'network.median_ms', 'prefer' => 'lower', 'weight' => 60, 'min' => 0, 'max' => 500},
+                        {'metric' => 'ip.purity', 'prefer' => 'higher', 'weight' => 40, 'min' => 0, 'max' => 100}],
+            'select' => {'limit' => 3, 'distinct_by' => 'ip.exit_id'}}
+    strategy = GroupStrategy.new(spec, catalog)
+    facts = {}
+    [['US', 1, 99, 'a'], ['JP-A', 100, 70, 'b'], ['JP-B', 120, 95, 'b'],
+     ['JP-C', 120, 95, 'c'], ['JP-D', nil, 100, 'd'], ['JP-E', 1, 49, 'e']].each do |name, ms, purity, ip|
+      facts[name] = MetricSet.from({'network' => {'median_ms' => ms},
+        'reputation' => {country: name[0, 2], purity: purity, exit_id: ip}}, origin: :server)
+    end
+    groups = %w[all keyword].map { |source| {'name' => source, 'source' => source, 'type' => 'select',
+      'strategy' => 'fast', 'keyword' => 'JP', 'domains' => []} }
+    result = compile_groups(groups, facts.keys, [], strategies: {'fast' => strategy}, facts: facts)
+    assert_equal [%w[JP-B JP-C US], %w[JP-B JP-C]], result.map { |g| g['proxies'] }
+    assert_equal %w[US JP-A JP-B JP-C JP-D JP-E], facts.keys
+  end
+
+  def test_scheduler_reuses_only_same_round_and_slot_including_failures
+    registry = CapabilityRegistry.new
+    calls = []
+    registry.register(:probe, scope: :node, provides: ['test.value'], on_demand: -> { {} }) do |port:, name:|
+      calls << [port, name]
+      nil
+    end
+    scheduler = ProbeScheduler.new(registry, origin: :server)
+    scheduler.each([1, 2, 3]) { scheduler.collect(:probe, port: 1, name: 'a') }
+    scheduler.supplement({'test.value' => %w[a a b]}, 1) { |_, _, data| assert_nil data }
+    assert_equal [[1, 'a'], [1, 'b']], calls
+    scheduler.collect(:probe, port: 1, name: 'a', slot: :retry)
+    ProbeScheduler.new(registry, origin: :server).collect(:probe, port: 1, name: 'a')
+    assert_equal 4, calls.size
+    scheduler.each([1], budget: 0) { flunk 'expired budget' }
+  end
+end

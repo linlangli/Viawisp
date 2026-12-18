@@ -64,7 +64,7 @@ if command == 'mcp' || command == 'skill'
 end
 advanced = command == 'advanced' || ENV['PILOT_MENU'] == 'advanced'
 command = nil if command == 'advanced'
-remote = %w[server setup uninstall auth source profile subscription job history rollback doctor].include?(command)
+remote = %w[capability server setup uninstall auth source profile subscription job history rollback doctor].include?(command)
 interactive = command.nil? && STDIN.tty? && STDOUT.tty?
 if (command.nil? && !interactive) || %w[-h --help help].include?(command)
   puts HELP
@@ -228,6 +228,7 @@ def run_pipeline(command, output, dry, backup_digest = nil)
     label = purity ? "#{purity}/100" : '未知'
     names[name] = "#{name}【纯净度 #{label}】"
   end
+  @group_facts = group_facts(display_names) if @strategies && !@strategies.empty?
   nodes = nodes.map do |node|
     name = node.fetch('name')
     display_name = display_names.fetch(name, name)
@@ -387,6 +388,8 @@ begin
       exit
     end
     validate_groups(custom_groups)
+    @strategies = (@policy['strategies'] || {}).transform_values { |spec| GroupStrategy.new(spec, capabilities.catalog) }
+    custom_groups.each { |group| @strategies.fetch(group['strategy']) if group['strategy'] }
     if @policy['validate_only']
       groups = custom_groups.map { |group| group['name'] }
       domain_overrides.each do |rule|

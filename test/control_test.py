@@ -142,6 +142,25 @@ class Migration(unittest.TestCase):
             snapshot(self.path, self.key, data, True)
         self.assertEqual(len(self.call("GET", "/subscriptions")), 2)
 
+    def test_strategy_validation_and_discovery(self):
+        self.call("GET", "/capabilities", status=403, headers=self.operator)
+        catalog = {entry["id"]: entry for entry in self.call("GET", "/capabilities")}
+        self.assertNotIn("youtube", catalog)
+        self.assertEqual(catalog["network"]["types"]["network.available"], "boolean")
+        group = dict(name="media", type="select", source="all", strategy="fast")
+        spec = dict(self.spec, groups=[group])
+        path = "/profiles/validate"
+        self.call("POST", path, spec, 422)
+        for invalid in [dict(filters=[dict(metric="download.mbps", gt=1)]),
+                        dict(filters=[dict(metric="ip.purity", eq="unsafe")]),
+                        dict(filters=[dict(metric="network.available", gte=1)]),
+                        dict(filters=[dict(metric="ip.country", eq="JP", lt=1)]),
+                        dict(score=[dict(metric="ip.purity", prefer="higher", weight=50, min=0, max=100)]),
+                        dict(select=dict(limit=0)), dict(select=dict(distinct_by="unknown")),
+                        dict(script="bad")]:
+            self.call("POST", path, dict(spec, strategies={"fast": invalid}), 422)
+        self.assertNotIn("strategies", self.call("GET", "/profiles/personal"))
+
     def test_validation_and_permissions(self):
         self.call("GET", "/sources", status=401, headers={"Authorization": ""})
         self.call("GET", "/profiles", status=403, headers=self.operator)
@@ -447,6 +466,31 @@ end.enable
         self.assertEqual(self.call("GET", "/subscriptions")[0]["ai_monitor"]["status"], "ok")
         self.assertEqual(current["proxy-groups"][1]["proxies"], [current["proxies"][0]["name"]])
         self.assertNotIn("external-controller", current)
+
+        # A custom strategy can request ChatGPT without an AI group.
+        strategy = dict(filters=[dict(metric="chatgpt.available", eq=True), dict(metric="provider.multiplier", lte=1)],
+                        score=[dict(metric="ip.purity", min=0, max=100, prefer="higher", weight=100)],
+                        select=dict(limit=1, distinct_by="ip.exit_id"))
+        groups = [groups[0], dict(groups[1], strategy="fast"),
+                  dict(name="reuse", type="select", source="keyword", keyword="Tokyo", strategy="fast"),
+                  dict(name="empty", type="select", source="all", strategy="empty")]
+        custom = dict(spec, groups=groups, strategies={"fast": strategy,
+                      "empty": dict(filters=[dict(metric="provider.remaining_bytes", gt=0)])})
+        self.call("PUT", "/profiles/personal", custom)
+        for action in ["/profiles/personal/preview", self.link + "/refresh"]:
+            job = self.call("POST", action)
+            with patch("worker.subprocess.Popen", local_probe):
+                self.assertTrue(run_once(self.store))
+            result = self.call("GET", "/jobs/" + job["job"])
+            self.assertEqual(result["state"], "done", result)
+            self.assertEqual(result["result"]["ai"], 0)
+            self.assertEqual([r["count"] for r in result["result"]["strategy_groups"]], [1, 1, 0])
+            if action.endswith("/preview"):
+                self.assertEqual(yaml.safe_load(self.download()), current)
+        published = yaml.safe_load(self.download())["proxy-groups"]
+        self.assertEqual(published[1]["proxies"], published[2]["proxies"])
+        self.assertEqual(published[3]["proxies"], ["REJECT"])
+        self.assertNotIn("strategy", published[1])
 
     def test_v1_client_compatibility(self):
         config = self.path / "subscription-server.json"

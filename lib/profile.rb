@@ -108,19 +108,26 @@ module PilotProfile
     edges.each_key { |name| visit.call(name, []) }
   end
 
-  def compile_groups(specs, normal, ai, automatic = [])
+  def source_members(g, normal, ai, automatic)
+    case g['source']
+    when 'none' then []
+    when 'all' then normal
+    when 'auto' then automatic
+    when 'ai' then ai
+    when 'keyword' then normal.select { |n| plain_node(n).downcase.include?(g.fetch('keyword').downcase) }
+    when 'selected'
+      available = (normal | ai).map { |n| [plain_node(n), n] }.to_h
+      g.fetch('members').map { |n| available[n] }.compact
+    end
+  end
+
+  def compile_groups(specs, normal, ai, automatic = [], strategies: {}, facts: {})
     validate_groups(specs)
     specs.map do |g|
-      members = case g['source']
-                when 'none' then []
-                when 'all' then normal
-                when 'auto' then automatic
-                when 'ai' then ai
-                when 'keyword' then normal.select { |n| plain_node(n).downcase.include?(g.fetch('keyword').downcase) }
-                when 'selected'
-                  available = (normal | ai).map { |n| [plain_node(n), n] }.to_h
-                  g.fetch('members').map { |n| available[n] }.compact
-                end
+      members = source_members(g, normal, ai, automatic)
+      if g['strategy']
+        members = strategies.fetch(g['strategy']).apply(members, facts)
+      end
       members = (Array(g['include']) + members).uniq
       if members.empty?
         puts "「#{g['name']}」没有可用成员，暂时拒绝此组流量"

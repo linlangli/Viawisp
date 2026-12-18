@@ -83,12 +83,13 @@ class PilotRemote < PilotMenu
     raise '请用 list 查询并指定唯一的完整节点名' unless targets.size == 1
     raise '请通过 VIAWISP_MIHOMO 指定本机 Mihomo 路径' unless File.executable?(mihomo_core)
     sample = with_probe_kernel(nodes, targets) do |port, listeners|
+      scheduler = ProbeScheduler.new(capabilities, origin: :device)
       if mode == 'network'
-        network = collect_capability(:network, port: port, name: data.fetch('node'), attempts: 3)
-        network['secondary_ms'] = collect_capability(:secondary, port: port, name: data.fetch('node'))
+        network = scheduler.collect(:network, port: port, name: data.fetch('node'), attempts: 3)
+        network['secondary_ms'] = scheduler.collect(:secondary, port: port, name: data.fetch('node'))
         next {'network' => network}
       end
-      collect_capability(mode.to_sym, port: listeners.first.fetch('port'), video: data['video'])
+      scheduler.collect(mode.to_sym, port: listeners.first.fetch('port'), video: data['video'])
     end
     sample.merge!('node' => data.fetch('node'), 'node_id' => NodeIdentity.id(targets.first),
                   'measured_at' => Time.now.utc.iso8601)
@@ -328,6 +329,13 @@ class PilotRemote < PilotMenu
              YAML.safe_load(File.read(file), permitted_classes: [], permitted_symbols: [], aliases: false)
            end
     result = case [resource, action]
+             when ['capability', 'list'], ['capability', 'describe']
+               catalog = data && data['origin'] == 'server' ? v2('GET', 'capabilities') : JSON.parse(JSON.generate(capabilities.catalog))
+               if action == 'describe'
+                 catalog.find { |entry| entry['id'] == identifier(data.fetch('id')) } || raise('未知采集能力')
+               else
+                 catalog
+               end
              when ['server', 'connect'] then connect_server(data)
              when ['profile', 'remove'] then v2('DELETE', "profiles/#{identifier(id)}")
              when ['subscription', 'remove'] then v2('DELETE', "subscriptions/#{identifier(id)}")

@@ -148,22 +148,12 @@ module DeviceProbe
     samples = Array.new(nodes.size)
     with_sync_client(core: core) do
       with_probe_kernel(nodes, []) do |port, _|
-        queue = Queue.new
-        nodes.each_index { |index| queue << index }
-        Array.new([nodes.size, 6].min) do
-          Thread.new do
-            loop do
-              begin
-                index = queue.pop(true)
-              rescue ThreadError
-                break
-              end
-              name = nodes[index].fetch('name')
-              result = collect_capability(:network, port: port, name: name, attempts: 3)
-              samples[index] = {index: index, samples_ms: result.fetch('samples_ms')}
-            end
-          end
-        end.each(&:value)
+        scheduler = ProbeScheduler.new(capabilities, origin: :device, workers: 6)
+        scheduler.each(nodes.each_index.to_a) do |index, _|
+          name = nodes[index].fetch('name')
+          result = scheduler.collect(:network, port: port, name: name, attempts: 3)
+          samples[index] = {index: index, samples_ms: result.fetch('samples_ms')}
+        end
         api(port, :get, '/version')
       end
     end
