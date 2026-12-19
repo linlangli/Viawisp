@@ -302,15 +302,24 @@ Dir.mktmpdir('pilot-flow-') do |dir|
             raise '列表不应包含订阅令牌' unless entries.size == 1 && !entries.first.key?('token')
 
             # Default menu must still work with a V1-only server.
-            PTY.spawn(env.merge('PILOT_MENU' => nil, 'TERM' => 'dumb'), binary) do |input, output, child|
-              raise '缺少极简菜单' unless input.expect('2. 导出订阅文件', 5)
-              output.puts '2'
-              raise '没有导出提示' unless input.expect('输入路径', 5)
-              exported = File.join(dir, 'download.yaml')
-              output.puts exported
-              raise '没有完成导出' unless input.expect('已导出', 5)
-              raise '导出内容变化' unless File.binread(exported) == first.body.b
-              output.puts
+            archive = Open3.capture2('npm', 'pack', '--ignore-scripts', '--silent', '--pack-destination', dir, chdir: project)
+            raise '无法打包 Viawisp' unless archive.last.success?
+            raise '无法解包 Viawisp' unless system('tar', '-xf', File.join(dir, archive.first.strip), '-C', dir)
+            script_dir = File.realpath(File.join(dir, 'package', 'bin'))
+            PTY.spawn(env.merge('TERM' => 'dumb'), File.join(script_dir, 'viawisp')) do |input, output, child|
+              stem = File.join(script_dir, "viawisp-#{entries.first.fetch('id')}")
+              ["#{stem}.yaml", "#{stem}-2.yaml"].each do |exported|
+                raise '缺少极简菜单' unless input.expect('2. 导出订阅文件', 5)
+                output.puts '2'
+                result = input.expect(/(?:已导出 |操作失败：)[^\r\n]+\r?\n/, 5)
+                raise "没有直接导出到脚本目录：#{result&.first}" unless result&.first&.include?("已导出 #{exported}")
+                raise '导出内容变化' unless File.binread(exported) == first.body.b
+                raise '导出权限错误' unless File.stat(exported).mode & 0777 == 0600
+                raise '没有导出完成提示' unless input.expect('按回车继续', 5)
+                output.puts
+              end
+              raise '首次导出的文件被替换' unless File.binread("#{stem}.yaml") == first.body.b
+              raise '没有返回订阅菜单' unless input.expect('2. 导出订阅文件', 5)
               output.puts '0'
               input.read rescue nil
               Process.wait(child)

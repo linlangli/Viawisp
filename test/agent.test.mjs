@@ -79,6 +79,8 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   t.after(() => client.close())
   const call = (name, args = {}) => client.callTool({ name, arguments: args })
   const { tools } = await client.listTools()
+  const exportTool = tools.find(tool => tool.name === 'subscription_export')
+  assert.deepEqual(exportTool.inputSchema.required, ['id'])
   for (const name of ['server_inspect','server_deploy','server_migrate','server_connect','server_upgrade','server_backup','server_restore']) {
     assert.ok(tools.some(tool => tool.name === name))
   }

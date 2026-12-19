@@ -37,7 +37,7 @@ HELP = <<~TEXT
   viawisp.rb profile list | get ID | validate --file FILE | apply --file FILE | preview ID [--wait]
   viawisp.rb profile migrate LOCAL_ID [--dry-run]
   viawisp.rb subscription list | create --profile ID --name NAME | bind ID --profile PROFILE | unbind ID
-  viawisp.rb subscription update ID|--all [--wait] | url ID | export ID -o FILE
+  viawisp.rb subscription update ID|--all [--wait] | url ID | export ID [-o FILE]
   viawisp.rb subscription probe --file FILE | subscription measurements ID | profile metrics ID
   viawisp.rb job status ID | history list ID | rollback ID --version N | doctor
   viawisp.rb sub add|edit|remove NAME [--state-dir DIR]

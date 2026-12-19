@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 .venv/
+.DS_Store
 
 node_modules/
 
@@ -13,3 +14,4 @@ groups.json
 base.yaml
 !templates/base.yaml
 result.yaml
+/bin/viawisp-*.yaml

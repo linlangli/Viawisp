@@ -143,4 +143,4 @@ strategies:
 
 - 已有绑定正确时用 subscription_update。接管旧链接或更改绑定用 subscription_bind，随后更新同一 ID。仅新建独立链接用 subscription_create。修改名称或暂停、恢复用 subscription_edit。subscription_unbind 解除绑定。subscription_remove 会让旧链接永久失效并删除版本记录，仅用户明确要求且确认具体目标后调用。
 - 异步操作返回 job 后用 job_status 查询，done 才表示成功。超时先查原任务。创建、更新同一请求重试时复用 request_id。失败说明原因并检查上次成功版本。历史使用 history_list；获授权后 rollback 恢复内容，不改变策略和定时计划。
-- 只有用户索要链接时才调用 subscription_url。subscription_export 输出绝对路径的新 YAML，含节点凭据。设备下次刷新原地址后生效。
+- 只有用户索要链接时才调用 subscription_url。subscription_export 默认只传订阅 ID，直接在 Viawisp 脚本目录生成新的 YAML 并返回绝对路径。用户指定导出位置时才传 output。文件含节点凭据。设备下次刷新原地址后生效。

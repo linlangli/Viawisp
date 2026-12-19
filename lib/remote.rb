@@ -33,9 +33,12 @@ class PilotRemote < PilotMenu
     entry.key?('pid') ? v2('GET', "subscriptions/#{id}") : publishing_request('GET', id: id)
   end
 
-  def export(entry, file)
-    path = File.expand_path(file)
-    raise '请指定新的 .yaml 或 .yml 文件' unless path.match?(/\.ya?ml\z/i) && !File.exist?(path)
+  def export(entry, file = nil)
+    path = File.expand_path(file) if file
+    if path && (!path.match?(/\.ya?ml\z/i) || File.exist?(path))
+      raise '请指定新的 .yaml 或 .yml 文件'
+    end
+    base = File.expand_path("../bin/viawisp-#{identifier(entry.fetch('id'))}", __dir__) unless path
     uri = URI(published_url(entry_info(entry)))
     http = Net::HTTP.new(uri.host, uri.port, nil)
     http.use_ssl = uri.scheme == 'https'
@@ -44,8 +47,20 @@ class PilotRemote < PilotMenu
     response = http.get(uri.path)
     raise '下载失败，订阅可能已暂停。' unless response.code == '200' && response.body.to_s.bytesize.positive?
     raise '下载内容不含有效节点' unless profile_yaml(response.body).fetch('proxies', []).any?
-    File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0600) { |f| f.write(response.body) }
-    {'file' => path}
+    number = 1
+    loop do
+      destination = path || "#{base}#{number == 1 ? '' : "-#{number}"}.yaml"
+      begin
+        File.open(destination, File::WRONLY | File::CREAT | File::EXCL, 0600) { |f| f.write(response.body) }
+        return {'file' => destination}
+      rescue Errno::EEXIST
+        raise '请指定新的 .yaml 或 .yml 文件' if path
+        number += 1
+      rescue Errno::EACCES, Errno::EROFS
+        raise '没有权限写入导出目录' if path
+        raise 'Viawisp 脚本目录不可写，请使用有写入权限的本机安装。'
+      end
+    end
   end
 
   def local_measurements(id, sample = nil)
@@ -319,7 +334,7 @@ class PilotRemote < PilotMenu
     case action
     when 0 then show_subscription_address(entry_info(entry))
     when 1
-      result = export(entry, ask("导出「#{entry['name']}」到新 YAML 文件，输入路径"))
+      result = export(entry)
       puts "已导出 #{result['file']}"
       pause
     when 2
@@ -403,7 +418,7 @@ class PilotRemote < PilotMenu
                  raise '未知订阅 ID' unless entry
                  case action
                  when 'update' then refresh(entry)
-                 when 'export' then export(entry, opts.fetch(:output))
+                 when 'export' then export(entry, opts[:output])
                  when 'url' then {'url' => published_url(entry_info(entry))}
                  end
                end

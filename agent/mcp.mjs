@@ -102,8 +102,9 @@ tool('subscription unbind', '解除绑定并取消待处理的更新', { id })
 tool('subscription update', '更新指定订阅。v2 返回 job，旧版可能在本机执行',
   { id, request_id }, a => ({ request_id: a.request_id }))
 tool('subscription url', '返回包含下载令牌的私密地址，仅在用户需要地址时调用', { id }, undefined, read)
-tool('subscription export', '导出到新的本地 YAML 文件，含节点凭据',
-  { id, output: z.string().regex(/^\/[^\0\r\n]+\.ya?ml$/i) }, a => ({ flags: ['-o', a.output] }))
+tool('subscription export', '导出到新的本地 YAML 文件，含节点凭据。默认写入 Viawisp 脚本目录',
+  { id, output: z.string().regex(/^\/[^\0\r\n]+\.ya?ml$/i).optional() },
+  a => ({ flags: a.output ? ['-o', a.output] : [] }))
 tool('job status', '查询异步任务状态和结果，id 为 job 编号', { id }, undefined, read)
 tool('history list', '列出指定订阅的已发布版本', { id }, undefined, read)
 tool('rollback', '恢复订阅的指定版本，不改变策略和定时计划',
