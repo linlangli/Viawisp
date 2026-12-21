@@ -89,6 +89,9 @@ module PilotSetup
     raise '需要 Node.js 20+。' unless system('node', '-e', 'process.exit(parseInt(process.versions.node) >= 20 ? 0 : 1)')
     persist_npx(command)
     remove = command == 'uninstall'
+    if remove && Dir.glob(File.expand_path('~/.config/viawisp/collectors/*/enabled.json')).any?
+      puts '  检测到 OpenClash 后台任务。解除 Agent 集成不会停用它，请在移除软件包前通过 Viawisp 菜单停用。'
+    end
     puts "\n  #{style('Viawisp', '1;36')}  ·  #{remove ? '移除' : '接入'} Agent\n\n"
     clients = CLIENTS.keys.select { |name| installed?(name) }
     if clients.empty?
@@ -179,11 +182,25 @@ module PilotSetup
     end
   end
 
+  def router_guide
+    puts '  OpenClash · 由 Agent 核对已有软路由'
+    puts '  将示例别名换成这台设备信任的软路由 SSH 别名。'
+    puts '  「用 Viawisp 检查 OpenClash 软路由 my-router，核对已有订阅，先预览本机关联。」'
+    puts '  单独检查软路由无需云端凭证。关联需连接已有服务，不会部署或重启软路由。'
+    puts '  保存关联后可说「预检软路由常驻采集和云端分析，先不安装」。'
+    puts '  已采集时可说「分别查看 YouTube 实播和 PS5 同区回显建议，先不切换」。'
+    puts '  其他电脑接入同一服务后，可直接查询软路由云端分析。电脑端采集仅作为本地选项。'
+    puts '  仅需软路由任务的 MCP 客户端可用 viawisp mcp --guided。云端离线时用 viawisp recover 复查本机关联。'
+    puts '  不要在对话中发送密码、密钥或带令牌的地址。'
+  end
+
   def agent_guide(action)
     puts
     puts style('  下一步 · 用 Agent 管理 Viawisp', '1')
     puts '  重启已接入的 Codex 或 Claude Code，打开新会话。'
     case action
+    when :router
+      return router_guide
     when :connect
       puts '  将示例地址替换成服务根地址，发送给 Agent'
       puts '  「用 Viawisp 连接 https://sub.example.com，复用订阅和定时计划，列出已有订阅。」'
@@ -209,6 +226,7 @@ module PilotSetup
     puts '  如需 Agent 读取测速结果，请在实际使用的设备和网络上运行插件和 Mihomo。'
     puts '  电脑关机后，服务器仍可定时更新订阅和检测出口 IP 信誉。'
     puts '  在终端运行 viawisp 可查看订阅地址、导出或手动刷新。'
+    router_guide if action == :connected
   end
 
   def guidance
@@ -216,11 +234,11 @@ module PilotSetup
     status = auth_status
     return reuse_service(status) if status['url']
 
-    options = {connect: '连接已有服务', deploy: '部署新服务', later: '稍后配置'}
+    options = {connect: '连接已有服务', deploy: '部署新服务', router: '接入 OpenClash 软路由', later: '稍后配置'}
     action = pick(options.keys) do |current|
       options.map { |key, label| choice_row(label, current == key) }
     end
-    return puts '  已跳过服务配置。稍后可运行 viawisp setup。' unless [:connect, :deploy].include?(action)
+    return puts '  已跳过服务配置。稍后可运行 viawisp setup。' unless [:connect, :deploy, :router].include?(action)
     agent_guide(action)
   rescue SyncError => error
     warn "  服务端同步未完成。#{error.message}"

@@ -182,6 +182,37 @@ def add_domain(domain, alias):
     return {"added": alias}
 
 
+def release_status():
+    """Read deployment metadata only. Never contend with an upgrade or report raw logs."""
+    result = {}
+    lock = ROOT / "lock"
+    if lock.is_file():
+        with lock.open("rb") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                result["maintenance_busy"] = False
+            except BlockingIOError:
+                result["maintenance_busy"] = True
+    meta = CURRENT / "package.json"
+    if meta.is_file():
+        version = json.loads(meta.read_text()).get("version")
+        if isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:-[a-zA-Z0-9.-]+)?", version):
+            result["active_version"] = version
+    if result.get("maintenance_busy"):
+        latest = max(ROOT.glob("release-*/package.json"), key=lambda p: p.stat().st_mtime_ns, default=None)
+        if latest and latest.parent.resolve() != CURRENT.resolve():
+            fingerprint = json.loads(latest.read_text()).get("serverDigest")
+            if isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+                result["staged_digest"] = fingerprint
+                image = "viawisp:" + latest.parent.name.lower()
+                try:
+                    docker("image", "inspect", image, stdout=QUIET)
+                    result["image_ready"] = True
+                except subprocess.CalledProcessError:
+                    result["image_ready"] = False
+    return result
+
+
 def inspect(domain, requested="auto"):
     managed = CURRENT.is_symlink() and ENV.is_file()
     pending = ROOT / "initializing"
@@ -209,6 +240,11 @@ def inspect(domain, requested="auto"):
     if managed:
         if domain not in (primary(), alias_name()):
             blockers.append("domain_mismatch")
+        else:
+            try:
+                state.update(release_status())
+            except (ValueError, OSError, AttributeError):
+                pass
         if (PROJECT + "_state").encode() not in found:
             blockers.append("missing_state_volume")
     else:

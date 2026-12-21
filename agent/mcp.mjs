@@ -1,49 +1,22 @@
 import { registerServers } from './servers.mjs'
-import { execFile } from 'node:child_process'
+import { registerTasks } from './tasks.mjs'
+import { run } from './client.mjs'
 import { readFileSync } from 'node:fs'
-import { fileURLToPath } from 'node:url'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 
-const cli = fileURLToPath(new URL('../bin/viawisp.rb', import.meta.url))
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)))
 const server = new McpServer({ name: 'viawisp', version })
-
-// Keep the Ruby client responsible for settings, credentials and v1 compatibility.
-function run([resource, ...args], { flags = [], data, request_id } = {}, signal) {
-  // Some stdio clients omit the locale. Ruby still needs UTF-8 for Chinese names.
-  const env = { ...process.env, LC_ALL: 'en_US.UTF-8' }
-  delete env.PILOT_REQUEST_ID
-  if (request_id) env.PILOT_REQUEST_ID = request_id
-  if (data) flags.push('--file', '-')
-  return new Promise(resolve => {
-    const child = execFile(cli, [resource, ...flags, '--', ...args],
-      { env, signal, maxBuffer: 4 * 1024 * 1024 }, (error, stdout) => {
-        let value
-        try {
-          value = JSON.parse(stdout)
-        } catch {
-          // Never forward stderr, raw output or an exception containing argv.
-          value = { error: 'CLI 未返回有效结果，请检查 Ruby 环境和任务状态。' }
-        }
-        resolve({
-          isError: Boolean(error || value?.error),
-          content: [{ type: 'text', text: JSON.stringify(value) }],
-          structuredContent: { result: value }
-        })
-      })
-    child.stdin.on('error', () => {}) // An early CLI exit is reported above.
-    child.stdin.end(data && JSON.stringify(data))
-  })
-}
 
 const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const name = z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/)
 const request_id = id.optional().describe('同一创建或更新请求重试时复用，其他请求不可共用')
 const profile = z.object({ id, name, sources: z.array(id).min(1) }).passthrough()
 const read = { readOnlyHint: true }
+const guided = process.argv[3] === '--guided'
 function tool(command, description, fields = {}, options = () => ({}), annotations = {}) {
+  if (guided) return
   const parts = command.split(' ')
   server.registerTool(parts.join('_'), {
     description, inputSchema: z.strictObject(fields), annotations
@@ -54,7 +27,8 @@ function tool(command, description, fields = {}, options = () => ({}), annotatio
   })
 }
 
-registerServers(server, run)
+registerTasks(server, run)
+if (!guided) registerServers(server, run)
 tool('auth migrate', '验证旧版密钥并迁入本机凭证存储，保留已有地址')
 tool('profile remove', '删除未绑定且无活动任务的策略', { id, confirm: z.literal(true) })
 tool('subscription edit', '改名或暂停、恢复订阅，保留链接', {
@@ -88,7 +62,7 @@ tool('profile preview', '对已保存策略提交真实检测任务，不发布�
 tool('profile migrate', '迁移本地配置。默认仅检查，dry_run=false 会上传来源凭据和策略',
   { id, dry_run: z.boolean().default(true) }, a => ({ flags: a.dry_run ? ['--dry-run'] : [] }))
 tool('subscription list', '列出订阅及绑定状态，不含下载令牌', {}, undefined, read)
-tool('subscription probe', '本机按节点采集下载速度和 YouTube 实播。list 列出节点，其余模式指定完整节点名，每次测一个节点，会消耗流量。', {
+tool('subscription probe', 'list 只读取当前发布的节点名、可见分组、隐藏组数、业务组结构与节点顺序（service_groups）和内容摘要。其余模式指定完整节点名，在本机逐个测速或实播，会消耗流量。', {
   id, mode: z.enum(['list', 'network', 'download', 'youtube', 'both']),
   node: z.string().min(1).max(512).optional(),
   upload: z.boolean().optional().describe('默认仅本机保存，明确同意上传本次测量后传 true 和 confirm=true'),

@@ -24,6 +24,7 @@ function options(target, interactive = false) {
     ...(interactive ? ['-oStrictHostKeyChecking=ask'] : ['-oBatchMode=yes', '-oStrictHostKeyChecking=yes'])]
   if (target.user) args.push('-l', target.user)
   if (target.port) args.push('-p', String(target.port))
+  if (target.host_key_alias) args.push('-oHostKeyAlias=' + ssh.shape.host.parse(target.host_key_alias))
   if (existsSync(identity(target))) args.push('-oIdentitiesOnly=yes', '-i', identity(target))
   return [...args, '--', target.host]
 }
@@ -85,4 +86,62 @@ grep -Fqx -- "$pub" authorized_keys 2>/dev/null || printf '\\n%s\\n' "$pub" >>au
     { input: pub + '\n', stdio: ['pipe', 'inherit', 'inherit'], env: { ...process.env, SSH_ASKPASS_REQUIRE: 'never' } })
   execFileSync('ssh', [...options(server), 'true'], { stdio: 'ignore' })
   console.log('连接验证通过，请回到 Agent 继续。')
+}
+
+// Open only a fixed, loopback-only video listener. Use a private SSH master to
+// share authentication across Chrome's concurrent connections. No generic -L,
+// shell command, user-supplied port, or changes to the user's SSH config.
+export async function mediaBridge(target,index,budget,signal,work) {
+  if (!Number.isInteger(index) || index<0 || index>3 || target.sudo || signal?.aborted) throw Error('unavailable')
+  const { spawn } = await import('node:child_process')
+  const { createServer } = await import('node:net')
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { setTimeout: sleep } = await import('node:timers/promises')
+  const root=mkdtempSync('/tmp/vw-')
+  const control=join(root,'master')
+  const shared=options(target).filter(arg=>!['-oControlPath=none','-oControlMaster=no'].includes(arg))
+  const master=spawn('ssh',['-M','-S',control,'-N',...shared],{stdio:'ignore'})
+  const children=new Set()
+  const sockets=new Set()
+  let failed=false
+  const stop=()=>{
+    failed=true
+    for (const socket of sockets) socket.destroy()
+    for (const child of children) child.kill()
+    master.kill()
+  }
+  master.once('error',stop)
+  master.once('exit',stop)
+  const server=createServer(socket=>{
+    if (failed || sockets.size>=12 || !existsSync(control)) return socket.destroy()
+    const proc=spawn('ssh',['-S',control,'-oControlMaster=no','-W','127.0.0.1:'+(39820+index),...shared],{stdio:['pipe','pipe','ignore']})
+    sockets.add(socket)
+    children.add(proc)
+    proc.on('exit',()=>{children.delete(proc);socket.end()})
+    proc.on('error',()=>socket.destroy())
+    socket.on('close',()=>{sockets.delete(socket);proc.kill()})
+    socket.on('error',()=>socket.destroy())
+    proc.stdin.on('error',()=>socket.destroy())
+    proc.stdout.on('error',()=>socket.destroy())
+    proc.stdout.on('data',data=>{
+      budget.remaining-=data.length
+      if (budget.remaining<=0) stop()
+    })
+    socket.pipe(proc.stdin)
+    proc.stdout.pipe(socket)
+  })
+  signal?.addEventListener('abort',stop,{once:true})
+  try {
+    for(let n=0;!failed && !existsSync(control) && n<120;n++) await sleep(100)
+    if (failed || !existsSync(control)) throw Error('forwarding_unavailable')
+    await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve))
+    const result=await work('http://127.0.0.1:'+server.address().port)
+    if (failed) throw Error('probe_failed')
+    return result
+  } finally {
+    signal?.removeEventListener('abort',stop)
+    server.close()
+    stop()
+    rmSync(root,{recursive:true,force:true})
+  }
 }

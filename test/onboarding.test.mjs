@@ -25,6 +25,10 @@ test('first-run MCP plans without Python, no password field or implicit installs
 for cmd do :; done
 case "$cmd" in
   'sh -s -- inspect') ready=false ;;
+  'ruby -') cat >/dev/null; case "$*" in
+    *-oStrictHostKeyChecking=yes*-oHostKeyAlias=lan.test*) echo 'error: runtime_changed'; exit ;;
+    *) echo 'error: missing_config'; echo 'secret: hidden-router-value'; exit ;;
+    esac ;;
   'sudo -n -H sh -s -- prepare') ready=true ;;
   *' repair 8.8.8.8 ') echo '{"started":true}'; exit ;;
   *) echo 'untrusted-output'; exit 1 ;;
@@ -38,6 +42,14 @@ printf '%s\\n' os=ubuntu arch=x86_64 root=$ready python=$ready docker=$ready dae
   const ssh = {host:'8.8.8.8', user:'demo'}
   const call = (name, fields = {}) => client.callTool({name, arguments:{ssh, ...fields}})
   const plan = (await call('server_plan')).structuredContent.result
+  const router = await call('openclash_inspect')
+  assert.equal(router.isError, true)
+  assert.deepEqual(router.structuredContent.result, {error:'missing_config'})
+  assert.doesNotMatch(JSON.stringify(router), /hidden-router-value/)
+  const alias = await call('openclash_inspect', {ssh:{...ssh,host_key_alias:'lan.test'}})
+  assert.equal(alias.structuredContent.result.error,'runtime_changed')
+  assert.equal((await call('openclash_inspect',{ssh:{...ssh,host_key_alias:'x -oStrictHostKeyChecking=no'}})).isError,true)
+  assert.equal((await call('openclash_inspect', {command:'anything'})).isError, true)
   assert.equal(plan.domain, ssh.host)
   assert.equal(plan.https, 'acme_shortlived')
   assert.equal(plan.environment.ufw, true)

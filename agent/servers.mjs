@@ -1,4 +1,7 @@
 import { execute, ssh } from './ssh.mjs'
+import { registerOpenClash } from './openclash-setup.mjs'
+import { registerCollector } from './openclash-collector.mjs'
+import { registerRouter } from './openclash-router.mjs'
 import { createHash } from 'node:crypto'
 import { endpoint as domain, hostname, registerOnboarding, checkGateway } from './onboarding.mjs'
 import { readFileSync, lstatSync } from 'node:fs'
@@ -29,9 +32,9 @@ export function serverDigest(files) {
 }
 
 export function bundle() {
-  const files = JSON.parse(load('package.json')).files.filter(path => path.endsWith('.rb'))
+  const files = JSON.parse(load('package.json')).files.filter(path => path.endsWith('.rb') && !path.startsWith('agent/'))
   files.push('package.json', 'bin/viawisp.rb', 'templates/base.yaml',
-    'server/requirements.txt', ...['control', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements', 'device_metrics'].map(n => 'server/' + n + '.py'),
+    'server/requirements.txt', ...['control', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements', 'device_metrics', 'router_metrics', 'router_scenes', 'home_priority', 'scene_priority', 'video_cost'].map(n => 'server/' + n + '.py'),
     ...['Dockerfile', 'compose.yaml', 'external.yaml', 'Caddyfile', 'Caddyfile.ip'].map(n => 'server/compose/' + n))
   const contents = Object.fromEntries(files.map(path => [path, load(path)]))
   const metadata = JSON.parse(contents['package.json'])
@@ -58,11 +61,21 @@ export function registerServers(server, run) {
   function register(action, description, fields, handler, prefix = 'server') {
     server.registerTool(prefix + '_' + action, {
       description, inputSchema: z.strictObject(fields),
-      annotations: { readOnlyHint: ['inspect','plan','verify','check'].includes(action), destructiveHint: ['restore', 'upgrade', 'migrate'].includes(action) }
-    }, async (args, { signal }) => {
+      annotations: { readOnlyHint: ['inspect','plan','verify','check','capabilities','status','rank','scenes'].includes(action), destructiveHint: ['restore', 'upgrade', 'migrate', 'forget', 'revoke'].includes(action) || ['openclash_router','openclash_policy'].includes(prefix) && action === 'apply' }
+    }, async (args, { signal, _meta, sendNotification }) => {
+      let progress = 0
+      const notify = message => {
+        if (_meta?.progressToken === undefined) return
+        return sendNotification({ method:'notifications/progress',
+          params:{ progressToken:_meta.progressToken, progress:++progress, message } }).catch(()=>{})
+      }
       try {
-        return await handler(args, signal)
+        return await handler(args, signal, notify)
       } catch (error) {
+        if (prefix === 'openclash' && action !== 'inspect') {
+          return response({ status: 'blocked', reason: 'local_error', next: { kind: 'stop',
+            message: '无法确认本机接入记录或检查结果。请检查本机配置目录权限，再用 openclash_plan 复核。' } }, true)
+        }
         if (['unknown_host_key', 'host_key_changed', 'authentication_failed', 'sudo_required'].includes(error.message)) {
           return response({ error: error.message }, true)
         }
@@ -78,6 +91,9 @@ export function registerServers(server, run) {
     const state = await remote('inspect', args, signal)
     return z.object({
       domain, managed: z.boolean(), resume: z.boolean(), blockers: z.array(z.string().regex(/^[a-z0-9_]+$/)),
+      maintenance_busy:z.boolean().optional(), image_ready:z.boolean().optional(),
+      active_version:z.string().regex(/^[0-9]+(?:\.[0-9]+){2}(?:-[a-zA-Z0-9.-]+)?$/).optional(),
+      staged_digest:z.string().regex(/^[0-9a-f]{64}$/).optional(),
       certificate: z.enum(['external', 'acme_shortlived', 'automatic']).optional(),
       action: z.enum(['deploy', 'migrate', 'upgrade']), proxy, legacy: legacy.optional(), snapshots: z.array(snapshot)
     }).parse(state)
@@ -86,6 +102,9 @@ export function registerServers(server, run) {
   register('inspect', '通过 SSH 检查目标、端口和快照，识别旧实例', { ...target, proxy },
     async (args, signal) => response(await inspect(args, signal)))
   registerOnboarding({ register, inspect, response, proxy, confirm })
+  registerOpenClash({ register, response, run })
+  registerCollector({ register, response, run })
+  registerRouter({ register, response, run })
 
   register('verify', '核对运行组件、HTTPS 证书、实例身份与管理接口', target, async (args, signal) => {
     const state = z.object({ instance: z.string().regex(/^[a-f0-9]{32}$/),
@@ -118,24 +137,26 @@ export function registerServers(server, run) {
   }
 
   register('connect', '验证并切换本机服务。SSH 接入 Viawisp 或复用该地址的本机凭证。密钥无需传入对话。',
-    { domain, ssh: ssh.optional(), use_file: z.boolean().optional(), confirm }, async (args, signal) => {
-      const data = { url: 'https://' + args.domain }
-      if (args.ssh) {
-        if (args.use_file) throw new Error('conflicting sources')
-        const result = await remote('connect', args, signal)
-        const instance = z.string().regex(/^[a-f0-9]{32}$/).parse(result.instance)
-        const probe = await checkGateway(args.domain, instance, signal)
-        if (!probe.verified) return response(probe, true)
-        data.token = token.parse(result.token)
-        data.deployment = { instance, ssh: args.ssh }
-      } else if (args.use_file) {
-        const file = join(homedir(), '.config/viawisp/connect.json')
-        const info = lstatSync(file)
-        if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077)) throw new Error('permissions')
-        const saved = JSON.parse(readFileSync(file, 'utf8'))
-        if (saved.url !== data.url) throw new Error('wrong address')
-        data.token = token.parse(saved.token)
-      }
-      return run(['server', 'connect'], { data }, signal)
-    })
+    { domain, ssh: ssh.optional(), use_file: z.boolean().optional(), confirm }, (args, signal) => connectService(run,args,signal))
+}
+
+export async function connectService(run, args, signal) {
+  const data = { url: 'https://' + args.domain }
+  if (args.ssh) {
+    if (args.use_file) throw new Error('conflicting sources')
+    const result = await remote('connect', args, signal)
+    const instance = z.string().regex(/^[a-f0-9]{32}$/).parse(result.instance)
+    const probe = await checkGateway(args.domain, instance, signal)
+    if (!probe.verified) return response(probe, true)
+    data.token = token.parse(result.token)
+    data.deployment = { instance, ssh: args.ssh }
+  } else if (args.use_file) {
+    const file = join(homedir(), '.config/viawisp/connect.json')
+    const info = lstatSync(file)
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077)) throw new Error('permissions')
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    if (saved.url !== data.url) throw new Error('wrong address')
+    data.token = token.parse(saved.token)
+  }
+  return run(['server', 'connect'], { data }, signal)
 }

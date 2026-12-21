@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,15 +11,61 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { bundle, serverDigest } from '../agent/servers.mjs'
 
+test('OpenClash uses only recent same-target samples and redacts router identities', () => {
+  const script = fileURLToPath(new URL('../agent/openclash.rb', import.meta.url))
+  const stdout = execFileSync('ruby', ['-rjson', '-r', script, '-e', `
+    def Time.now
+      Time.utc(2026, 1, 1, 0, 0, 0)
+    end
+    names = %w[private-a private-b private-c private-d private-e]
+    url = 'private-url'
+    config = {'proxies' => names.map { |n| {'name' => n, 'server' => 'private-server', 'port' => 443, 'type' => 'ss'} },
+              'proxy-groups' => [{'name' => 'private-group', 'type' => 'url-test', 'proxies' => names}]}
+    source = {'proxies' => config['proxies'].reverse}
+    proxies = {'private-group' => {'all' => names, 'now' => names[1], 'testUrl' => url}}
+    [[10, 15, 6], [4, 7, 0], [9, 7, 8, 5], [0, 0, 0], [1, 1, 1]].each_with_index do |values, i|
+      history = values.map.with_index do |d, j|
+        {'time' => (i == 4 ? '2025-12-31T23:45:00Z' : "2026-01-01T07:59:0#{j}.021+08:00"), 'delay' => d}
+      end
+      proxies[names[i]] = {'udp' => true, 'extra' => {url => {'history' => history}, 'private-other' => {'history' => []}}}
+    end
+    rules = [{'type' => 'RuleSet', 'payload' => 'youtube_domain', 'proxy' => 'private-group'},
+             {'type' => 'SrcIPCIDR', 'payload' => 'private-ip', 'proxy' => 'DIRECT'}]
+    report = [OpenClash.describe(config, proxies, rules, source), OpenClash.describe(config, nil, nil, source)]
+    proxies['private-group']['now'] = names.first
+    YAML.safe_load(YAML.dump(OpenClash.describe(config, proxies, rules, source)))
+    puts JSON.generate(report)
+  `], {encoding:'utf8'})
+  assert.doesNotMatch(stdout, /private-/)
+  const [live, offline] = JSON.parse(stdout)
+  assert.equal(live.matches[0].target, 'group_1')
+  assert.equal(live.matches[1].provider, null)
+  assert.equal(live.matches[1].topic, 'source')
+  const delays = live.groups[0].url_test
+  assert.equal(delays.observed, 4)
+  assert.equal(delays.qualified, 2)
+  assert.deepEqual(delays.best.map(r => [r.source_index, r.median_ms]), [[3, 7.5], [5, 10]])
+  assert.equal(delays.current.latest_ms, null)
+  assert.equal(delays.current.success, 2)
+  assert.equal(delays.lowest_latest.latest_ms, 5)
+  assert.equal(delays.lowest_latest.max_ms, 9)
+  assert.equal(delays.target, 'other')
+  assert.equal(offline.rules, null)
+  assert.equal(offline.udp_capable, null)
+  assert.equal(offline.groups[0].url_test, null)
+})
+
 test('server fingerprint tracks runtime changes independently of local setup and npm version', () => {
   const files = bundle()
+  assert.equal(files['agent/openclash.rb'], undefined)
+  assert.equal(files['agent/openclash-observe.rb'], undefined)
   const digest = serverDigest(files)
   assert.equal(JSON.parse(files['package.json']).serverDigest, digest)
   assert.equal(serverDigest(Object.fromEntries(Object.entries(files).reverse())), digest)
   for (const path of ['lib/setup.rb', 'lib/menu.rb', 'package.json']) {
     assert.equal(serverDigest({ ...files, [path]: 'changed' }), digest)
   }
-  for (const path of ['server/control.py', 'lib/engine.rb', 'server/measurements.py', 'server/device_metrics.py',
+  for (const path of ['server/control.py', 'lib/engine.rb', 'server/measurements.py', 'server/device_metrics.py', 'server/router_metrics.py', 'server/router_scenes.py', 'server/home_priority.py', 'server/scene_priority.py', 'server/video_cost.py',
     'lib/core/probe_pipeline.rb', 'lib/core/metrics.rb', 'lib/capabilities/builtins.rb',
     'templates/base.yaml', 'server/compose/Dockerfile']) {
     assert.ok(files[path])
@@ -41,7 +88,15 @@ test('repeated install and conflict protection', t => {
   mkdirSync(env.CLAUDE_CONFIG_DIR)
   skill('install')
   assert.ok(existsSync(join(dest, 'SKILL.md')))
+  assert.ok(existsSync(join(dest, 'references/openclash.md')))
+  assert.ok(existsSync(join(dest, 'references/router.md')))
+  assert.ok(existsSync(join(dest, 'references/tasks.md')))
+  assert.ok(existsSync(join(dest, 'references/routing.md')))
+  assert.ok(existsSync(join(dest, 'references/collector.md')))
   assert.ok(existsSync(join(env.CLAUDE_CONFIG_DIR, 'skills/viawisp/SKILL.md')))
+  assert.ok(existsSync(join(env.CLAUDE_CONFIG_DIR, 'skills/viawisp/references/openclash.md')))
+  assert.ok(existsSync(join(env.CLAUDE_CONFIG_DIR, 'skills/viawisp/references/collector.md')))
+  assert.ok(existsSync(join(env.CLAUDE_CONFIG_DIR, 'skills/viawisp/references/tasks.md')))
   skill('install')
   skill('remove')
   writeFileSync(dest, 'private')
@@ -53,11 +108,19 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   const env = sandbox(t)
   env.RUBYOPT = '-r./test/keychain_stub'
   const key = 'a'.repeat(43)
+  const token = 'b'.repeat(43)
+  const publication = 'proxies:\n  - name: 示例\n    password: private-value\n' +
+    'proxy-groups:\n- name: Proxies\n- name: 家庭测速\n  hidden: true\n- name: 自定义\n  hidden: false\n' +
+    '- {name: YouTube, type: fallback, proxies: [示例]}\n- {name: PS5, type: select, proxies: [DIRECT, 示例]}\n'
   let migrating = true
   const calls = []
   const api = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
+    if (req.url === '/subscriptions/' + token + '.yaml') {
+      assert.equal(req.headers.authorization, undefined)
+      return res.end(publication)
+    }
     assert.equal(req.headers.authorization, 'Bearer ' + key)
     if (migrating) {
       if (req.url === '/api/v2/health') return res.end('{"api":2}')
@@ -69,6 +132,7 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
     if (req.url === '/api/v2/subscriptions' && req.method === 'GET') {
       return res.end(JSON.stringify([{ id: 's', pid: 'p', paused: 0 }]))
     }
+    if (req.url === '/api/v2/subscriptions/s' && req.method === 'GET') return res.end(JSON.stringify({token}))
     if (req.url.endsWith('/missing')) res.writeHead(404)
     res.end(JSON.stringify(req.url.endsWith('/missing') ? { detail: 'not_found', key } : { job: 'abc' }))
   })
@@ -144,6 +208,13 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
     assert.equal((await call('profile_get', args)).isError, true)
   }
   assert.equal(calls.length, 0)
+  const listed = await call('subscription_probe', {id:'s', mode:'list'})
+  assert.deepEqual(listed.structuredContent.result, { nodes: ['示例'], digest: createHash('sha256').update(publication).digest('hex'),
+    visible_groups: ['Proxies', '自定义', 'YouTube', 'PS5'], hidden_group_count: 1, service_groups:{
+      youtube:{type:'fallback',members:1,nodes_only:true,direct:false,first_index:1,node_indices:[1]},
+      ps5:{type:'select',members:2,nodes_only:false,direct:true,first_index:null}
+    } })
+  assert.doesNotMatch(JSON.stringify(listed), /private-value|bbbbbbbb/)
   const failure = await call('profile_get', { id: 'missing' })
   assert.equal(failure.isError, true)
   assert.match(failure.content[0].text, /not_found/)

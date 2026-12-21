@@ -10,9 +10,11 @@ const help = `Viawisp · Agent 订阅管理插件
   viawisp setup --ssh 用户@主机  关联已有服务的 SSH 主机
   viawisp setup --local-only   仅配置本机
   viawisp setup --ask          关闭安装时自动同步
-  viawisp             查看地址、更新订阅、导出 YAML、检查并更新服务端
+  viawisp             管理订阅、更新服务端、管理 OpenClash 采集和查看云端分析
+  viawisp recover     进入本机关联的软路由恢复菜单，无需云端在线
   viawisp uninstall   解除本安装的 Agent 集成，保留订阅与凭证
   viawisp mcp         启动 Agent 的 stdio 服务
+  viawisp mcp --guided  仅提供六个软路由任务工具
 
 首次部署或接入请告诉 Agent，例如「帮我连接已有的订阅服务」。`
 if (action === 'setup') {
@@ -24,23 +26,30 @@ if (action === 'setup') {
     args.length = 1
   }
 }
-if (action === 'pair' && args.length === 2) {
+if (action === 'mcp' && args.length === 2 && args[1] === '--guided') {
+  import('../agent/mcp.mjs')
+} else if (action === 'pair' && args.length === 2) {
   import('../agent/ssh.mjs').then(({pair}) => pair(args[1])).catch(() => {
     console.error('SSH 配对失败或请求过期。请核对账号、指纹及终端权限，再让 Agent 重新发起。')
     process.exitCode = 1
   })
-} else if (args.length > 1 || ![undefined, 'setup', 'uninstall', 'mcp', '--version', '--help', '-h', 'help'].includes(action)) {
+} else if (args.length > 1 || ![undefined, 'setup', 'uninstall', 'recover', 'mcp', '--version', '--help', '-h', 'help'].includes(action)) {
   console.error(help)
   process.exit(2)
 } else if (action === '--version') {
   console.log(require('../package.json').version)
 } else if (action === 'mcp') {
   import('../agent/mcp.mjs')
-} else if (action && !['setup', 'uninstall'].includes(action) || !action && !(process.stdin.isTTY && process.stdout.isTTY)) {
+} else if (!['setup','uninstall'].includes(action) && (!['recover',undefined].includes(action) || !(process.stdin.isTTY && process.stdout.isTTY))) {
   console.log(help)
 } else {
   const env = { ...process.env }
   delete env.PILOT_MENU
+  delete env.VIAWISP_RECOVERY_MENU
+  if (action === 'recover') {
+    env.VIAWISP_RECOVERY_MENU = '1'
+    args.length = 0
+  }
   const result = spawnSync('ruby', [join(__dirname, 'viawisp.rb'), ...args], { stdio: 'inherit', env })
   if (result.error) console.error('请安装 Ruby 2.6 或更高版本。')
   process.exitCode = result.status ?? 1

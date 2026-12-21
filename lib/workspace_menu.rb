@@ -125,9 +125,9 @@ module WorkspaceMenu
         end
         return save_group_change(initial, initial.map { |g| g == old ? spec : g })
       when 4
-        role_idx = menu('选择交给此组的默认规则', ['海外及额外代理域名', '通用 Ai 规则集', '最终匹配 MATCH'])
+        role_idx = menu('选择交给此组的默认规则', ['海外及额外代理域名', '通用 Ai 规则集', '最终匹配 MATCH', 'YouTube 规则集'])
         return unless role_idx
-        role = %w[proxy ai final].fetch(role_idx)
+        role = %w[proxy ai final youtube].fetch(role_idx)
         updated = initial.map do |g|
           roles = Array(g['roles']) - [role]
           roles << role if g == old

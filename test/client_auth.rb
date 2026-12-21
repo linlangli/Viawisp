@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'json'
+require 'digest'
 require 'tmpdir'
 require 'open3'
 require 'pty'
@@ -29,7 +30,17 @@ class ClientAuthTest < Minitest::Test
                  when !role
                    res.status = 401
                    '{"detail":"unauthorized"}'
-                 when req.path == '/api/v2/health' then '{"api":2}'
+                 when req.path == '/api/v2/health' && @business then '{"api":2,"router_metrics":1,"home_priority":1,"scene_priority":1,"scene_layout":1}'
+                 when req.path == '/api/v2/health' then @router ? '{"api":2,"router_metrics":1,"home_priority":1}' : '{"api":2}'
+                 when req.path == '/api/v2/routers' then JSON.generate([@router])
+                 when req.path.end_with?('/priority')
+                   @priority_writes = (@priority_writes || 0) + 1 if req.request_method != 'GET'
+                   JSON.generate(router_id: @router[:router_id], subscription_id: 'daily', enabled: !!@business,
+                                 **(@business ? {business: @business, layout: 'nested'} : {}),
+                                 serving: false, revision: 'a' * 64, windows: 6, eligible: 1, reason: 'ready', published: [],
+                                 top: [{index: 2, latest_at: Time.now.to_i, success: 5, attempts: 5,
+                                        median_ms: 51, p95_ms: 82, jitter_ms: 4}])
+                 when req.path.end_with?('/analysis') then '{"status":"missing","groups":[],"activity":[]}'
                  when req.path == '/api/v2/sources' && role == :operator
                    res.status = 403
                    '{"detail":"admin_required"}'
@@ -117,6 +128,230 @@ class ClientAuthTest < Minitest::Test
       end
     end
     assert_equal [['/api/v2/subscriptions', :admin]], @calls.uniq
+  end
+
+  def test_router_guide_does_not_refresh_or_upgrade
+    login('admin', @admin)
+    File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))
+    @calls.clear
+    @subscriptions = [{id: 'daily', name: '日常', pid: 'default', paused: 0}]
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+      assert r.expect('5. 通过 Agent 接入 OpenClash', 5)
+      w.puts '5'
+      assert r.expect('当前订阅 ID  daily', 5)
+      assert r.expect('按回车继续', 5)
+      w.puts
+      assert r.expect('通过 Agent 接入 OpenClash', 5)
+      w.puts 'q'
+      r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+    end
+    assert_equal [['/api/v2/subscriptions', :admin]], @calls.uniq
+  end
+
+  def test_recovery_menu_pauses_without_contacting_cloud
+    File.write(File.join(@home, 'ruby'), "#!/bin/sh\nexec /usr/bin/ruby -r./test/keychain_stub \"$@\"\n", perm: 0700)
+    @env['PATH'] = "#{@home}:#{ENV.fetch('PATH')}"
+    login('admin', @admin)
+    @calls.clear
+    directory = File.join(@state, 'openclash')
+    Dir.mkdir(directory, 0700)
+    service = Digest::SHA256.hexdigest(JSON.generate(@origin))[0, 24]
+    ssh = {host: 'router.test'}
+    connection = Digest::SHA256.hexdigest(JSON.generate([service, ssh]))[0, 24]
+    record = {version: 1, service: service, ssh: ssh, subscription_id: 'daily'}
+    File.write(File.join(directory, connection + '.json'), JSON.generate(record), perm: 0600)
+    owner = 'a' * 32 + ':' + service + ':daily'
+    File.write(File.join(@home, 'ssh'), <<~RUBY, perm: 0700)
+      #!/usr/bin/ruby
+      require 'json'
+      abort unless ARGV[-2]=='router.test'
+      case ARGV.last.split.last
+      when 'probe' then puts 'running-policy #{owner}'
+      when 'resources' then puts 'aarch64 #{'c' * 64} 1 20 20 60000 1 2 3 80000'
+      when 'recover'
+        abort unless STDIN.gets.strip=='#{owner}' && STDIN.gets.strip=='#{'c' * 64}'
+        STDIN.gets
+        task=JSON.parse(STDIN.gets)
+        abort unless STDIN.read.start_with?("\\x7fELF")
+        file=File.join(Dir.home,'paused')
+        paused=File.exist?(file)
+        backup='b'*24
+        if task['action']=='status'
+          route={kind:'youtube',mode:paused ? 'paused' : 'auto',event:paused ? 'pause' : 'enable',nodes:[1,2],
+                 current:2,expected:2,previous:1,changed_at:0,cooldown_seconds:0}
+          puts JSON.generate(status:'configured',state:'ready',backup:backup,routes:[route])
+        elsif task['action']=='pause' && task['kind']=='youtube'
+          if task['revision']=='d'*24
+            File.write(file,'ok')
+            puts JSON.generate(status:'paused',backup:backup)
+          else
+            puts JSON.generate(status:'ready',backup:backup,revision:'d'*24)
+          end
+        else
+          abort
+        end
+      else
+        abort
+      end
+    RUBY
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__), 'recover') do |r, w, pid|
+      assert r.expect('本地恢复', 8)
+      w.puts '1'
+      assert r.expect('1. 安全暂停', 12)
+      w.puts '1'
+      assert r.expect('选择专用组', 6)
+      w.puts '1'
+      assert r.expect('2. 确认执行', 12)
+      refute File.exist?(File.join(@home, 'paused'))
+      w.puts '2'
+      assert r.expect('状态 paused', 15)
+      r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+    end
+    assert_empty @calls
+    assert File.exist?(File.join(@home, 'paused'))
+  end
+
+  def test_live_node_menu_shows_final_names_and_direct_without_refreshing
+    login('admin', @admin)
+    File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))
+    @calls.clear
+    @subscriptions = [{id: 'daily', name: '日常', pid: 'default', paused: 0}]
+    node = Open3.capture2('node', '-p', 'process.execPath').first.strip
+    File.write(File.join(@home, 'node'), <<~RUBY, perm: 0700)
+      #!/usr/bin/ruby
+      require 'json'
+      exec(#{node.inspect}, *ARGV) unless ARGV.first.to_s.end_with?('/openclash-tui.mjs')
+      request = JSON.parse(STDIN.read)
+      id = 'c' * 24
+      if request['name'] == 'openclash_plan'
+        puts JSON.generate(next:{connections:[{connection_id:id,ssh:{host:'router.test'}}]})
+      else
+        abort unless request['name'] == 'viawisp_status' &&
+                     request['args'] == {'connection_id'=>id,'view'=>'selection','include_names'=>true}
+        puts JSON.generate(protocol:1,outcome:'selection',next:{kind:'done',message:'已核对'},
+                           data:{connection_id:id,subscription_id:'daily',checked_at:100,publication_current:false,
+                                 selections:{youtube:{state:'node',name:'KR04'},ps5:{state:'direct'}}})
+      end
+    RUBY
+    @env['PATH'] = "#{@home}:#{ENV.fetch('PATH')}"
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+      assert r.expect('7. 查看 YouTube 和 PS5 当前节点', 7)
+      w.puts '7'
+      assert r.expect('YouTube  KR04', 7)
+      assert r.expect('PS5  DIRECT（直连）', 7)
+      assert r.expect('按软路由正在使用的订阅快照核对', 5)
+      assert r.expect('按回车继续', 5)
+      w.puts
+      assert r.expect('查看 YouTube 和 PS5 当前节点', 5)
+      w.puts 'q'
+      r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+    end
+    assert_equal [['/api/v2/subscriptions', :admin]], @calls.uniq
+  end
+
+  def test_cloud_menu_needs_no_local_router_record
+    # The SDK filters RUBYOPT for subprocesses. Keep the Keychain stand-in inside the test HOME.
+    File.write(File.join(@home, 'ruby'), "#!/bin/sh\nexec /usr/bin/ruby -r./test/keychain_stub \"$@\"\n", perm: 0700)
+    @env['PATH'] = "#{@home}:#{ENV.fetch('PATH')}"
+    login('admin', @admin)
+    File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))
+    @calls.clear
+    @subscriptions = [{id: 'daily', name: '日常', pid: 'default', paused: 0}]
+    @router = {router_id: 'a' * 32, subscription_id: 'daily', state: 'waiting', last_sample: nil,
+               available_kib: nil, rss_kib: nil, snapshots: nil, delay_nodes: 0}
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+      assert r.expect('6. 查看软路由云端分析', 5)
+      w.puts '6'
+      assert r.expect('1. 查看近 24 小时网页延迟和流量', 8)
+      w.puts '1'
+      assert r.expect('状态 missing', 8)
+      assert r.expect('按回车继续', 5)
+      w.puts
+      assert r.expect('查看软路由云端分析', 5)
+      w.puts 'q'
+      r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+    end
+    assert_equal %w[/api/v2/subscriptions /api/v2/health /api/v2/routers] +
+                 ["/api/v2/routers/#{@router[:router_id]}/analysis"], @calls.map(&:first).uniq
+  end
+
+  def test_home_ranking_preview_cancel_does_not_change_subscription
+    File.write(File.join(@home, 'ruby'), "#!/bin/sh\nexec /usr/bin/ruby -r./test/keychain_stub \"$@\"\n", perm: 0700)
+    @env['PATH'] = "#{@home}:#{ENV.fetch('PATH')}"
+    login('admin', @admin)
+    File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))
+    @subscriptions = [{id: 'daily', name: '日常', pid: 'default', paused: 0, home_priority: {enabled: true, serving: false}}]
+    @router = {router_id: 'a' * 32, subscription_id: 'daily', state: 'healthy', last_sample: Time.now.to_i,
+               available_kib: 100000, rss_kib: 12300, snapshots: 21, delay_nodes: 3}
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+      assert r.expect('当前下载沿用基础分组', 5)
+      assert r.expect('6. 查看软路由云端分析', 5)
+      w.puts '6'
+      assert r.expect('4. 家庭网络排序', 10)
+      w.puts '4'
+      assert r.expect('预览 #2 · 中位 51 ms', 10)
+      assert r.expect('2. 预览开启家庭排序', 5)
+      w.puts '2'
+      assert r.expect('影响此链接的全部客户端', 10)
+      assert r.expect('2. 确认开启家庭排序', 5)
+      w.puts '1'
+      assert r.expect('已取消，订阅未更改', 5)
+      w.puts
+      assert r.expect('查看软路由云端分析', 5)
+      w.puts 'q'
+      r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+    end
+    assert_nil @priority_writes
+  end
+
+  def test_business_menu_preview_and_cancel
+    File.write(File.join(@home, 'ruby'), "#!/bin/sh\nexec /usr/bin/ruby -r./test/keychain_stub \"$@\"\n", perm: 0700)
+    @env['PATH'] = "#{@home}:#{ENV.fetch('PATH')}"
+    login('admin', @admin)
+    File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))
+    @subscriptions = [{id: 'daily', name: '日常', pid: 'default', paused: 0, home_priority: {enabled: true, serving: true},
+                       scene_priority: {ps5: {enabled: true, serving: false}}}]
+    @router = {router_id: 'a' * 32, subscription_id: 'daily', state: 'healthy', last_sample: Time.now.to_i,
+               available_kib: 100000, rss_kib: 12300, snapshots: 21, delay_nodes: 2}
+    report = {enabled: false, supported: true, calibrated: false, batches: 0, measured_at: nil, valid_until: nil,
+              reason: 'passive', top: [], published: []}
+    cost = {multiplier: 0.5, state: 'normal', remaining_mib: 12800, expires_at: Time.now.to_i + 864000,
+            daily_mib: 2560, fetched_at: Time.now.to_i}
+    @business = {youtube: report.merge(cost_aware: true, economy: [{index: 2, cost: cost}]), ps5: report.merge(enabled: true)}
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+      assert r.expect('PS5  已开启 · 暂无专项排名', 5)
+      assert r.expect('6. 查看软路由云端分析', 5)
+      w.puts '6'
+      assert r.expect('4. 家庭网络排序', 10)
+      w.puts '4'
+      assert r.expect('YouTube · 视频优选 · 已关闭 · 纯观察', 10)
+      assert r.expect('家庭测速省流备用 #2 · 0.5 倍 · 余量 12800 MiB', 5)
+      assert r.expect('日均可用约 2560 MiB', 5)
+      assert r.expect('3. 预览开启视频优选', 5)
+      assert r.expect('5. 预览合并业务分组，直接显示节点', 5)
+      w.puts '3'
+      assert r.expect('启用「视频优选」', 10)
+      assert r.expect('2. 确认开启视频优选', 5)
+      w.puts '1'
+      assert r.expect('已取消，订阅未更改', 5)
+      w.puts
+      assert r.expect('查看软路由云端分析', 5)
+      w.puts 'q'
+      r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+    end
+    assert_nil @priority_writes
   end
 
   def test_tui_refresh_waits_for_publication
@@ -249,6 +484,9 @@ class ClientAuthTest < Minitest::Test
     assert_includes guide, '在本机终端执行配对命令'
     assert_includes guide, '创建日常订阅'
     assert_includes wizard(skipped: true, service: "\e[B\r"), '先检查是否已有'
+    router = wizard(skipped: true, service: "\e[B\e[B\r")
+    assert_includes router, 'OpenClash 软路由 my-router'
+    refute_includes router, '空白主机'
     assert_includes wizard(skipped: true, service: "\e[A\r"), '已跳过服务配置'
     refute File.exist?(@file)
   end
@@ -263,6 +501,7 @@ class ClientAuthTest < Minitest::Test
     assert_includes guide, '先预演'
     assert_includes guide, '实际使用的设备和网络'
     assert_includes guide, '基础模式只需在各设备导入同一订阅'
+    assert_includes guide, 'OpenClash 软路由 my-router'
     refute_includes guide, '空白主机'
     assert_equal [['/api/v2/health', :admin]], @calls
     @admin = SecureRandom.urlsafe_base64(32)

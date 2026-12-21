@@ -1,0 +1,169 @@
+# frozen_string_literal: true
+require 'minitest/autorun'
+require 'tmpdir'
+require 'digest'
+require 'fileutils'
+require_relative '../agent/openclash-sync'
+
+class NativeUpdateTest < Minitest::Test
+  class Router < OpenClashSync
+    attr_reader :config, :requested
+    attr_accessor :table
+    def initialize(src, url)
+      super
+      @config = {'config.config_path' => '/etc/openclash/config/home.yaml', 'config.enable' => '1',
+                 'config.auto_update' => '0', 'config.config_update_interval' => '120'}
+    end
+    def read(action, *)
+      raise unless action == 'changes'
+      ''
+    end
+    def get(k)
+      config[k.sub('@config_subscribe[0]', SECTION)]
+    end
+    def running?
+      true
+    end
+    def compatible?
+      true
+    end
+    def scoped_supported?
+      !table.nil?
+    end
+    def check_guards
+      0
+    end
+    def crontab
+      table
+    end
+    def update_crontab(text)
+      self.table = text
+    end
+    def checksum(path)
+      return Digest::SHA256.hexdigest(config.to_s) if path == SETTINGS
+      return @source if path == get('config.config_path')
+      return @source if path == UPDATER
+      super
+    end
+    def batch(lines)
+      lines.each do |line|
+        op, rest = line.split(' ')
+        key, value = rest.sub('openclash.', '').split('=')
+        key = key.sub('@config_subscribe[0]', SECTION)
+        if op == 'set'
+          config[key] = value.delete("'")
+        else
+          config.delete_if { |k, _| k == key || k.start_with?(key + '.') }
+        end
+      end
+    end
+    def system(cmd, arg, **)
+      raise unless cmd == UPDATER
+      @requested = arg
+      true
+    end
+  end
+
+  def setup
+    @dir = Dir.mktmpdir
+    @prior = OpenClashSync.send(:remove_const, :ROOT)
+    OpenClashSync.const_set(:ROOT, File.join(@dir, 'private'))
+    @url = 'https://service.test/subscriptions/' + 't' * 43 + '.yaml'
+    @expected = Digest::SHA256.hexdigest(@url)
+    @router = Router.new(Digest::SHA256.hexdigest('config'), @url)
+    @data = @router.config
+    @backup = 'c' * 24
+  end
+
+  def teardown
+    OpenClashSync.send(:remove_const, :ROOT)
+    OpenClashSync.const_set(:ROOT, @prior)
+    FileUtils.remove_entry_secure(@dir)
+  end
+
+  def plan
+    @router.perform('plan', @expected, nil, nil)
+  end
+
+  def test_refuse_conflicts_and_stale_plans
+    old = plan['stamp']
+    @data['@config_subscribe[1]'] = 'config_subscribe'
+    @data['@config_subscribe[1].address'] = 'other'
+    @data['viawisp_sync'] = 'config_subscribe'
+    @data['viawisp_sync.name'] = 'home'
+    assert_equal 'different', plan['reason']
+    assert_equal 1, plan['others']
+    @data.delete('@config_subscribe[1]')
+    assert_equal 'different', plan['reason']
+    @data['viawisp_sync.address'] = @url
+    @data['viawisp_sync.keyword'] = 'filter'
+    assert_equal 'transformed', plan['reason']
+    @data.delete('viawisp_sync.keyword')
+    assert_equal 'matching', plan['record']
+    assert_equal 'changed', @router.perform('sync', @expected, old, @backup)['reason']
+    refute File.exist?(OpenClashSync::ROOT)
+    assert_nil @router.requested
+  end
+
+  def test_scoped_keeps_other_record_and_restores_only_own_timer
+    @router.table = "5 2 * * * existing\n"
+    @data['@config_subscribe[1]'] = 'config_subscribe'
+    @data['@config_subscribe[1].address'] = 'other'
+    @data['@config_subscribe[1].name'] = 'old'
+    @data['viawisp_sync'] = 'config_subscribe'
+    @data['viawisp_sync.name'] = 'home'
+    @data['viawisp_sync.address'] = @url
+    snapshot = plan
+    assert snapshot['scoped']
+    assert_equal 1, snapshot['others']
+    assert_nil snapshot['reason']
+    before = @data.dup
+    original = File.method(:binread)
+    fake = lambda { |path, *args| path == @data['config.config_path'] ? 'config' : original.call(path, *args) }
+    File.stub(:binread, fake) do
+      result = @router.perform('sync', @expected, snapshot['stamp'], @backup)
+      assert_nil result['reason']
+      assert result['enabled']
+      refute result['global']
+      assert_equal 60, result['minutes']
+      assert_equal before, @data
+      assert_nil @router.requested
+      assert_match(/existing\n\d+ \* \* \* \* .*refresh/, @router.table)
+      path = File.join(OpenClashSync::ROOT, 'refresh')
+      refute_includes File.read(path), @url
+      assert system('sh', '-n', path)
+      reset = @router.perform('reschedule', @expected, result['stamp'], @backup)
+      assert_nil reset['reason']
+      assert_equal @backup, reset['backup']
+      assert_equal 1, @router.table.scan('/refresh').size
+      assert_match(/logger -t viawisp-sync rc=/, @router.table)
+      @router.table += "10 4 * * * user\n"
+      assert_nil @router.perform('unsync', @expected, result['stamp'], @backup)['reason']
+      assert_equal "5 2 * * * existing\n10 4 * * * user\n", @router.table
+      assert_equal before, @data
+    end
+  end
+
+  def test_roundtrip
+    before = @data.dup
+    snapshot = plan
+    assert_equal 'missing', snapshot['record']
+    assert_nil snapshot['reason']
+    original = File.method(:binread)
+    fake = lambda { |path, *args| path == @data['config.config_path'] ? 'config' : original.call(path, *args) }
+    File.stub(:binread, fake) do
+      result = @router.perform('sync', @expected, snapshot['stamp'], @backup)
+      assert_nil result['reason']
+      assert_equal @backup, result['backup']
+      assert_equal 60, result['minutes']
+      assert_equal @data['config.config_path'], @router.requested
+      assert_equal 'matching', result['record']
+      assert_equal true, result['enabled']
+      refute_includes result.to_s, @url
+      assert_equal 0o600, File.stat(File.join(OpenClashSync::ROOT, 'previous.yaml')).mode & 0o777
+      assert_nil @router.perform('unsync', @expected, result['stamp'], @backup)['reason']
+      assert_equal before, @data
+      refute File.exist?(OpenClashSync::ROOT)
+    end
+  end
+end

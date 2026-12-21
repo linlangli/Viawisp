@@ -36,6 +36,22 @@ class Deployment(unittest.TestCase):
         with patch('sys.stdin', io.StringIO(json.dumps({'server/compose/compose.yaml': 'fixture'}))):
             return manage.main("deploy", self.domain)
 
+    def test_inspection_during_upgrade(self):
+        self.deploy()
+        self.volumes = b'viawisp_state\n'
+        (manage.CURRENT / 'package.json').write_text(json.dumps(dict(version="1.2.3-beta.4")))
+        staged = manage.ROOT / 'release-incoming'
+        staged.mkdir()
+        (staged / 'package.json').write_text(json.dumps(dict(serverDigest='d'*64)))
+        self.assertFalse(manage.inspect(self.domain)["maintenance_busy"])
+        with (manage.ROOT / 'lock').open("rb") as lock:
+            manage.fcntl.flock(lock, manage.fcntl.LOCK_EX)
+            state = manage.inspect(self.domain)
+            self.assertEqual(state["active_version"], "1.2.3-beta.4")
+            self.assertTrue(state["maintenance_busy"])
+            self.assertTrue(state["image_ready"])
+            self.assertEqual(state["staged_digest"], "d"*64)
+
     def test_sync_checks_instance_and_previous_release_under_lock(self):
         self.deploy()
         self.volumes = b'viawisp_state\n'
