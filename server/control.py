@@ -1,6 +1,9 @@
 """V2 control plane. V1 remains the sole public download endpoint."""
 import hmac
 import device_metrics
+import router_metrics
+import router_scenes
+import home_priority
 import json
 import os
 import sqlite3
@@ -12,7 +15,7 @@ from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 from cryptography.fernet import Fernet
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
@@ -77,7 +80,7 @@ class Group(Model):
     type: Literal["select", "fallback", "url-test"]
     source: Literal["all", "auto", "ai", "keyword", "selected", "none"]
     include: list[Name] = []
-    roles: list[Literal["proxy", "ai", "final"]] = []
+    roles: list[Literal["proxy", "ai", "final", "youtube"]] = []
     domains: list[Name] = []
     members: list[Name] = []
     keyword: Name | None = None
@@ -230,7 +233,8 @@ class Store(SubscriptionStore):
         self.cipher = Fernet(key)
         super().__init__(directory)
         with closing(self.connect()) as db:
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + router_metrics.SCHEMA + home_priority.SCHEMA)
+            home_priority.install_view(db)
             with db:
                 db.execute("INSERT OR IGNORE INTO control_meta VALUES('key_check',?)",
                            (self.cipher.encrypt(b"pilot-v2"),))
@@ -253,6 +257,7 @@ class Store(SubscriptionStore):
         db.execute("UPDATE bindings SET writing=1 WHERE sid=?", (sid,))
         db.execute("UPDATE subscriptions SET profile=?,updated_at=? WHERE id=?", (body, timestamp(), sid))
         db.execute("UPDATE bindings SET writing=0,summary=? WHERE sid=?", (summary, sid))
+        home_priority.refresh_baseline(self, db, sid, body)
 
 
 def one(db, sql, *args):
@@ -296,6 +301,11 @@ def create_app(store=None, admin=None, operator=None):
         raise ValueError("invalid credentials")
 
     def auth(request: Request, authorization: str = Header("")):
+        # The write-only credential is accepted by exactly one handler.
+        if request.scope.get("endpoint") is router_upload:
+            request.state.admin = False
+            request.state.router = router_metrics.authorize(store, authorization)
+            return
         supplied = authorization.encode()
         request.state.admin = hmac.compare_digest(supplied, f"Bearer {admin}".encode())
         if not request.state.admin and not (operator and hmac.compare_digest(supplied, f"Bearer {operator}".encode())):
@@ -331,7 +341,49 @@ def create_app(store=None, admin=None, operator=None):
     def health():
         with store.transaction(False) as db:
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
-        return {"api": 2, "pending": pending, "server_digest": digest, "device_metrics": 1}
+        return {"api": 2, "pending": pending, "server_digest": digest, "device_metrics": 1,
+                "router_metrics": 1, "router_history": 1, "router_snapshot_names": 1,
+                "router_scenes": 1, "router_observe": 1,
+                "home_priority": 1, "scene_priority": 1, "scene_layout": 1, "video_cost": 1}
+
+    @app.get(base + "/routers/{rid}/priority", dependencies=private)
+    def inspect_priority(rid: router_metrics.RouterId):
+        return home_priority.evaluate(store, rid)
+
+    @app.put(base + "/routers/{rid}/priority", dependencies=private)
+    def change_priority(rid: router_metrics.RouterId, data: home_priority.Change):
+        return home_priority.evaluate(store, rid, data)
+
+    @app.post(base + "/subscriptions/{id}/router-match", dependencies=private)
+    def match_router(id: Id, data: router_metrics.Match):
+        return router_metrics.match(store, id, data)
+
+    @app.post(base + "/router-windows")
+    def router_upload(request: Request, data: router_metrics.Window):
+        return router_metrics.ingest(store, request.state.router, data)
+
+    @app.post(base + "/subscriptions/{id}/routers", dependencies=private)
+    def enroll_router(id: Id, data: router_metrics.Enrollment):
+        return router_metrics.enroll(store, id, data)
+
+    @app.get(base + "/routers", dependencies=private)
+    def router_status():
+        return router_metrics.status(store)
+
+    @app.delete(base + "/routers/{rid}", dependencies=private)
+    def revoke_router(rid: router_metrics.RouterId):
+        return router_metrics.revoke(store, rid)
+
+    @app.get(base + "/routers/{rid}/scenes", dependencies=private)
+    def router_applications(rid: router_metrics.RouterId,
+                            video_node: Annotated[list[router_scenes.Node] | None, Query(max_length=4)] = None):
+        return router_scenes.describe(store, rid, video_node)
+
+    @app.get(base + "/routers/{rid}/analysis", dependencies=private)
+    def router_analysis(rid: router_metrics.RouterId, hours: int = 24, limit: int = 5):
+        if not 1 <= hours <= 168 or not 1 <= limit <= 20:
+            raise HTTPException(422, "invalid_range")
+        return router_metrics.analyze(store, rid, hours, limit)
 
     @app.get(base + "/capabilities", dependencies=private)
     def capabilities():
@@ -481,7 +533,22 @@ def create_app(store=None, admin=None, operator=None):
         with store.transaction(False) as db:
             auto = {r["sid"]: dict(r) for r in db.execute("SELECT * FROM auto_checks")}
             checks = {r["sid"]: dict(r) for r in db.execute("SELECT * FROM ai_checks")}
+            orders = {r["sid"]: {"enabled": True, "serving": bool(r["serving"])}
+                      for r in db.execute("""SELECT sid, body IS NOT NULL AND
+                      expires>=CAST(strftime('%s','now') AS INTEGER) serving FROM home_priority""")}
+            services = {}
+            for sid, kind, published in db.execute("""SELECT c.sid,c.kind,(
+                    SELECT d.published FROM scene_delivery d WHERE d.sid=c.sid
+                    AND d.expires>=CAST(strftime('%s','now') AS INTEGER) ORDER BY d.expires LIMIT 1)
+                    FROM scene_choices c JOIN home_priority h ON h.sid=c.sid"""):
+                orders_now = json.loads(published or "{}")
+                status = dict(enabled=True, serving=bool(orders_now.get(kind)))
+                if kind == "youtube" and orders_now.get("youtube_economy"):
+                    status["economy"] = True
+                services.setdefault(sid, {})[kind] = status
             return [{**dict(r), "summary": json.loads(r["summary"] or "{}"),
+                     **({"home_priority": orders[r["id"]]} if r["id"] in orders else {}),
+                     **({"scene_priority": services[r["id"]]} if r["id"] in services else {}),
                      "ai_monitor": checks.get(r["id"]), "auto_monitor": auto.get(r["id"])} for r in db.execute(
                 """SELECT id,name,paused,updated_at,pid,summary FROM subscriptions
                    LEFT JOIN bindings ON id=sid ORDER BY name""")]
@@ -561,6 +628,7 @@ def create_app(store=None, admin=None, operator=None):
     def rollback(id: Id, data: Rollback):
         with store.transaction() as db:
             row = one(db, "SELECT body,summary FROM versions WHERE sid=? AND version=?", id, data.version)
+            db.execute("DELETE FROM home_priority WHERE sid=?", (id,))
             store.replace(db, id, store.cipher.decrypt(row["body"]).decode(), row["summary"])
             db.execute("UPDATE jobs SET state='cancelled' WHERE sid=? AND state IN ('queued','running')", (id,))
         return {"id": id, "restored": data.version}

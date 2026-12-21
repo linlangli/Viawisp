@@ -26,7 +26,7 @@ module Measurements
   end
 
   def multiplier(name)
-    matches = name.scan(/(?:倍率\s*[:：]?\s*(\d{1,3}(?:\.\d{1,4})?)|(?<![\p{L}\d.])(\d{1,3}(?:\.\d{1,4})?)\s*(?:[xX×](?![a-zA-Z\d])|倍))/)
+    matches = name.scan(/(?:倍率\s*[:：]?\s*(\d{1,3}(?:\.\d{1,4})?)(?![\d.])|(?<![\p{L}\d.])(\d{1,3}(?:\.\d{1,4})?)\s*(?:[xX×](?![a-zA-Z\d])|倍)|(?<![\p{L}\d.])[xX×]\s*(\d{1,3}(?:\.\d{1,4})?)(?![a-zA-Z\d.]))/)
     numbers = matches.flatten.compact.map(&:to_f).uniq
     numbers.first if numbers.length == 1 && numbers.first.positive?
   end

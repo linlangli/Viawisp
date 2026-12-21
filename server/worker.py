@@ -14,6 +14,8 @@ import time
 import uuid
 
 import yaml
+import router_metrics
+import home_priority
 from fastapi import HTTPException
 
 from control import enqueue, one, settings
@@ -194,6 +196,7 @@ def validate(spec):
 def schedule(store):
     now = int(time.time())
     with store.transaction() as db:
+        router_metrics.prune(db, now)
         for row in db.execute("SELECT id,spec FROM profiles WHERE due<=?", (now,)).fetchall():
             hours = json.loads(row["spec"])["interval_hours"]
             if not hours:
@@ -202,6 +205,8 @@ def schedule(store):
                                    (row["id"],)).fetchall():
                 enqueue(db, "refresh", row["id"], link["sid"])
             db.execute("UPDATE profiles SET due=? WHERE id=?", (now + hours * 3600, row["id"]))
+    # Reuse the existing minute tick. No source fetches, jobs or network I/O.
+    home_priority.synchronize(store)
 
 
 def inputs(store, db, job):

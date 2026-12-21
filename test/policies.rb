@@ -59,6 +59,8 @@ class MeasurementsTest < Minitest::Test
     refute Measurements.quota('upload=0; download=0; total=0').key?('remaining_bytes')
     assert_equal 0.5, Measurements.multiplier('JP [0.5x]')
     assert_equal 2, Measurements.multiplier('日本 倍率：2')
+    assert_equal 1.25, Measurements.multiplier('JP x1.25')
+    assert_equal 3, Measurements.multiplier('JP ×3')
     assert_nil Measurements.multiplier('JP 1920x1080')
     assert_nil Measurements.multiplier('JP 1x 2x')
   end
@@ -108,6 +110,21 @@ class PolicyTest < Minitest::Test
     File.write(group_path, '[]')
     assert_empty custom_groups
     assert_equal 'MATCH,REJECT', configured_rules.last
+  end
+
+  def test_optional_youtube_role_and_psn_suffixes
+    original = configured_rules(default_groups)
+    assert_includes original, 'RULE-SET,youtube_domain,Proxies'
+    common = {'type' => 'select', 'source' => 'all', 'include' => %w[自动切换 DIRECT]}
+    specs = default_groups + [common.merge('name' => 'YouTube', 'roles' => ['youtube'], 'domains' => []),
+                              common.merge('name' => 'PS5', 'domains' => %w[playstation.net playstation.com sonyentertainmentnetwork.com])]
+    assert_equal %w[自动切换 DIRECT A], compile_groups(specs, %w[A], []).last['proxies']
+    rules = configured_rules(specs)
+    assert_includes rules, 'RULE-SET,youtube_domain,YouTube'
+    assert_includes rules, 'DOMAIN-SUFFIX,playstation.net,PS5'
+    assert_equal original, rules.reject { |r| r.end_with?(',PS5') }.map { |r| r.sub(/,YouTube$/, ',Proxies') }
+    specs.last['roles'] = ['youtube']
+    assert_raises(RuntimeError) { validate_groups(specs) }
   end
 
   def test_dynamic_members_and_default_routes

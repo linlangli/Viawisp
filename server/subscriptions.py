@@ -129,7 +129,11 @@ class SubscriptionStore:
 
     def download(self, token):
         with closing(self.connect()) as db:
-            entry = db.execute("SELECT profile FROM subscriptions WHERE token = ? AND paused = 0", (token,)).fetchone()
+            # The standalone v1 download service may share a managed v2 database.
+            managed = db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='served_subscriptions'").fetchone()
+            query = ("SELECT profile FROM served_subscriptions WHERE token=? AND paused=0" if managed else
+                     "SELECT profile FROM subscriptions WHERE token=? AND paused=0")
+            entry = db.execute(query, (token,)).fetchone()
         if entry is None:
             raise RequestError(404)
         return entry["profile"]

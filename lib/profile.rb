@@ -7,6 +7,7 @@ module PilotProfile
 
   def configured_rules(specs = custom_groups)
     proxy = rule_target(specs, 'proxy')
+    youtube = rule_target(specs, 'youtube', proxy)
     explicit_rules = domain_overrides.sort_by { |r| [r['kind'] == 'DOMAIN-KEYWORD' ? 1 : 0, -r['value'].length] }.map do |r|
       [r['kind'], r['value'], r['target']].join(',')
     end
@@ -16,7 +17,7 @@ module PilotProfile
       "RULE-SET,#{provider},DIRECT#{suffix}"
     end
     overseas = %w[github_domain youtube_domain google_domain microsoft_domain apple_domain tiktok_domain telegram_domain netflix_domain bahamut_domain disney_domain hbomax_domain spotify_domain steam_domain paypal_domain google_ip telegram_ip netflix_ip apple_ip gfw].map do |provider|
-      "RULE-SET,#{provider},#{proxy}"
+      "RULE-SET,#{provider},#{provider == 'youtube_domain' ? youtube : proxy}"
     end
     custom = specs.flat_map { |g| g.fetch('domains').map { |d| [d, g.fetch('name')] } }
     custom.sort_by! { |domain, _| -domain.length }
@@ -60,9 +61,9 @@ module PilotProfile
     default_groups + (File.file?(legacy) ? JSON.parse(File.read(legacy)) : [])
   end
 
-  def rule_target(specs, role)
+  def rule_target(specs, role, fallback = 'REJECT')
     group = specs.find { |g| Array(g['roles']).include?(role) }
-    group ? group.fetch('name') : 'REJECT'
+    group ? group.fetch('name') : fallback
   end
 
   def validate_groups(groups)
@@ -78,7 +79,7 @@ module PilotProfile
       raise '请输入节点关键字' if g['source'] == 'keyword' && g['keyword'].to_s.empty?
       raise '至少选择一个成员' if g['source'] == 'selected' && Array(g['members']).empty?
       assigned = Array(g['roles'])
-      raise '默认规则归属重复或未知' unless (assigned - %w[proxy ai final]).empty? && (roles & assigned).empty?
+      raise '默认规则归属重复或未知' unless (assigned - %w[proxy ai final youtube]).empty? && (roles & assigned).empty? && assigned.uniq == assigned
       roles.concat(assigned)
       if g['check']
         check = g.fetch('check')

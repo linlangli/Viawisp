@@ -99,7 +99,7 @@ def unpack(store, row):
 
 def save(store, sid, device, network, data):
     key = (sid, device, network)
-    query = "SELECT profile,pid FROM subscriptions JOIN bindings ON sid=id WHERE id=? AND paused=0"
+    query = "SELECT profile,pid FROM served_subscriptions JOIN bindings ON sid=id WHERE id=? AND paused=0"
     with store.transaction(False) as db:
         row = db.execute(query, (sid,)).fetchone()
     if not row:
@@ -174,7 +174,7 @@ def save(store, sid, device, network, data):
 def read(store, sid, device, network, *, ranking=False):
     now = int(time.time())
     with store.transaction(False) as db:
-        row = db.execute("""SELECT measured,payload,profile,paused FROM device_reports JOIN subscriptions ON sid=id
+        row = db.execute("""SELECT measured,payload,profile,paused FROM device_reports JOIN served_subscriptions ON sid=id
                             WHERE sid=? AND device=? AND network=? AND measured>=?""",
                          (sid, device, network, now - WINDOW)).fetchone()
     result = dict(origin="device", usage="user_experience", device=device, network=network, nodes=[], current=False,

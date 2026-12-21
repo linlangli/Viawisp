@@ -10,6 +10,13 @@ from tempfile import TemporaryDirectory, NamedTemporaryFile
 from cryptography.fernet import Fernet
 
 
+def router_credentials(db):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='router_agents'").fetchone():
+        return set()
+    return set(db.execute("""SELECT a.id,a.sid,b.pid,a.token_hash FROM router_agents a
+                             JOIN bindings b ON b.sid=a.sid WHERE a.token_hash IS NOT NULL"""))
+
+
 def snapshot(directory, key, stream, restore=False):
     live = Path(directory) / "subscriptions.sqlite3"
     with TemporaryDirectory() as folder:
@@ -30,6 +37,8 @@ def snapshot(directory, key, stream, restore=False):
                 links = "SELECT id,token FROM subscriptions"
                 if set(db.execute(links)) != set(copy.execute(links)):
                     raise ValueError("links_changed")
+                if router_credentials(db) != router_credentials(copy):
+                    raise ValueError("router_credentials_changed")
                 copy.backup(db)
             else:
                 with path.open("rb") as source:

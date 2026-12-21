@@ -280,6 +280,13 @@ class Migration(unittest.TestCase):
         preset = self.call("POST", "/profiles/validate", dict(self.spec, groups="basic"))
         self.assertEqual(spec, preset)
         self.assertEqual([g["name"] for g in spec["groups"]], ["Proxies", "自动切换", "Ai", "Final"])
+        add = [dict(name="YouTube", type="select", source="all", roles=["youtube"], include=["自动切换"]),
+               dict(name="PS5", type="select", source="all", domains=["playstation.net"], include=["自动切换"])]
+        extended = self.call("POST", "/profiles/validate", dict(spec, groups=spec["groups"] + add))
+        self.assertEqual(extended["groups"][-2]["roles"], ["youtube"])
+        self.assertEqual(extended["groups"][-1]["domains"], ["playstation.net"])
+        add[-1]["roles"] = ["youtube"]
+        self.call("POST", "/profiles/validate", dict(spec, groups=spec["groups"] + add), 422)
         self.assertEqual(self.call("PUT", path, dict(self.spec, ai_monitor=True))["groups"], spec["groups"])
         self.call("POST", "/profiles/validate", dict(self.spec, auto_monitor="自动切换"), 422)
         custom = [dict(name="custom", type="select", source="all")]
