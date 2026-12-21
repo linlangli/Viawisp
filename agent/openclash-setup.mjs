@@ -1,3 +1,4 @@
+import { sceneKinds } from './catalog.mjs'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
@@ -194,7 +195,7 @@ export function openClashWorkflow({ run, inspect = inspectOpenClash, home = home
     if (action === 'selection') {
       if (!live.selections || !live.checked_at) return blocked('selection_unavailable','未能核实当前分组选择，请检查本机插件和内核。')
       const selections = {}
-      for (const kind of ['youtube','ps5']) {
+      for (const kind of sceneKinds) {
         const item = live.selections[kind]
         if (item.state !== 'node') {
           selections[kind] = {state:item.state}

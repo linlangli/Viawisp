@@ -131,6 +131,11 @@ async function call(name,args={}) {
 const confirm=plan=>call(plan.next.tool,{...plan.next.arguments,confirm:true})
 try {
   assert.ok((await call('auth_migrate')).admin)
+  const localCatalog=await call('capability_catalog')
+  assert.deepEqual(await call('capability_catalog',{origin:'server'}),localCatalog)
+  assert.deepEqual(await call('capability_scenes',{origin:'server'}),localCatalog.scenes)
+  const game=await call('capability_scene',{id:'ps5',origin:'server'})
+  assert.deepEqual(game.capabilities.find(c=>c.id==='udp_echo').origins,['router'])
   const discovery=await call('viawisp_discover')
   assert.equal(discovery.data.connections.length,0)
   assert.equal(discovery.data.capabilities.observe,true)

@@ -7,8 +7,10 @@ import re
 import router_scenes as scenes
 import video_cost as vc
 
-GROUPS = {"youtube": ("YouTube", "视频优选"), "ps5": ("PS5", "游戏优选")}
-DEFAULT = "自动切换"
+from extensions import BUSINESS, SCENES, bind
+
+GROUPS = {k: (s["group"], s["preferred"]) for k, s in BUSINESS.items()}
+DEFAULT = SCENES["home"]["group"]
 BLOCKED = {"changed", "unverified", "manual", "probe_failed", "warming"}
 PSN = ("playstation.net", "playstation.com", "sonyentertainmentnetwork.com")
 
@@ -120,6 +122,22 @@ def game_order(batch):
     return rows, "no_qualified_node"
 
 
+def video_batches(scene, batches, report):
+    report.update(height=scene["height"], streams=scene["streams"])
+    if len(batches) < 2:
+        return [], "need_second_run"
+    return video_order(batches)
+
+
+def game_batches(scene, batches, report):
+    # A game sample already contains three paired 100-packet rounds.
+    report["batches"] = 1
+    return game_order(batches[0])
+
+
+ORDERS = bind(video=video_batches, udp=game_batches)
+
+
 def assess(kind, history, now, mapping, dest, allowed):
     """Return sanitized metrics and the private scope used to bind PS5 consent."""
     report = dict(top=[], batches=0, measured_at=None, valid_until=None, reason="missing")
@@ -139,15 +157,8 @@ def assess(kind, history, now, mapping, dest, allowed):
     if not batches:
         return report, None
     report.update(batches=len(batches), measured_at=batches[0]["measured_at"])
-    if kind == "youtube":
-        report.update(height=scene["height"], streams=scene["streams"])
-        if len(batches) < 2:
-            return dict(report, reason="need_second_run"), None
-        rows, failure = video_order(batches)
-    else:
-        batches = batches[:1]  # A game sample already contains three paired 100-packet rounds.
-        report["batches"] = 1
-        rows, failure = game_order(batches[0])
+    rows, failure = ORDERS[kind](scene, batches, report)
+    batches = batches[:report["batches"]]
     if not rows:
         return dict(report, reason=failure), None
     for row in rows:

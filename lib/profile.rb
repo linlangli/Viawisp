@@ -1,6 +1,10 @@
 # frozen_string_literal: true
 
+require_relative 'core/extensions'
+
 module PilotProfile
+  # The registry selects an existing list. Its order belongs to the ranker.
+  SOURCES = ExtensionCatalog::BUILTIN.sources
   STRATEGIES = {'fallback' => '故障切换 · 按顺序使用首个可用节点',
                 'url-test' => '自动测速 · 优先低延迟节点',
                 'select' => '手动选择 · 在 ClashX 中切换节点'}.freeze
@@ -75,7 +79,7 @@ module PilotProfile
       raise '组名已占用或含有逗号、控制字符，请使用其他名称（例如「我的 AI」）' if name.strip.empty? || name.match?(/[,[:cntrl:]]/) || names.include?(name.downcase)
       names << name.downcase
       raise '不支持的策略' unless STRATEGIES.key?(g['type'])
-      raise '请选择成员来源' unless %w[all auto ai keyword selected none].include?(g['source'])
+      raise '请选择成员来源' unless SOURCES.key?(g['source']) || %w[keyword selected none].include?(g['source'])
       raise '请输入节点关键字' if g['source'] == 'keyword' && g['keyword'].to_s.empty?
       raise '至少选择一个成员' if g['source'] == 'selected' && Array(g['members']).empty?
       assigned = Array(g['roles'])
@@ -123,9 +127,9 @@ module PilotProfile
   end
 
   def source_members(g, normal, ai, automatic)
-    case g['source']
+    case SOURCES.fetch(g['source'], g['source'])
     when 'none' then []
-    when 'all' then normal
+    when 'url_test' then normal
     when 'auto' then automatic
     when 'ai' then ai
     when 'keyword' then normal.select { |n| plain_node(n).downcase.include?(g.fetch('keyword').downcase) }

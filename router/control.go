@@ -179,7 +179,7 @@ func (m manager) control(c command, now int64) result {
 		if p.ID == "" {
 			return blocked("storage")
 		}
-		for _, k := range []string{"youtube", "ps5"} {
+		for _, k := range sceneKinds {
 			if nodes := p.Options.nodes(k); len(nodes) > 0 {
 				// "paused" also prevents older agents from starting UDP probes.
 				p.Routes = append(p.Routes, routeState{Kind: k, Scope: alias(m.salt, k, encode(p.Options)+p.ID), Current: nodes[0], Mode: "paused", Event: "prepared"})

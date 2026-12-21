@@ -9,6 +9,7 @@ from pydantic import Field, model_validator
 
 from device_metrics import Digest, Millis, Strict
 import video_cost as vc
+from extensions import BUSINESS, BusinessKind, bind
 
 Node = Annotated[int, Field(ge=1, le=2000)]
 Packet = Annotated[int, Field(ge=1, le=2000)] | None
@@ -34,7 +35,7 @@ class Sample(Strict):
 
 
 class Scene(Strict):
-    kind: Literal["youtube", "ps5"]
+    kind: BusinessKind
     scope: Digest
     mode: Literal["observe", "auto", "paused"]
     current: Node
@@ -48,7 +49,7 @@ class Scene(Strict):
 
     @model_validator(mode="after")
     def paired(self):
-        video = self.kind == "youtube"
+        video = BUSINESS[self.kind]["adapter"] == "video"
         if (self.current not in self.nodes or len(set(self.nodes)) != len(self.nodes) or
                 video != (self.height is not None) or video != (self.streams is not None) or
                 bool(self.samples) != bool(self.measured_at)):
@@ -113,9 +114,55 @@ def route_phase(scene):
     return "fixed"
 
 
+def video_scores(rows, current, costs):
+    scores = {i: video_score(s["video"]) for i, s in rows.items()}
+    current_passes = scores[current]["eligible"]
+    for i, score in scores.items():
+        if costs and i in costs:
+            score["cost"] = costs[i]
+            if costs[i]["state"] in vc.UNUSABLE:
+                score["eligible"] = False
+    order = sorted(scores, key=lambda i: (not scores[i]["eligible"],
+                   vc.priority(scores[i]["cost"]) if "cost" in scores[i] else (),
+                   scores[i]["waiting_ms"],
+                   -scores[i]["quality_pct"], scores[i]["startup_ms"], -scores[i]["buffer_ms"], i))
+    return scores, order, current_passes
+
+
+def game_scores(rows, current, costs):
+    scores = {i: path(s["udp"]) for i, s in rows.items()}
+    order = sorted(scores, key=lambda i: game_key(scores[i], i))
+    return scores, order, scores[current]["eligible"]
+
+
+def video_switch(result, rows, batches, scores, current, current_passes, passed):
+    if any(s["dropped_pct"] > 2 for s in scores.values()):
+        return dict(result, reason="decoder_limited")
+    # The router independently verifies two playback failures on the
+    # current path. A billing change alone cannot authorize a live switch.
+    if current_passes:
+        return dict(result, reason="current_ok")
+    if len(batches) < 2:
+        return dict(result, reason="need_second_run")
+    previous = {s["node"]: video_score(s["video"]) for s in batches[1]["samples"]}
+    if previous[current]["eligible"] or any(s["dropped_pct"] > 2 for s in previous.values()):
+        return dict(result, reason="unstable")
+    better = [i for i in passed if previous[i]["eligible"]]
+    return dict(result, suggested=better[0] if better else None, reason="improved" if better else "margin")
+
+
+def game_switch(result, rows, batches, scores, current, current_passes, passed):
+    better = [i for i in passed if i != current and improves(scores[i], scores[current]) and
+              all(improves(path([new]), path([old])) for new, old in
+                  zip(rows[i]["udp"][-2:], rows[current]["udp"][-2:]))]
+    return dict(result, suggested=better[0] if better else None, reason="improved" if better else "margin")
+
+
+RANKERS = bind(video=(video_scores, video_switch), udp=(game_scores, game_switch))
+
+
 def compare(scene, batches, costs=None):
     """A failed experiment is not a failed node. Require simultaneous peer measurements."""
-    video = scene["kind"] == "youtube"
     result = dict(kind=scene["kind"], mode=scene["mode"], current=scene["current"], nodes=scene["nodes"],
                   phase=route_phase(scene), auto_enabled=scene["mode"] == "auto",
                   height=scene.get("height"), streams=scene.get("streams"), guard=scene["guard"],
@@ -125,44 +172,14 @@ def compare(scene, batches, costs=None):
         return result
     current = scene["current"]
     rows = {s["node"]: s for s in batches[0]["samples"]}
-    if video:
-        scores = {i: video_score(s["video"]) for i, s in rows.items()}
-        current_passes = scores[current]["eligible"]
-        for i, score in scores.items():
-            if costs and i in costs:
-                score["cost"] = costs[i]
-                if costs[i]["state"] in vc.UNUSABLE:
-                    score["eligible"] = False
-        order = sorted(scores, key=lambda i: (not scores[i]["eligible"],
-                       vc.priority(scores[i]["cost"]) if "cost" in scores[i] else (),
-                       scores[i]["waiting_ms"],
-                       -scores[i]["quality_pct"], scores[i]["startup_ms"], -scores[i]["buffer_ms"], i))
-    else:
-        scores = {i: path(s["udp"]) for i, s in rows.items()}
-        order = sorted(scores, key=lambda i: game_key(scores[i], i))
+    score, suggest = RANKERS[scene["kind"]]
+    scores, order, current_passes = score(rows, current, costs)
     result["ranking"] = [dict(source_index=i, **scores[i]) for i in order]
     passed = [i for i in order if scores[i]["eligible"]]
     if not passed:
         return dict(result, reason="no_qualified_node")
     result["best"] = passed[0]
-    if video:
-        if any(s["dropped_pct"] > 2 for s in scores.values()):
-            return dict(result, reason="decoder_limited")
-        # The router independently verifies two playback failures on the
-        # current path. A billing change alone cannot authorize a live switch.
-        if current_passes:
-            return dict(result, reason="current_ok")
-        if len(batches) < 2:
-            return dict(result, reason="need_second_run")
-        previous = {s["node"]: video_score(s["video"]) for s in batches[1]["samples"]}
-        if previous[current]["eligible"] or any(s["dropped_pct"] > 2 for s in previous.values()):
-            return dict(result, reason="unstable")
-        better = [i for i in passed if previous[i]["eligible"]]
-    else:
-        better = [i for i in passed if i != current and improves(scores[i], scores[current]) and
-                  all(improves(path([new]), path([old])) for new, old in
-                      zip(rows[i]["udp"][-2:], rows[current]["udp"][-2:]))]
-    return dict(result, suggested=better[0] if better else None, reason="improved" if better else "margin")
+    return suggest(result, rows, batches, scores, current, current_passes, passed)
 
 
 def paired_batches(scene, history, now):

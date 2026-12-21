@@ -4,6 +4,7 @@ import device_metrics
 import router_metrics
 import router_scenes
 import home_priority
+from extensions import SCENES
 import json
 import os
 import sqlite3
@@ -89,10 +90,14 @@ class Group(Model):
 
 def basic_groups():
     # Persist expanded groups so agents can inspect and edit one group at a time.
+    def group(scene, **kwargs):
+        return Group(name=scene["group"], type=scene["group_type"], source=scene["source"], **kwargs)
+
+    basic = SCENES["basic"]
     return [
-        Group(name="Proxies", type="select", source="all", include=["自动切换"], roles=["proxy"]),
-        Group(name="自动切换", type="url-test", source="all", check={"tolerance": 50}),
-        Group(name="Ai", type="fallback", source="ai", roles=["ai"]),
+        Group(name="Proxies", type="select", source="all", include=[basic["group"]], roles=["proxy"]),
+        group(basic, check={"tolerance": 50}),
+        group(SCENES["ai"], roles=["ai"]),
         Group(name="Final", type="select", source="none", include=["Proxies", "DIRECT"], roles=["final"]),
     ]
 
@@ -341,7 +346,7 @@ def create_app(store=None, admin=None, operator=None):
     def health():
         with store.transaction(False) as db:
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
-        return {"api": 2, "pending": pending, "server_digest": digest, "device_metrics": 1,
+        return {"api": 2, "pending": pending, "server_digest": digest, "device_metrics": 1, "extension_catalog": 1,
                 "router_metrics": 1, "router_history": 1, "router_snapshot_names": 1,
                 "router_scenes": 1, "router_observe": 1,
                 "home_priority": 1, "scene_priority": 1, "scene_layout": 1, "video_cost": 1}
@@ -384,6 +389,11 @@ def create_app(store=None, admin=None, operator=None):
         if not 1 <= hours <= 168 or not 1 <= limit <= 20:
             raise HTTPException(422, "invalid_range")
         return router_metrics.analyze(store, rid, hours, limit)
+
+    @app.get(base + "/extensions", dependencies=private)
+    def extensions():
+        from worker import extension_catalog
+        return extension_catalog()
 
     @app.get(base + "/capabilities", dependencies=private)
     def capabilities():

@@ -1,0 +1,349 @@
+{
+  "version": 1,
+  "capabilities": [
+    {
+      "id": "network",
+      "adapter": "engine",
+      "scope": "node",
+      "origins": [
+        "server",
+        "device"
+      ],
+      "cost": "standard",
+      "types": {
+        "network.available": "boolean",
+        "network.median_ms": "number",
+        "network.jitter_ms": "number",
+        "network.successes": "number",
+        "network.success_percent": "number"
+      }
+    },
+    {
+      "id": "secondary",
+      "adapter": "engine",
+      "scope": "node",
+      "origins": [
+        "server",
+        "device"
+      ],
+      "cost": "standard",
+      "types": {
+        "network.secondary_ms": "number",
+        "network.secondary_available": "boolean"
+      }
+    },
+    {
+      "id": "chatgpt",
+      "adapter": "engine",
+      "scope": "node",
+      "origins": [
+        "server",
+        "device"
+      ],
+      "cost": "standard",
+      "types": {
+        "chatgpt.available": "boolean",
+        "chatgpt.successes": "number",
+        "chatgpt.median_ms": "number",
+        "chatgpt.success_percent": "number"
+      }
+    },
+    {
+      "id": "exit",
+      "adapter": "engine",
+      "scope": "node",
+      "origins": [
+        "server",
+        "device"
+      ],
+      "cost": "standard",
+      "types": {
+        "ip.exit_id": "string",
+        "ip.country": "string",
+        "ip.purity": "number",
+        "ip.flags.tor": "boolean",
+        "ip.flags.vpn": "boolean",
+        "ip.flags.proxy": "boolean",
+        "ip.flags.anonymous": "boolean",
+        "ip.ippure_risk": "number",
+        "ip.proxycheck_risk": "number"
+      }
+    },
+    {
+      "id": "purity",
+      "adapter": "engine",
+      "scope": "exit_ip",
+      "origins": [
+        "server",
+        "device"
+      ],
+      "cost": "standard",
+      "types": {
+        "ip.purity": "number",
+        "ip.country": "string"
+      }
+    },
+    {
+      "id": "quota",
+      "adapter": "engine",
+      "scope": "provider",
+      "origins": [
+        "server",
+        "device"
+      ],
+      "cost": "standard",
+      "types": {
+        "provider.total_bytes": "number",
+        "provider.remaining_bytes": "number",
+        "provider.remaining_percent": "number",
+        "provider.expires_at": "number",
+        "provider.seconds_to_expiry": "number"
+      }
+    },
+    {
+      "id": "multiplier",
+      "adapter": "engine",
+      "scope": "node",
+      "origins": [
+        "server",
+        "device"
+      ],
+      "cost": "standard",
+      "types": {
+        "provider.multiplier": "number"
+      }
+    },
+    {
+      "id": "history",
+      "adapter": "engine",
+      "scope": "node",
+      "origins": [
+        "server"
+      ],
+      "cost": "standard",
+      "types": {
+        "history.online_percent": "number"
+      }
+    },
+    {
+      "id": "source",
+      "adapter": "engine",
+      "scope": "provider",
+      "origins": [
+        "server",
+        "device"
+      ],
+      "cost": "standard",
+      "types": {
+        "provider.state": "string"
+      }
+    },
+    {
+      "id": "download",
+      "adapter": "engine",
+      "scope": "node",
+      "origins": [
+        "device"
+      ],
+      "cost": "high",
+      "types": {
+        "download.mbps": "number",
+        "download.first_byte_ms": "number",
+        "download.total_ms": "number"
+      }
+    },
+    {
+      "id": "youtube",
+      "adapter": "engine",
+      "scope": "node",
+      "origins": [
+        "device"
+      ],
+      "cost": "high",
+      "types": {
+        "youtube.resolution": "string",
+        "youtube.stalls": "number",
+        "youtube.startup_ms": "number",
+        "youtube.dropped_frames": "number",
+        "youtube.buffering_ms": "number"
+      }
+    },
+    {
+      "id": "both",
+      "adapter": "engine",
+      "scope": "node",
+      "origins": [
+        "device"
+      ],
+      "cost": "high",
+      "types": {
+        "download.mbps": "number",
+        "download.first_byte_ms": "number",
+        "download.total_ms": "number",
+        "youtube.resolution": "string",
+        "youtube.stalls": "number",
+        "youtube.startup_ms": "number",
+        "youtube.dropped_frames": "number",
+        "youtube.buffering_ms": "number"
+      }
+    },
+    {
+      "id": "client_http",
+      "adapter": "url_test",
+      "scope": "node",
+      "origins": [
+        "client"
+      ],
+      "cost": "standard",
+      "types": {
+        "client_http.delay_ms": "number"
+      }
+    },
+    {
+      "id": "home_http",
+      "adapter": "http_history",
+      "scope": "node",
+      "origins": [
+        "router"
+      ],
+      "cost": "standard",
+      "types": {
+        "home_http.median_ms": "number",
+        "home_http.p95_ms": "number",
+        "home_http.jitter_ms": "number",
+        "home_http.success": "number",
+        "home_http.attempts": "number"
+      }
+    },
+    {
+      "id": "playback",
+      "adapter": "video",
+      "scope": "node",
+      "origins": [
+        "device"
+      ],
+      "cost": "high",
+      "types": {
+        "playback.startup_ms": "number",
+        "playback.duration_ms": "number",
+        "playback.played_ms": "number",
+        "playback.quality_pct": "number",
+        "playback.stalls": "number",
+        "playback.waiting_ms": "number",
+        "playback.buffer_ms": "number",
+        "playback.dropped_pct": "number",
+        "playback.media_kbps": "number"
+      }
+    },
+    {
+      "id": "udp_echo",
+      "adapter": "udp",
+      "scope": "node",
+      "origins": [
+        "router"
+      ],
+      "cost": "standard",
+      "types": {
+        "udp_echo.loss_pct": "number",
+        "udp_echo.p95_ms": "number",
+        "udp_echo.median_ms": "number",
+        "udp_echo.jitter_p95_ms": "number",
+        "udp_echo.packets": "number"
+      }
+    }
+  ],
+  "scenes": [
+    {
+      "id": "basic",
+      "name": "设备自动切换",
+      "adapter": "url_test",
+      "requires": [
+        "client_http"
+      ],
+      "optional": [],
+      "execution": "client",
+      "source": "all",
+      "group": "自动切换",
+      "group_type": "url-test"
+    },
+    {
+      "id": "auto",
+      "name": "服务端综合优选",
+      "adapter": "auto",
+      "requires": [
+        "network"
+      ],
+      "optional": [
+        "secondary",
+        "history",
+        "exit"
+      ],
+      "execution": "server",
+      "source": "auto",
+      "group": "自动切换",
+      "group_type": "fallback"
+    },
+    {
+      "id": "ai",
+      "name": "AI 优选",
+      "adapter": "ai",
+      "requires": [
+        "network",
+        "chatgpt"
+      ],
+      "optional": [
+        "exit",
+        "purity"
+      ],
+      "execution": "server",
+      "source": "ai",
+      "group": "Ai",
+      "group_type": "fallback"
+    },
+    {
+      "id": "home",
+      "name": "家庭网络排序",
+      "adapter": "home",
+      "requires": [
+        "home_http"
+      ],
+      "optional": [],
+      "execution": "server",
+      "group": "自动切换",
+      "preferred": "家庭测速",
+      "group_type": "fallback"
+    },
+    {
+      "id": "youtube",
+      "name": "YouTube",
+      "adapter": "video",
+      "requires": [
+        "playback"
+      ],
+      "optional": [
+        "quota",
+        "multiplier",
+        "home_http"
+      ],
+      "execution": "router",
+      "group": "YouTube",
+      "preferred": "视频优选",
+      "router_group": "Viawisp-YouTube",
+      "group_type": "fallback"
+    },
+    {
+      "id": "ps5",
+      "name": "PS5",
+      "adapter": "udp",
+      "requires": [
+        "udp_echo"
+      ],
+      "optional": [],
+      "execution": "router",
+      "group": "PS5",
+      "preferred": "游戏优选",
+      "router_group": "Viawisp-PS5",
+      "group_type": "fallback"
+    }
+  ]
+}

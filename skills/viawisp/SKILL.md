@@ -116,6 +116,8 @@ ranking:
 
 ## 能力发现和命名策略
 
+- 完整版 MCP 可用 capability_scenes 列出场景，capability_scene 传 id 查看必需、可选能力和各自的采集位置，capability_catalog 查看完整目录。origin=local 读取安装包，origin=server 读取服务端随包声明的跨端能力。doctor 返回 extension_catalog=1 时支持服务端查询。旧服务仍可用 capability_list 查看原有采集能力。不要把本机目录当作线上已支持的功能。
+- 目录只说明实现支持。检查用户是否启用、实测是否新鲜、是否实际下发时，仍按任务协议查询对应状态。场景 youtube 依赖 playback，单节点能力 youtube 的测试不可替代专项实播。目录中外部采集项不直接用作 profile.strategies 的指标。单纯查询目录不会触发测量、修改配置或授权切换。
 - 编写服务端自定义策略前，用 capability_list 传 origin=server 确认实际能力，再用 capability_describe 传 origin=server 和 id 查询指标类型。local 为本机安装包目录。旧服务器返回 404 时说明升级需求，不推测支持情况。设备端下载、视频指标不能直接用于服务端评分。
 - 在 profile.strategies 中以短 ID 定义命名策略，目标 groups 项增加 strategy 引用。同一策略可以跨组复用。保留已有 source 的候选范围、include 和其他组。未要求更改算法时不主动绑定。例子如下。
 

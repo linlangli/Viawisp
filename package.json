@@ -12,6 +12,8 @@
     "lib/engine.rb",
     "lib/capabilities/builtins.rb",
     "lib/capabilities/exit.rb",
+    "lib/core/extensions.rb",
+    "router/catalog.json",
     "lib/core/metrics.rb",
     "lib/core/node_identity.rb",
     "lib/core/probe_pipeline.rb",

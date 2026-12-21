@@ -14,6 +14,7 @@ RUN set -eu; case "$TARGETARCH" in \
 COPY package.json ./
 COPY bin/viawisp.rb bin/
 COPY lib/ lib/
+COPY router/catalog.json router/
 COPY templates/base.yaml templates/
 COPY server/*.py server/
 WORKDIR /app/server

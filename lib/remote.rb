@@ -1,9 +1,12 @@
 # frozen_string_literal: true
 
 require_relative 'device_probe'
+require_relative 'core/extensions'
 
 class PilotRemote < PilotMenu
   include DeviceProbe
+  BUSINESS = ExtensionCatalog::BUILTIN.business
+  BUSINESS_NAMES = BUSINESS.transform_values { |row| row.fetch('group') }.freeze
   SERVICE_UPDATE = '检查并更新服务端'
 
   def split_screen?
@@ -126,7 +129,7 @@ class PilotRemote < PilotMenu
                 'visible_groups' => visible.map { |g| g['name'] }, 'hidden_group_count' => hidden.length}
       services = {}
       indices = names.each_with_index.to_h
-      {'youtube' => 'YouTube', 'ps5' => 'PS5'}.each do |kind, name|
+      BUSINESS_NAMES.each do |kind, name|
         group = visible.find { |g| g['name'] == name }
         next unless group && group['proxies'].is_a?(Array)
         members = group['proxies']
@@ -443,7 +446,8 @@ class PilotRemote < PilotMenu
     }
     business.each do |kind, item|
       video = kind == 'youtube'
-      title = flat ? (video ? 'YouTube' : 'PS5') : (video ? 'YouTube · 视频优选' : 'PS5 · 游戏优选')
+      next unless BUSINESS.key?(kind)
+      title = flat ? BUSINESS_NAMES[kind] : BUSINESS[kind].values_at('group', 'preferred').join(' · ')
       puts "#{title} · #{item['enabled'] ? '已开启' : '已关闭'} · #{hints[item['reason']]}"
       if item['enabled']
         order = item['published'].map { |n| '#' + n.to_s }
@@ -496,7 +500,8 @@ class PilotRemote < PilotMenu
                 {goal: state['enabled'] ? 'unprioritize' : 'prioritize'}]]
     (state['business'] || {}).each do |kind, scene|
       next unless scene['enabled'] || scene['supported']
-      title = kind == 'youtube' ? '视频优选' : '游戏优选'
+      next unless BUSINESS.key?(kind)
+      title = BUSINESS[kind]['preferred']
       actions << [(scene['enabled'] ? '关闭' : '开启') + title,
                   {goal: scene['enabled'] ? 'unprioritize' : 'prioritize', kind: kind}]
       if kind == 'ps5' && !scene['calibrated'] && !scene['top'].empty?
@@ -685,7 +690,7 @@ class PilotRemote < PilotMenu
       return puts '关联已变化，无法确认当前节点。'
     end
     puts "软路由当前选中 · #{Time.at(state.fetch('checked_at')).getlocal.strftime('%H:%M:%S')}"
-    {'youtube' => 'YouTube', 'ps5' => 'PS5'}.each do |kind, title|
+    BUSINESS_NAMES.each do |kind, title|
       item = state.fetch('selections').fetch(kind)
       label = case item['state']
               when 'node' then item['name'] || "节点 ##{item['source_index']}（名称无法确认）"
@@ -851,7 +856,7 @@ class PilotRemote < PilotMenu
       heading << (entry.dig('home_priority','serving') ? '家庭排序  已开启 · 当前下载采用家庭排名' :
                                                         '家庭排序  已开启 · 当前下载沿用基础分组')
     end
-    {'youtube'=>'YouTube', 'ps5'=>'PS5'}.each do |kind, title|
+    BUSINESS_NAMES.each do |kind, title|
       next unless entry.dig('scene_priority', kind, 'enabled')
       delivery = if entry.dig('scene_priority', kind, 'serving')
                    '已下发专项排名'
@@ -927,6 +932,22 @@ class PilotRemote < PilotMenu
              YAML.safe_load(File.read(file), permitted_classes: [], permitted_symbols: [], aliases: false)
            end
     result = case [resource, action]
+             when ['capability', 'catalog'], ['capability', 'scenes'], ['capability', 'scene']
+               extension = if data && data['origin'] == 'server'
+                             v2('GET', 'extensions')
+                           else
+                             JSON.parse(JSON.generate(ExtensionCatalog::BUILTIN.describe(capabilities)))
+                           end
+               if action == 'catalog'
+                 extension
+               elsif action == 'scenes'
+                 extension.fetch('scenes')
+               else
+                 scene = extension.fetch('scenes').find { |row| row['id'] == identifier(data.fetch('id')) }
+                 raise '未知业务场景' unless scene
+                 ids = scene['requires'] + scene['optional']
+                 scene.merge('capabilities' => extension['capabilities'].select { |cap| ids.include?(cap['id']) })
+               end
              when ['capability', 'list'], ['capability', 'describe']
                catalog = data && data['origin'] == 'server' ? v2('GET', 'capabilities') : JSON.parse(JSON.generate(capabilities.catalog))
                if action == 'describe'

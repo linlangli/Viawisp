@@ -1,3 +1,4 @@
+import { sceneKinds, bindScenes } from './catalog.mjs'
 import { hostname } from 'node:os'
 import { z } from 'zod'
 import { connectionKey,hash } from './openclash-history.mjs'
@@ -9,7 +10,7 @@ const node=count.min(1).max(2000)
 const nodes=z.array(node).min(2).max(4).refine(v=>new Set(v).size===v.length).describe('取路由器正在使用的版本的源序号，第一项为准备后固定的初始节点')
 const digest=z.string().regex(/^[a-f0-9]{64}$/)
 const rid=z.string().regex(/^[a-f0-9]{32}$/)
-export const kind=z.enum(['youtube','ps5'])
+export const kind=z.enum(sceneKinds)
 const mode=z.enum(['observe','paused','auto'])
 const label=z.string().regex(/^[a-zA-Z0-9_-]{1,32}$/)
 const height=z.union([z.literal(1080),z.literal(2160)])
@@ -18,8 +19,9 @@ const youtube=z.strictObject({nodes,height,streams})
 const ps5=z.strictObject({nodes,device:z.ipv4().describe('用户确认的 PS5 固定内网 IPv4'),game:label,region:label,
   destination:z.ipv4().describe('已核验的单一游戏区服公网 IPv4'),port:count.min(1).max(65535),
   echo:z.ipv4().describe('仅限有权使用的同区 UDP 回显端点，禁止使用游戏服、PSN 或任意公共服务'),echo_port:count.min(1024).max(65535)})
-export const opts=z.strictObject({youtube:youtube.optional(),ps5:ps5.optional()})
-export const partialOpts=z.strictObject({youtube:youtube.partial().optional(),ps5:ps5.partial().optional()})
+const schemas = bindScenes({video:youtube, udp:ps5})
+export const opts=z.strictObject(schemas).partial()
+export const partialOpts=z.strictObject(Object.fromEntries(sceneKinds.map(id=>[id,schemas[id].partial().optional()])))
 export const videos=z.array(z.string().regex(/^[a-zA-Z0-9_-]{11}$/)).min(1).max(2)
 export const recoveryActions=['status','pause','rollback','remove']
 

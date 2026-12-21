@@ -25,10 +25,15 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 @lru_cache(maxsize=1)
-def capability_catalog():
-    data = subprocess.check_output(["ruby", str(ROOT / "bin/viawisp.rb"), "capability", "list"],
+def extension_catalog():
+    data = subprocess.check_output(["ruby", str(ROOT / "bin/viawisp.rb"), "capability", "catalog"],
                                    cwd=ROOT, timeout=10, stderr=subprocess.DEVNULL)
-    return [entry for entry in json.loads(data) if "server" in entry["origins"]]
+    return json.loads(data)
+
+
+def capability_catalog():
+    return [{k: v for k, v in entry.items() if k != "adapter"}
+            for entry in extension_catalog()["capabilities"] if "server" in entry["origins"]]
 
 
 def source_caches(sources, state):

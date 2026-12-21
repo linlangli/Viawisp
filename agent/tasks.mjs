@@ -1,6 +1,7 @@
 // One protocol for the Skill, lightweight MCP clients and the terminal.
 // Only execute crosses a write boundary. All plans go back through the same
 // typed handlers for a fresh target, revision and permission check.
+import { sceneKinds } from './catalog.mjs'
 import { z } from 'zod'
 import { homedir, hostname } from 'node:os'
 import { connectionKey, hash } from './openclash-history.mjs'
@@ -26,7 +27,7 @@ const priorityGoals = ['prioritize','unprioritize']
 const syncGoals = ['sync','unsync','reschedule','refresh']
 const changes = ['connect','link','install','upgrade','uninstall','observe','prepare','test','enable',...priorityGoals,...syncGoals]
 const undo = ['pause','rollback','remove']
-const select = ['optimize_youtube','optimize_ps5']
+const select = sceneKinds.map(id => 'optimize_' + id)
 const details = {
   ...connection,...link,...service,router_id:rid.optional(),kind:kind.optional(),options:opts.optional(),videos:videos.optional(),
   verified:z.literal(true).optional().describe('仅用于用户已确认实战校准的 PS5 自动切换或订阅游戏优选'),
@@ -254,7 +255,7 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
     if (select.includes(goal)) {
       const state=await local(connection_id,signal)
       if (!['observing','configured','absent'].includes(state.status)) return normalize(goal,state)
-      const business=goal==='optimize_youtube'?'youtube':'ps5'
+      const business=goal.slice('optimize_'.length)
       const route=state.routes?.find(r=>r.kind===business)
       const {next,...data}=state
       if (state.status==='observing') {
@@ -275,7 +276,7 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
         const missing=missingOptions(args)
         if (missing) return missing
       }
-      if (['test','enable','pause','rollback'].includes(goal) && !params.kind) return ask(goal,'kind_required','请选择业务。','kind',tool,args,['youtube','ps5'])
+      if (['test','enable','pause','rollback'].includes(goal) && !params.kind) return ask(goal,'kind_required','请选择业务。','kind',tool,args,sceneKinds)
       if (goal==='test' && params.kind==='youtube' && !params.videos) return ask(goal,'videos_required','请按并发路数提供不同的公开样片 ID。','videos',tool,args)
       if (goal==='enable' && params.kind==='ps5' && !params.verified) return ask(goal,'calibration','请先确认游戏实战、语音和组队正常，且同区回显与实战一致。','verified',tool,args)
     }

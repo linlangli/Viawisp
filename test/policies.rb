@@ -371,3 +371,34 @@ class MeasurementUsageTest < Minitest::Test
     assert_raises(ArgumentError) { registry.call(:probe, origin: :server, usage: :user_experience) }
   end
 end
+
+class ExtensionCatalogTest < Minitest::Test
+  def definitions
+    JSON.parse(File.read(File.expand_path('../router/catalog.json', __dir__)))
+  end
+
+  def test_custom_capability_and_scene_share_one_declaration
+    data = definitions
+    data['capabilities'] << {'id'=>'demo', 'scope'=>'node', 'origins'=>['server'],
+                             'adapter'=>'engine', 'cost'=>'standard', 'types'=>{'demo.ready'=>'boolean'}}
+    data['scenes'] << {'id'=>'example', 'execution'=>'server', 'adapter'=>'auto',
+                       'requires'=>['demo'], 'optional'=>[]}
+    catalog = ExtensionCatalog.new(data)
+    registry = CapabilityRegistry.new
+    catalog.bind(registry, :demo) { |value:| value }
+    assert registry.call(:demo, origin: :server, value: true)
+    assert_equal :boolean, registry.fetch(:demo).types['demo.ready']
+    assert_raises(ArgumentError) { catalog.bind(registry, :playback) { flunk } }
+    data['capabilities'].pop
+    assert_raises(ArgumentError) { ExtensionCatalog.new(data) }
+  end
+
+  def test_invalid_contracts_are_rejected
+    data = definitions
+    data['scenes'] << data['scenes'].first
+    assert_raises(ArgumentError) { ExtensionCatalog.new(data) }
+    data = definitions
+    data['capabilities'].find { |c| c['id'] == 'udp_echo' }['origins'] = ['server']
+    assert_raises(ArgumentError) { ExtensionCatalog.new(data) }
+  end
+end

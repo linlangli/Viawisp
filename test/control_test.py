@@ -143,15 +143,19 @@ class Migration(unittest.TestCase):
         self.assertEqual(len(self.call("GET", "/subscriptions")), 2)
 
     def test_strategy_validation_and_discovery(self):
+        self.call("GET", "/extensions", status=403, headers=self.operator)
         self.call("GET", "/capabilities", status=403, headers=self.operator)
         catalog = {entry["id"]: entry for entry in self.call("GET", "/capabilities")}
         self.assertNotIn("youtube", catalog)
+        self.assertNotIn("udp_echo", catalog)
+        self.assertNotIn("playback", catalog)
         self.assertEqual(catalog["network"]["types"]["network.available"], "boolean")
         group = dict(name="media", type="select", source="all", strategy="fast")
         spec = dict(self.spec, groups=[group])
         path = "/profiles/validate"
         self.call("POST", path, spec, 422)
         for invalid in [dict(filters=[dict(metric="download.mbps", gt=1)]),
+                        dict(filters=[dict(metric="udp_echo.p95_ms", lt=100)]),
                         dict(filters=[dict(metric="ip.purity", eq="unsafe")]),
                         dict(filters=[dict(metric="network.available", gte=1)]),
                         dict(filters=[dict(metric="ip.country", eq="JP", lt=1)]),

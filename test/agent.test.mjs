@@ -66,7 +66,7 @@ test('server fingerprint tracks runtime changes independently of local setup and
     assert.equal(serverDigest({ ...files, [path]: 'changed' }), digest)
   }
   for (const path of ['server/control.py', 'lib/engine.rb', 'server/measurements.py', 'server/device_metrics.py', 'server/router_metrics.py', 'server/router_scenes.py', 'server/home_priority.py', 'server/scene_priority.py', 'server/video_cost.py',
-    'lib/core/probe_pipeline.rb', 'lib/core/metrics.rb', 'lib/capabilities/builtins.rb',
+    'router/catalog.json', 'lib/core/extensions.rb', 'server/extensions.py', 'lib/core/probe_pipeline.rb', 'lib/core/metrics.rb', 'lib/capabilities/builtins.rb',
     'templates/base.yaml', 'server/compose/Dockerfile']) {
     assert.ok(files[path])
     assert.notEqual(serverDigest({ ...files, [path]: 'changed' }), digest)
@@ -188,6 +188,11 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
     assert.deepEqual(response.structuredContent, { result: { job: 'abc' } })
     assert.deepEqual(calls.pop(), [method, '/api/v2/' + path, data, request])
   }
+  const youtube = (await call('capability_scene', {id:'youtube'})).structuredContent.result
+  assert.deepEqual(youtube.requires, ['playback'])
+  assert.equal(youtube.capabilities.find(c => c.id === 'playback').types['playback.quality_pct'], 'number')
+  assert.ok(!youtube.capabilities.some(c => c.id === 'youtube'))
+  assert.equal((await call('capability_scene', {id:'unknown'})).isError, true)
   const catalog = (await call('capability_list')).structuredContent.result
   assert.ok(catalog.some(entry => entry.id === 'chatgpt' && entry.on_demand))
   const description = (await call('capability_describe', {id: 'download'})).structuredContent.result

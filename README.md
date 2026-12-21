@@ -279,9 +279,25 @@ groups:
 
 调度器在单轮、单个探测内核内复用相同请求，独立保留重试和补测。服务端普通探测并发上限为 12，网络补测预算为 90 秒，设备定时任务并发上限为 6。ChatGPT 指标可按绑定策略补测，不改变内置 AI 排名。history.online_percent 取本轮之前的历史，自动切换评分仍按原算法平滑。设备下载和视频实播不能直接用于服务端策略。
 
-## 开发采集能力
+## 扩展业务场景和采集能力
 
-内置采集能力在 `lib/capabilities/builtins.rb` 注册。每项声明唯一标识、适用对象、可运行的位置和提供的指标。执行入口为 `collect_capability`。下载与 YouTube 实播仅允许在设备上运行。新增模块需在 `package.json` 的 files 中列出具体 Ruby 文件，npm 安装和服务部署共用这份清单。
+统一定义在 [router/catalog.json](router/catalog.json)。Ruby、Python 和 Node.js 从安装包读取此文件，Go 在构建时嵌入同一份定义。场景通过能力 ID 引用测量，`requires` 表示主要依据，`optional` 表示补充信息或备用路径。评分公式、准入阈值、切换保护仍由各自的实现维护。
+
+| 场景 ID | 主要依据 | 用途 |
+|---|---|---|
+| basic | client_http | 各设备在 Mihomo 中自动测速 |
+| auto | network | 服务端综合优选 |
+| ai | network、chatgpt | AI 服务优选 |
+| home | home_http | 按家庭 HTTP 测量生成订阅顺序 |
+| youtube | playback | 专项实播，结合流量和倍率选择视频线路 |
+| ps5 | udp_echo | 同区 UDP 回显与游戏线路优选 |
+
+完整版 MCP 提供只读的 `capability_scenes`、`capability_scene` 和 `capability_catalog`。例如查询 `capability_scene` 时传 `{"id":"youtube","origin":"server"}`。返回的是该安装版本支持的场景和关联能力。启用情况、样本时效和当前选路仍用任务协议查询。原有 `capability_list` 和 `capability_describe` 保留原来的引擎能力范围。旧服务没有 `/extensions` 时可先查询本机包，升级后再核对服务端。
+
+1. **声明能力**。在 capabilities 中设置唯一 id、adapter、scope、origins、cost 和 types。优先复用已有指标。引擎能力使用 engine，在 [builtins.rb](lib/capabilities/builtins.rb) 中用 `catalog.bind(registry, :能力ID)` 绑定处理函数。新 Ruby 文件要加入 package.json 的 files。采集仍通过调度器执行。
+2. **声明场景**。在 scenes 中填写 id、name、execution、adapter、requires 和 optional。普通候选来源通过 source 引用已有列表。软路由场景还声明订阅组 group、优选组 preferred 和路由器临时组 router_group。仅组合现有服务端指标时也可以直接配置命名策略，无需增加内置场景。
+3. **绑定实现**。新采样协议要显式添加输入校验和执行逻辑。软路由场景在 [agent/catalog.mjs](agent/catalog.mjs) 的 bindScenes 调用处绑定参数结构，在 [router/catalog.go](router/catalog.go) 绑定受支持的路由器参数，在 [router_scenes.py](server/router_scenes.py) 和 [scene_priority.py](server/scene_priority.py) 分别绑定实时建议和订阅排序。按需补充业务规则、校准和回退保护。目录不会加载任意脚本或授权主动探测。
+4. **验证与分发**。运行 `ruby test/policies.rb`、`go -C router test ./...`、`npm run build:router` 和 `npm test`。在装好服务端测试依赖的环境中运行 `python3 test/router_flow.py`，验证隔离安装后的本机和服务端目录一致。服务端变动随部署包分发，已安装的采集器需要更新程序才能使用新的执行逻辑。
 
 `lib/core/probe_pipeline.rb` 负责组织探测，`lib/core/selection.rb` 负责准入条件，`lib/probe_output.rb` 负责展示。先完成普通检测和 AI 检测，再做出口分析与准入判断。补测只为统计和自动切换排序提供数据，不能让初检失败节点重新入选。AI 和自动切换仍使用原有排名模块。
 

@@ -1,3 +1,4 @@
+import { business, sceneKinds } from './catalog.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { homedir, hostname } from 'node:os'
@@ -62,7 +63,7 @@ const homeReport=z.object({
   router_id:rid,subscription_id:subscription,revision:z.string().regex(/^[a-f0-9]{64}$/),
   enabled:z.boolean(),serving:z.boolean(),measured_at:count.nullable().optional(),valid_until:count.nullable().optional(),
   source_version:count.nullable().optional(),eligible:count,windows:count,top:z.array(homeSample).max(5),
-  business:z.object({youtube:businessReport,ps5:businessReport}).optional(),
+  business:z.object(Object.fromEntries(sceneKinds.map(id=>[id,businessReport]))).optional(),
   published:z.array(homeSample).max(5),reason:z.enum(['ready','inactive','another_router','stale',
     'network_changed','partial','unsupported_group','test_changed','unverified_map','insufficient'])
 })
@@ -122,7 +123,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
     const revision=hash([controller,service,action,router_id,found.subscription_id,serverRevision,settings])
     if (args.confirm && (args.revision!==revision || signal?.aborted)) return fail('plan_changed','排名或订阅已变化，请重新预览。',info)
     const scene=kind && report.business?.[kind]
-    const title=kind==='youtube'?'视频优选':'游戏优选'
+    const title=business.get(kind)?.preferred
     const impact='影响此链接的全部客户端，下次刷新后生效。原订阅和计划保留，不重启软路由。'
     let message
     const active=Object.keys(report.business??{}).filter(k=>report.business[k].enabled)
@@ -132,7 +133,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
       if (layout==='flat' && active.some(k=>!report.business[k].supported)) {
         return fail('unsupported_group','请核对原有业务分组、规则与最近的完整采集窗口。',info)
       }
-      const names=active.map(k=>k==='youtube'?'YouTube':'PS5').join('、')
+      const names=active.map(k=>business.get(k).group).join('、')
       message=names+(layout==='flat'
         ? ' 直接列出节点并按序故障切换。业务组不列 DIRECT 和 REJECT，排除可识别的套餐提示和 AI 专用线路。手选节点取决于客户端支持。保留独立排名与校准门槛。可用 nested 恢复原手选组。'
         : ' 恢复原手选、直连选项和隐藏优选组，保留排名与校准。')

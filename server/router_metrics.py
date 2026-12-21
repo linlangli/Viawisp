@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 import yaml
 import router_scenes
 import scene_priority
+from extensions import BUSINESS
 from fastapi import HTTPException
 from pydantic import Field, StringConstraints
 
@@ -86,7 +87,7 @@ class Window(Strict):
     points: list[Point] = Field(max_length=2048)
     traffic: list[Traffic] = Field(max_length=128)
     observing_since: int | None = Field(None, ge=1)
-    scenes: list[router_scenes.Scene] | None = Field(None, max_length=2)
+    scenes: list[router_scenes.Scene] | None = Field(None, max_length=len(BUSINESS))
 
 
 def prune(db, now):

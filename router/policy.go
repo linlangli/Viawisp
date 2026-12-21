@@ -23,8 +23,6 @@ import (
 )
 
 const (
-	videoGroup = "Viawisp-YouTube"
-	gameGroup  = "Viawisp-PS5"
 	policyPath = "/etc/viawisp-collector/routing.json"
 	cooldown   = 1800
 )
@@ -137,23 +135,6 @@ func randomID() string {
 func contains(names []string, name string) bool { return slices.Contains(names, name) }
 func isProbe(name string) bool                  { return strings.HasPrefix(name, "viawisp-probe-") }
 
-func groupName(kind string) string {
-	if kind == "youtube" {
-		return videoGroup
-	}
-	return gameGroup
-}
-
-func (o options) nodes(kind string) []int {
-	if kind == "ps5" && o.PS5 != nil {
-		return o.PS5.Nodes
-	}
-	if kind == "youtube" && o.YouTube != nil {
-		return o.YouTube.Nodes
-	}
-	return nil
-}
-
 func publicIP(ip string) bool {
 	a, e := netip.ParseAddr(ip)
 	if e != nil || !a.Is4() || a.IsPrivate() || !a.IsGlobalUnicast() {
@@ -182,7 +163,7 @@ func (o options) check(s snapshot) bool {
 			return false
 		}
 	}
-	for _, kind := range []string{"youtube", "ps5"} {
+	for _, kind := range sceneKinds {
 		set := o.nodes(kind)
 		if kind == "youtube" && o.YouTube == nil || kind == "ps5" && o.PS5 == nil {
 			continue
@@ -329,7 +310,7 @@ func (d device) overlay(s snapshot, o options) ([]byte, error) {
 			match = i
 		}
 	}
-	for _, kind := range []string{"youtube", "ps5"} {
+	for _, kind := range sceneKinds {
 		nodes := o.nodes(kind)
 		if len(nodes) == 0 {
 			continue
@@ -409,7 +390,7 @@ func validateOverlay(before, after snapshot, o options) bool {
 	if !slices.Equal(next, before.rules) {
 		return false
 	}
-	for _, kind := range []string{"youtube", "ps5"} {
+	for _, kind := range sceneKinds {
 		if ns := o.nodes(kind); len(ns) > 0 && after.selector(policy{Options: o}, kind) != ns[0] {
 			return false
 		}
@@ -550,7 +531,8 @@ func recoveryAllowed(c command) bool {
 	case "remove":
 		return c.Kind == ""
 	case "pause", "rollback":
-		return c.Kind == "youtube" || c.Kind == "ps5"
+		_, known := sceneBindings[c.Kind]
+		return known
 	}
 	return false
 }

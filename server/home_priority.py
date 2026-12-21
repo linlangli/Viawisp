@@ -14,8 +14,10 @@ from subscriptions import PROFILE_LIMIT
 import router_metrics as rm
 import scene_priority as sp
 
-GROUP = "自动切换"
-MEASURE = "家庭测速"
+from extensions import BusinessKind, SCENES
+
+GROUP = SCENES["home"]["group"]
+MEASURE = SCENES["home"]["preferred"]
 FRESH = 900
 HORIZON = 3600
 LIMIT = 5
@@ -65,7 +67,7 @@ class Change(Strict):
     enabled: bool
     revision: Digest
     confirm: bool
-    kind: Literal["youtube", "ps5"] | None = None
+    kind: BusinessKind | None = None
     verified: bool = False
     layout: Literal["flat", "nested"] | None = None
 
