@@ -49,7 +49,7 @@ jobs:
           registry-url: https://registry.npmjs.org
       - run: npm install --global npm@11.11.0
       - run: ruby -c bin/viawisp.rb && ./bin/viawisp --version
-      - run: npm pack --dry-run
+      - run: npm run build:router && npm pack --ignore-scripts --dry-run
       - name: Publish to npm
         run: |
           channel=latest

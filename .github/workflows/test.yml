@@ -20,9 +20,14 @@ jobs:
       - name: Test local MCP and Skill installation
         run: |
           npm ci --ignore-scripts
+          (cd router && go test ./... && go vet ./...)
+          npm run build:router
+          sh -n router/viawisp.init
+          sh -n agent/openclash-router.sh
           npm test
           /usr/bin/ruby test/client_auth.rb
           /usr/bin/ruby test/setup_sync.rb
+          /usr/bin/ruby test/openclash_sync.rb
           bash -n install.sh
           sh -n agent/bootstrap.sh
           python3 test/onboarding_test.py
@@ -35,6 +40,9 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/pilot-tests"
           "$RUNNER_TEMP/pilot-tests/bin/pip" install -r server/requirements.txt httpx
+          "$RUNNER_TEMP/pilot-tests/bin/python" test/router_test.py
+          "$RUNNER_TEMP/pilot-tests/bin/python" test/home_priority_test.py
+          "$RUNNER_TEMP/pilot-tests/bin/python" test/router_flow.py
       - name: Test with a pinned Mihomo kernel
         shell: bash
         run: |
@@ -50,6 +58,7 @@ jobs:
           gzip -dc "$asset" > mihomo
           chmod 700 mihomo
           cd "$GITHUB_WORKSPACE"
+          (cd router && MIHOMO_CORE="$RUNNER_TEMP/mihomo" go test -count=1 -run TestPolicyMihomo)
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" /usr/bin/ruby test/menu_flow.rb
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/control_test.py
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/device_flow.py
@@ -66,6 +75,8 @@ jobs:
         with:
           node-version: 22
       - run: npm ci --ignore-scripts
+      - name: Test OpenClash Agent onboarding on Linux
+        run: node --test test/openclash*.test.mjs
       - name: Validate public IP and domain certificate policies without issuance
         run: python3 test/ip_gateway.py
       - name: Check HTTPS downloads across snapshot restore and upgrade

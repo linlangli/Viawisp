@@ -1,0 +1,411 @@
+"""Installed MCP → isolated HTTPS service → simulated SSH/procd → native Go uploader."""
+from datetime import datetime, timedelta, timezone
+import ipaddress
+import json
+import os
+from pathlib import Path
+import secrets
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from threading import Thread
+import time
+
+from cryptography import x509
+from cryptography.fernet import Fernet
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+import uvicorn
+
+ROOT = Path(__file__).resolve().parents[1]
+
+SSH = r"""
+from pathlib import Path
+import hashlib, json, os, subprocess, sys
+home = Path.home()
+command = sys.argv[-1]
+assert sys.argv[-2] == 'router.test'
+owner = home / "owner"
+if command == 'ruby -':
+    script = sys.stdin.buffer.read()
+    sample = json.loads((home / 'window.json').read_text())
+    window = sample["window"]
+    if b'class OpenClashSync' in script:
+        args=script.split(b"\n__END__\n")[1].decode().splitlines()
+        action, digest, expected=args[:3]
+        assert digest==window["digest"] and len(expected)==64
+        state=home/"timer"
+        if action=="plan":
+            assert len(args)==3
+        else:
+            stamp,backup,address=args[3:]
+            assert stamp=="1"*64 and len(backup)==24
+            if action=="sync":
+                assert address.startswith("https://127.0.0.1:") and address.endswith(".yaml")
+                assert hashlib.sha256(address.encode()).hexdigest()==expected
+                state.write_text(backup)
+            else:
+                assert address=="" and backup==state.read_text()
+                if action=="unsync":
+                    state.unlink()
+                else:
+                    assert action=="reschedule"
+        active=state.exists()
+        print(json.dumps({"reason":None,"enabled":active,"minutes":60 if active else None,"others":1,
+            "same_address":0,"blank":0,"retain_rules":False,"global":False,"scoped":True,"minute":37 if active else None,
+            "guard":0 if active else None,"timer_result":None,"refresh_stage":"unknown","watchdog":True,
+            "timer":dict(clock=10,since=4,owner=True,running=1,pending=False,tab_dir=True,service_enabled=True,
+                         service_running=True,standard_spool=True) if active else None,
+            "record":"matching" if active else "missing","stamp":"1"*64,"backup":state.read_text() if active else None}))
+        sys.exit(0)
+    flags = dict.fromkeys(['enable_udp_proxy','disable_udp_quic','ipv6_enable','router_self_proxy',
+                          'enable_custom_clash_rules','auto_update','stream_auto_select'], False)
+    flags["enable"] = True
+    runtime = dict(nodes=2, aligned_nodes=2, active_nodes=2, chained=0, providers=0, udp_capable=1,
+                   rules=1, matches=[], matches_total=0, groups=[])
+    observed = dict(started=1,finished=1,network=window['network'],runtime=window['runtime'],path_digest='c'*64,
+                    state='not_requested',cores=4,arch='aarch64',points=[],traffic=[],snapshots=0,incomplete=False)
+    print(json.dumps(dict(openclash='0.46.0', core='1.19.0',source_digest=window['digest'], source_modified=1,
+        flags=flags,dns=None,tun=None,sniffer=None,store_selected=None,mode='rule',source_nodes=2,source_groups=1,
+        source_rules=1, proxies_read=True,rules_read=True,runtime=runtime,observation=observed,
+        memory_kib=512000,available_kib=100000,core_rss_kib=50000)))
+elif command.endswith(" viawisp probe"):
+    print("running "+owner.read_text() if owner.exists() else "empty aarch64 40000")
+elif command.endswith(" viawisp resources"):
+    assert sys.stdin.read().strip()==owner.read_text()
+    program=Path.cwd()/"router/bin/linux-arm64"
+    print("aarch64 "+hashlib.sha256(program.read_bytes()).hexdigest()+" 321 12000 13000 50000 40 80 1000 20000")
+elif command.endswith(" viawisp policy"):
+    assert sys.stdin.readline().strip()==owner.read_text()
+    assert sys.stdin.readline().strip()==hashlib.sha256((Path.cwd()/"router/bin/linux-arm64").read_bytes()).hexdigest()
+    data=json.load(sys.stdin)
+    marker = home / "passive"
+    status = dict(status="observing", mode="observe", passive=True, since=123)
+    if data["action"]=="status":
+        print(json.dumps(status if marker.exists() else dict(status="absent")))
+    elif data["action"] in {"observe","remove"} and "revision" not in data:
+        print(json.dumps(dict(status="ready",passive=True,revision="b"*24,
+             digest=json.loads((home/"window.json").read_text())["window"]["digest"])))
+    elif data.get("revision")=="b"*24 and data["action"]=="observe":
+        marker.touch()
+        print(json.dumps(status))
+    elif data.get("revision")=="b"*24 and data["action"]=="remove":
+        marker.unlink()
+        print('{"status":"removed","passive":true}')
+    else:
+        raise RuntimeError("unexpected change")
+elif command.endswith(" viawisp install"):
+    tag, checksum, config, binary = sys.stdin.buffer.read().split(b'\n',3)
+    assert not owner.exists() and binary == (Path.cwd()/'router/bin/linux-arm64').read_bytes()
+    assert hashlib.sha256(binary).hexdigest() == checksum.decode()
+    assert json.loads(config)['token'] not in command
+    owner.write_text(tag.decode())
+    (home / "config.json").write_bytes(config)
+    subprocess.run([home / "simulator","-test.run","^TestCloud$"], env=dict(os.environ,VIAWISP_TEST_CLOUD=str(home)),
+                   check=True, stdout=subprocess.DEVNULL)
+    print('started')
+elif command.endswith(" viawisp remove"):
+    assert owner.read_text() == sys.stdin.read().strip()
+    owner.unlink()
+    (home / "config.json").unlink()
+    print("removed")
+else:
+    raise RuntimeError("unexpected SSH command")
+"""
+
+FLOW = """
+import assert from 'node:assert/strict'
+import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
+const client=new Client({name:'router-test',version:'1'})
+await client.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp'],env:process.env,stderr:'ignore'}))
+const steps=[]
+async function call(name,args={}) {
+  const r=await client.callTool({name,arguments:args},undefined,{onprogress:p=>steps.push(p.message)})
+  const result=r.structuredContent?.result
+  assert.ok(result && !r.isError,name+' '+(result?.reason||result?.error||'invalid'))
+  assert.doesNotMatch(JSON.stringify(result),/private-|token_hash|path_digest|subscriptions[/]|111111111111111111111111111111111111/)
+  return result
+}
+const confirm=plan=>call(plan.next.tool,{...plan.next.arguments,confirm:true})
+try {
+  assert.ok((await call('auth_migrate')).admin)
+  const discovery=await call('viawisp_discover')
+  assert.equal(discovery.data.connections.length,0)
+  assert.equal(discovery.data.capabilities.observe,true)
+  const link=await call('viawisp_plan',{goal:'link',ssh:{host:'router.test'}})
+  assert.equal(link.data.facts.source_version,1)
+  const {connection_id}=(await confirm(link)).data
+  const preview=await call('viawisp_plan',{goal:'install',connection_id})
+  assert.equal(preview.status,'ready')
+  const completed=await confirm(preview)
+  assert.equal(completed.status,'done')
+  assert.equal(completed.outcome,'installed')
+  const installed=completed.data
+  assert.equal(steps.length,4)
+  const {router_id}=installed
+  const rank=await call('openclash_router_rank',{router_id})
+  assert.equal(rank.status,'available')
+  assert.equal(rank.publication_current,false)
+  assert.equal(rank.source_version,1)
+  assert.equal(rank.groups[0].best[0].success,3)
+  assert.equal(rank.activity[0].download_bytes,75)
+  const scenes=await call('openclash_router_scenes',{router_id})
+  assert.equal(scenes.activity[0].topic,'youtube')
+  assert.equal(scenes.activity[0].devices,1)
+  assert.equal(scenes.activity[0].download_bytes,75)
+  assert.equal(scenes.scenes[0].kind,'ps5')
+  assert.equal(scenes.scenes[0].suggested,2)
+  assert.equal(scenes.scenes[0].ranking[0].packets,300)
+  const second=new Client({name:'fresh-controller',version:'1'})
+  await second.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp'],
+    env:{...process.env, HOME:process.env.HOME+'/second'},stderr:'ignore'}))
+  try {
+    const other=async(name,args={})=>(await second.callTool({name,arguments:args})).structuredContent.result
+    assert.ok((await other('auth_migrate')).admin)
+    const inventory=await other('viawisp_discover')
+    assert.equal(inventory.data.connections.length,0)
+    assert.equal(inventory.data.routers[0].router_id,router_id)
+    const report=await other('viawisp_status',{router_id})
+    assert.equal(report.data.activity[0].download_bytes,75)
+    assert.equal(report.data.scenes[0].suggested,2)
+    assert.equal((await other('viawisp_recover',{goal:'status',connection_id})).reason,'unknown_connection')
+    assert.equal((await other('viawisp_execute',{...link.next.arguments,confirm:true})).reason,'plan_changed')
+    assert.equal((await other('viawisp_discover',{local_only:true})).data.connections.length,0)
+  } finally {await second.close()}
+  const state=await call('openclash_policy_plan',{connection_id,action:'status'})
+  assert.equal(state.status,'absent')
+  const policy=await call('viawisp_plan',{connection_id,goal:'observe'})
+  assert.equal(policy.planned_phase,'passive')
+  const passive=await confirm(policy)
+  assert.equal(passive.phase,'passive')
+  assert.equal(passive.data.passive,true)
+  const timer=await call('viawisp_plan',{connection_id,goal:'sync'})
+  assert.equal(timer.data.scoped,true)
+  assert.equal((await confirm(timer)).outcome,'scheduled')
+  assert.equal((await call('viawisp_plan',{connection_id,goal:'sync'})).outcome,'current')
+  assert.equal((await confirm(await call('viawisp_plan',{connection_id,goal:'reschedule'}))).outcome,'scheduled')
+  assert.equal((await confirm(await call('viawisp_plan',{connection_id,goal:'unsync'}))).outcome,'restored')
+  assert.equal((await call('viawisp_status',{connection_id})).phase,'passive')
+  const stop=await call('viawisp_recover',{connection_id,goal:'remove'})
+  assert.equal(stop.next.tool,'viawisp_execute')
+  assert.equal((await confirm(stop)).phase,'none')
+  const rejected=await client.callTool({name:'openclash_policy_apply',arguments:{connection_id,action:'enable',kind:'ps5'}})
+  assert.ok(rejected.isError)
+  assert.equal((await confirm(await call('viawisp_plan',{connection_id,goal:'uninstall'}))).outcome,'removed')
+  assert.equal((await call('openclash_router_status')).routers[0].state,'revoked')
+} finally {await client.close()}
+"""
+
+
+HOME_FLOW = """
+import assert from 'node:assert/strict'
+import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
+const client = new Client({name:'home-order',version:'1'})
+await client.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp','--guided'],env:process.env,stderr:'ignore'}))
+async function call(tool,args={}) {
+  const r=await client.callTool({name:'viawisp_'+tool,arguments:args})
+  const x=r.structuredContent?.result
+  assert.equal(x?.protocol,1)
+  assert.doesNotMatch(JSON.stringify(x),/private-|token_hash|path_digest|identities|serverRevision/)
+  return x
+}
+try {
+  const found=await call('discover')
+  assert.equal(found.data.capabilities.priority,true)
+  assert.equal(found.data.capabilities.scene_priority,true)
+  assert.equal(found.data.capabilities.video_cost,true)
+  assert.equal(found.data.capabilities.scene_layout,true)
+  const {router_id}=found.data.routers.find(r=>r.state==='healthy')
+  assert.equal((await call('plan',{goal:'prioritize'})).next.field,'router_id')
+  const status=()=>call('status',{view:'priority',router_id})
+  assert.equal((await status()).data.top[0].index,1)
+  const turn=async (goal,opts={})=>{
+    const plan=await call('plan',{goal,router_id,...opts})
+    assert.equal(plan.status,'ready')
+    assert.equal(plan.next.tool,'viawisp_execute')
+    return {...plan.next.arguments,confirm:true}
+  }
+  const enable=await turn('prioritize')
+  assert.equal((await status()).data.enabled,false)
+  assert.equal((await call('execute',{...enable,revision:'0'.repeat(24)})).reason,'plan_changed')
+  assert.equal((await call('execute',enable)).outcome,'prioritized')
+  assert.equal((await status()).data.serving,true)
+  assert.equal((await call('execute',enable)).reason,'plan_changed')
+  const video={kind:'youtube'}, game={kind:'ps5'}
+  assert.equal((await call('plan',{goal:'prioritize',...video})).next.arguments.kind,'youtube')
+  const queued=await turn('prioritize',video)
+  assert.equal((await call('execute',{...queued,...game})).reason,'plan_changed')
+  assert.equal((await call('execute',queued)).outcome,'scene_prioritized')
+  assert.equal((await call('plan',{goal:'prioritize',router_id,...video,verified:true})).reason,'input')
+  assert.equal((await call('execute',await turn('prioritize',game))).outcome,'scene_prioritized')
+  const reports=(await status()).data.business
+  assert.equal(reports.youtube.enabled,true)
+  assert.deepEqual(reports.youtube.published,[1])
+  assert.equal(reports.youtube.top[0].cost.multiplier,0.5)
+  assert.equal(reports.youtube.top[0].cost.remaining_mib,40960)
+  assert.equal(reports.youtube.deferred[0].cost.multiplier,3)
+  assert.equal(reports.youtube.top[0].media_kbps,28000)
+  assert.equal(reports.ps5.top[0].packets,300)
+  assert.equal(reports.ps5.calibrated,false)
+  assert.deepEqual(reports.ps5.published,[])
+  const flat={layout:'flat'}
+  assert.equal((await call('plan',{goal:'prioritize',router_id,...game,...flat})).reason,'input')
+  assert.equal((await call('plan',{goal:'unprioritize',router_id,...flat})).reason,'input')
+  const layout=await turn('prioritize',flat)
+  assert.equal(layout.layout,'flat')
+  assert.equal((await call('execute',{...layout,layout:'nested'})).reason,'plan_changed')
+  assert.equal((await status()).data.layout,'nested')
+  const merged=await call('execute',layout)
+  assert.equal(merged.outcome,'layout_changed')
+  assert.equal(merged.data.layout,'flat')
+  for (const g of ['youtube','ps5']) {
+    assert.equal(merged.data.service_groups[g].type,'fallback')
+    assert.equal(merged.data.service_groups[g].nodes_only,true)
+    assert.equal(merged.data.service_groups[g].direct,false)
+    assert.equal(merged.data.service_groups[g].first_index,1)
+  }
+  assert.equal((await status()).data.business.ps5.calibrated,false)
+  assert.equal((await call('plan',{goal:'prioritize',router_id,...flat})).outcome,'current')
+  const restored=await call('execute',await turn('prioritize',{layout:'nested'}))
+  assert.equal(restored.outcome,'layout_changed')
+  assert.equal(restored.data.service_groups.youtube.type,'select')
+  assert.equal(restored.data.service_groups.ps5.direct,true)
+  const calibrated=await turn('prioritize',{...game,verified:true})
+  assert.equal((await call('execute',{...calibrated,verified:undefined})).reason,'plan_changed')
+  const ready=await call('execute',calibrated)
+  assert.equal(ready.outcome,'scene_prioritized')
+  assert.equal(ready.data.business.ps5.calibrated,true)
+  assert.deepEqual(ready.data.business.ps5.published,[1,2])
+  assert.equal((await call('execute',await turn('unprioritize',video))).outcome,'scene_unprioritized')
+  assert.equal((await status()).data.business.ps5.enabled,true)
+  assert.equal((await call('execute',await turn('unprioritize'))).outcome,'unprioritized')
+  assert.equal((await status()).data.serving,false)
+} finally {await client.close()}
+"""
+
+
+def certificate(folder):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, "localhost")])
+    now = datetime.now(timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name)
+            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(minutes=1)).not_valid_after(now + timedelta(hours=1))
+            .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+            .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]), False)
+            .sign(key, hashes.SHA256()))
+    (folder / "test.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (folder / "test.key").write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                                      serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+
+
+def check(folder):
+    archive = subprocess.check_output(["npm", "pack", "--ignore-scripts", "--silent",
+                                       "--pack-destination", folder], cwd=ROOT, text=True).strip()
+    subprocess.run(["npm", "install", "-g", "--prefix", folder, "--prefer-offline", "--no-audit",
+                    "--no-fund", "--ignore-scripts", folder / archive], cwd=folder, check=True)
+    package = folder / "lib/node_modules/viawisp"
+    for arch in ["arm64", "amd64"]:
+        assert (package / f"router/bin/linux-{arch}").read_bytes()[:4] == b"\x7fELF"
+    assert (package / "skills/viawisp/references/router.md").exists()
+    assert (package / "skills/viawisp/references/routing.md").exists()
+    assert (package / "skills/viawisp/references/tasks.md").exists()
+    assert (package / "agent/tasks.mjs").exists()
+    assert (package / "agent/openclash-sync.rb").exists()
+    assert (package / "agent/openclash-sync.mjs").exists()
+    assert (package / "server/home_priority.py").exists()
+    assert (package / "server/scene_priority.py").exists()
+    assert (package / "server/video_cost.py").exists()
+    sys.path.insert(0, str(package / "server"))
+    from control import Store
+    from web import application
+
+    subprocess.run(["go", "test", "-c", "-o", folder / "simulator"], cwd=ROOT / "router", check=True)
+    subprocess.run([folder / "simulator", "-test.run", "^TestController$"], check=True,
+                   env=dict(os.environ, VIAWISP_TEST_WINDOW=str(folder / "window.json")))
+    (folder / "ssh").write_text("#!" + sys.executable + "\n" + SSH)
+    (folder / "ssh").chmod(0o700)
+    certificate(folder)
+    admin = secrets.token_urlsafe(32)
+    os.environ["PILOT_SUBSCRIPTION_ADMIN_KEY"] = admin
+    store = Store(folder / "store", Fernet.generate_key())
+    source = json.loads((folder / "window.json").read_text())["source"]
+    sid = store.create("test", source)["id"]
+    with store.transaction() as db:
+        db.execute("INSERT INTO bindings(sid,pid) VALUES(?,?)", (sid, "test"))
+        store.replace(db, sid, source.replace("private-node", "current-node"), "{}")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        origin = f"https://127.0.0.1:{sock.getsockname()[1]}"
+        cfg = uvicorn.Config(application(store), access_log=False, log_level="error",
+                             ssl_keyfile=str(folder / "test.key"), ssl_certfile=str(folder / "test.pem"))
+        server = uvicorn.Server(cfg)
+        thread = Thread(target=server.run, kwargs=dict(sockets=[sock]), daemon=True)
+        thread.start()
+        try:
+            for _ in range(100):
+                if server.started:
+                    break
+                time.sleep(.05)
+            settings = folder / ".config/viawisp"
+            settings.mkdir(parents=True)
+            (settings / "subscription-server.json").write_text(json.dumps(dict(url=origin, key=admin)))
+            fresh = folder / "second"
+            (fresh / ".config/viawisp").mkdir(parents=True)
+            (fresh / ".config/viawisp/subscription-server.json").write_text(json.dumps(dict(url=origin, key=admin)))
+            for filename in ["test.pem", "window.json"]:
+                (fresh / filename).write_bytes((folder / filename).read_bytes())
+            # macOS system Ruby may ignore SSL_CERT_FILE. Add only this fixture's certificate
+            # to the test process's trust store without changing peer or hostname verification.
+            (folder / "trust.rb").write_text(
+                "require 'openssl'\nOpenSSL::SSL::SSLContext::DEFAULT_CERT_STORE.add_file(File.join(Dir.home, 'test.pem'))\n")
+            env = dict(HOME=str(folder), PATH=str(folder)+":"+os.environ["PATH"],
+                       RUBYOPT=f"-r{ROOT}/test/keychain_stub -r{folder}/trust", LANG="en_US.UTF-8")
+            subprocess.run(["node", "--input-type=module", "-e", FLOW], cwd=package, check=True, env=env)
+            assert not (folder / "owner").exists()
+            import router_metrics as rm
+            base = source.replace("name: auto, type: url-test", "name: 自动切换, type: url-test, lazy: false")
+            base += """- {name: YouTube, type: select, proxies: [自动切换, DIRECT, private-node, private-second]}
+- {name: PS5, type: select, proxies: [自动切换, DIRECT, private-node, private-second]}
+rules:
+- RULE-SET,youtube_domain,YouTube
+- DOMAIN-SUFFIX,playstation.net,PS5
+"""
+            with store.transaction() as db:
+                store.replace(db,sid,base,"{}")
+                from measurements import record
+                pid = db.execute("SELECT pid FROM bindings WHERE sid=?", (sid,)).fetchone()[0]
+                now = int(time.time())
+                record(store,db,dict(pid=pid,kind="refresh"),dict(
+                    sources=[dict(name="private-source",state="online",fetched_at=now,
+                                  quota=dict(remaining_bytes=40*1024**3,expires_at=now+10*86400))],
+                    nodes=[dict(node_id=identity,source="private-source",multiplier=rate)
+                           for identity,rate in zip(rm.mapping(base)["identities"],[0.5,3])]))
+            rid, key = secrets.token_hex(16), secrets.token_hex(32)
+            rm.enroll(store,sid,rm.Enrollment(router_id=rid, token_hash=key, digest=rm.digest(base),source_version=0))
+            video = dict(duration_ms=45000,played_ms=44900,quality_pct=99,stalls=0,waiting_ms=0,
+                         media_kbps=28000,buffer_ms=8000,dropped_pct=.1)
+            for i in (2,1,0):
+                end = int(time.time())-i*300-1
+                common = dict(current=1, nodes=[1,2], changed_at=0, guard="idle",measured_at=end)
+                scenes = [dict(common,kind="youtube",scope="c"*64,mode="paused",streams=1,height=2160,
+                               samples=[dict(node=n,video=[dict(video,startup_ms=1900-300*n)]) for n in (1,2)]),
+                          dict(common,kind="ps5",scope="d"*64,mode="observe",
+                               samples=[dict(node=n,udp=[[21*n]*100]*3) for n in (1,2)])]
+                rm.ingest(store,(rid,key),rm.Window(digest=rm.digest(base),runtime="3"*64,network="a"*16,
+                          started=end-300,finished=end,snapshots=21,available_kib=99000,rss_kib=13000,
+                          incomplete=False,traffic=[],scenes=scenes,points=[rm.Point(group=1,node=1,at=end,ms=41,selected=True)]))
+            subprocess.run(["node", "--input-type=module", "-e", HOME_FLOW],cwd=package,check=True,env=env)
+            assert store.download(store.get(sid)["token"]) == base
+        finally:
+            server.should_exit = True
+            thread.join(timeout=3)
+
+
+if __name__ == "__main__":
+    with TemporaryDirectory() as temp:
+        check(Path(temp))
+    print("Installed router workflow: HTTPS enrollment, Go upload, ranking, progress, removal and revocation passed")

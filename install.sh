@@ -16,6 +16,11 @@ if [[ -t 1 && ${TERM:-} != dumb ]]; then
   printf '  正在安装 Viawisp…\n'
 fi
 npm ci --ignore-scripts --no-fund --no-audit --no-progress --loglevel=error >/dev/null
+if command -v go >/dev/null; then
+  sh router/build.sh || echo '软路由采集程序未能编译。请检查 Go 依赖后运行 npm run build:router。' >&2
+else
+  echo '源码版未检测到 Go。使用软路由常驻功能前请安装 Go 1.23+ 并运行 npm run build:router。' >&2
+fi
 npm install --global --ignore-scripts --no-fund --no-audit --no-progress --loglevel=error . >/dev/null
 if [[ -t 1 && ${TERM:-} != dumb ]]; then
   printf '\033[1A\r\033[2K'
