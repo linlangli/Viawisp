@@ -15,3 +15,5 @@ base.yaml
 !templates/base.yaml
 result.yaml
 /bin/viawisp-*.yaml
+
+/router/bin/
