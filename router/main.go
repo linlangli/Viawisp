@@ -208,6 +208,8 @@ func runCollector(router device, manager manager, cloud *uploader, m *monitor) {
 	first := true
 	var previous collection
 	var nextProbe time.Time
+	// A restart must not reset the hourly traffic budget or require a file on flash.
+	nextDownload := time.Now().Add(time.Hour)
 	for {
 		p, revoked := m.policy()
 		if revoked {
@@ -269,6 +271,10 @@ func runCollector(router device, manager manager, cloud *uploader, m *monitor) {
 			if len(w.VideoChecks) > 0 {
 				nextProbe = time.Now().Add(15 * time.Minute)
 			}
+		}
+		if p.DownloadProbe && time.Now().After(nextDownload) && !manager.testing(time.Now().Unix()) &&
+			router.checkDownload(w, func() bool { return m.downloadAllowed(p) }) {
+			nextDownload = time.Now().Add(time.Hour)
 		}
 		if p.Mode == "standard" {
 			manager.attach(w)

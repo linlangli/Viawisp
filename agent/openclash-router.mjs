@@ -24,9 +24,9 @@ const confirm = z.literal(true)
 const count = z.int().nonnegative()
 const versionInfo = {publication_current:z.boolean().nullable().optional(),source_version:count.nullable().optional()}
 const collectionState=z.object({
-  desired:z.object({generation:count,video_probe:z.boolean().default(false),report_choices:z.boolean(),mode:z.enum(['standard','latency','paused']),seconds:z.union([z.literal(300),z.literal(360)])}),
+  desired:z.object({generation:count,download_probe:z.boolean().default(false),video_probe:z.boolean().default(false),report_choices:z.boolean(),mode:z.enum(['standard','latency','paused']),seconds:z.union([z.literal(300),z.literal(360)])}),
   heartbeat:count.nullable(),link:z.enum(['unknown','online','offline']),applied:z.boolean(),
-  health:z.object({protocol:z.literal(1),applied:count.nullable(),queued:count.max(12),dropped:count,recovered:count,
+  health:z.object({download_supported:z.boolean().optional(),protocol:z.literal(1),applied:count.nullable(),queued:count.max(12),dropped:count,recovered:count,
     failures:count,error:z.string().regex(/^[a-z_]{1,30}$/),last_error:count,last_ack:count}).nullable()
 })
 function collectionDiagnosis(row) {
@@ -47,7 +47,7 @@ function collectionDiagnosis(row) {
   }
   return [row.state,'检查最近完整窗口和样本时间，心跳不代表测量成功。']
 }
-const row = z.object({
+export const routerRow = z.object({
   collection:collectionState.optional(),
   ...versionInfo,
   router_id:rid, subscription_id:subscription, state:z.enum(['waiting','healthy','partial','stale','version_mismatch','paused','revoked']),
@@ -57,7 +57,15 @@ const stats = z.object({
   source_index:count.positive(), attempts:count, success:count, latest_at:count, latest_ms:count.nullable(),
   median_ms:z.number().nonnegative().nullable(), p95_ms:count.nullable(), eligible:z.boolean()
 })
-const analysis = z.object({
+export const analysis = z.object({
+  quality:z.object({
+    playback_verified:z.literal(false),
+    downloads:z.array(z.object({state:z.enum(['ok','unavailable','unverified','failed']),measured_at:count,
+      source_index:count.positive().optional(),bytes:z.literal(2097152).optional(),first_ms:count.optional(),
+      transfer_ms:count.optional(),mbps:z.number().positive().optional(),fresh:z.boolean()})).max(24),
+    youtube:z.array(z.object({source_index:count.positive(),latest_at:count,attempts:count,successes:count,
+      median_ms:z.number().nonnegative().nullable(),jitter_ms:z.number().nonnegative().nullable(),fresh:z.boolean()})).max(40)
+  }).optional(),
   ...versionInfo,
   status:z.enum(['missing','insufficient','available','network_unknown','stale','version_mismatch','paused','revoked']),
   digest:z.string().regex(/^[a-f0-9]{64}$/).optional(), measured_at:count.optional(), windows:count.optional(),
@@ -130,8 +138,8 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
     return result.structuredContent.result
   }
   const cloud = (service,action,fields,signal) => call('subscription router',{service,action,...fields},signal)
-  const list = async (service,signal) => z.array(row).parse(await cloud(service,'status',{},signal))
-  async function collection(service,found,args,signal) {
+  const list = async (service,signal) => z.array(routerRow).parse(await cloud(service,'status',{},signal))
+  async function collection(service,found,args,signal,health) {
     const {router_id,subscription_id,collection:state}=found
     if (!state) return fail('server_upgrade_required','请核对云端采集管理版本。')
     const info={service,...found}
@@ -142,18 +150,22 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
     if (!state.heartbeat || found.state==='revoked') return fail('collector_required','尚未收到兼容设备心跳，请核实采集器版本和登记。',info)
     const {mode,seconds,report_choices=state.desired.report_choices}=args
     const video_probe=args.video_probe??(mode==='standard' && state.desired.video_probe)
+    const download_probe=args.download_probe??(mode==='standard' && state.desired.download_probe)
+    if(download_probe && mode!=='standard') return fail('input','下载探测只适用于标准采集。')
+    if(download_probe && health.router_download!==1) return fail('server_upgrade_required','服务端不支持下载探测。')
+    if(download_probe && !state.health?.download_supported) return fail('collector_upgrade_required','请先核对采集器版本和心跳。')
     if (video_probe && mode!=='standard') return fail('input','轻量探测只适用于标准采集。')
     const {generation}=state.desired
-    const revision=hash([service,router_id,subscription_id,state.desired,mode,seconds,report_choices,video_probe])
+    const revision=hash([service,router_id,subscription_id,state.desired,mode,seconds,report_choices,video_probe,download_probe])
     if (args.confirm && (args.revision!==revision || signal?.aborted)) return fail('plan_changed','设备或采集计划已变化，请重新预览。',info)
-    if (mode===state.desired.mode && seconds===state.desired.seconds && report_choices===state.desired.report_choices && video_probe===state.desired.video_probe) return done('current','云端设置已一致，设备执行情况见回执。',info)
+    if (mode===state.desired.mode && seconds===state.desired.seconds && report_choices===state.desired.report_choices && video_probe===state.desired.video_probe && download_probe===state.desired.download_probe) return done('current','云端设置已一致，设备执行情况见回执。',info)
     const effect={standard:'恢复标准采集和已授权的专项任务',latency:'仅采集延迟，跳过连接统计和专项任务',paused:'暂停采集和专项任务，仅保留心跳'}[mode]
     if (!args.confirm) return {status:'ready',...info,next:{kind:'confirm',tool:'viawisp_execute',
-      arguments:{action:'collection',router_id,mode,seconds,report_choices,video_probe,revision},
-      message:effect+(video_probe?'。YouTube 轻量探测开启，每轮最多三条线路，间隔至少 15 分钟，消耗少量流量':'。YouTube 轻量探测关闭')+'。业务节点序号上报'+(report_choices?'开启，管理员可核对节点名':'关闭')+'。采集窗口 '+seconds+' 秒，切换时丢弃旧队列和未完成窗口。可能影响家庭排名。离线设备重连后接收，不改变订阅链接或刷新计划。'}}
-    const saved=collectionState.parse(await cloud(service,'collection',{router_id,generation,mode,seconds,report_choices,video_probe,confirm:true},signal))
+      arguments:{action:'collection',router_id,mode,seconds,report_choices,video_probe,download_probe,revision},
+      message:effect+(download_probe?'。采集器启动满一小时后，按当前代理规则每小时最多下载一次 2 MiB，消耗套餐流量，仅供诊断':'。下载探测关闭')+(video_probe?'。YouTube 轻量探测开启，每轮最多三条线路，间隔至少 15 分钟，消耗少量流量':'。YouTube 轻量探测关闭')+'。业务节点序号上报'+(report_choices?'开启，管理员可核对节点名':'关闭')+'。采集窗口 '+seconds+' 秒，切换时丢弃旧队列和未完成窗口。可能影响家庭排名。离线设备重连后接收，不改变订阅链接或刷新计划。'}}
+    const saved=collectionState.parse(await cloud(service,'collection',{router_id,generation,mode,seconds,report_choices,video_probe,...(health.router_download===1?{download_probe}:{}),confirm:true},signal))
     const checked=(await list(service,signal)).find(r=>r.router_id===router_id && r.subscription_id===subscription_id)
-    if (![saved,checked?.collection].every(c=>c?.desired.generation===generation+1 && c.desired.mode===mode && c.desired.seconds===seconds && c.desired.report_choices===report_choices && c.desired.video_probe===video_probe))
+    if (![saved,checked?.collection].every(c=>c?.desired.generation===generation+1 && c.desired.mode===mode && c.desired.seconds===seconds && c.desired.report_choices===report_choices && c.desired.video_probe===video_probe && c.desired.download_probe===download_probe))
       return fail('unverified','未能核实云端设置。请先重新读取采集状态。')
     return done('collection_saved','云端已保存并回读。请核对设备心跳和 applied 后再判断执行结果。',{service,...checked})
   }
@@ -448,7 +460,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
       if (operation==='apply') return await apply(service,args,signal,notify)
       const routers=(await list(service,signal)).filter(item=>!args.subscription_id || item.subscription_id===args.subscription_id)
       if (operation==='status') return done('status','已读取云端最近上报。离线时无法据此确认本地进程状态。',{service,routers,
-        capabilities:{metrics:true,video_network:health.video_network===1,collection:health.router_collection===1,history:health.router_history===1,scenes:health.router_scenes===1,observe:health.router_observe===1,priority:health.home_priority===1,scene_priority:health.scene_priority===1,video_cost:health.video_cost===1,scene_layout:health.scene_layout===1}})
+        capabilities:{metrics:true,router_download:health.router_download===1,video_network:health.video_network===1,collection:health.router_collection===1,history:health.router_history===1,scenes:health.router_scenes===1,observe:health.router_observe===1,priority:health.home_priority===1,scene_priority:health.scene_priority===1,video_cost:health.video_cost===1,scene_layout:health.scene_layout===1}})
       const found=routers.find(item=>item.router_id===args.router_id)
       if (!found) return fail('unknown_router','此服务没有该设备，请用 openclash_router_status 重新选择。')
       if (operation==='selection') {
@@ -467,7 +479,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
       if (operation==='collection') {
         if (args.video_probe && health.video_network!==1) return fail('server_upgrade_required','当前服务缺少视频网络排名。')
         if (health.router_collection!==1) return fail('server_upgrade_required','服务不支持云端采集管理。')
-        return await collection(service,found,args,signal)
+        return await collection(service,found,args,signal,health)
       }
       if (operation==='priority') {
         if (args.layout && health.scene_layout!==1) return fail('server_upgrade_required','当前服务尚不支持合并业务分组。')
@@ -495,7 +507,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
         }
       }
       const notice=result.publication_current===false ? '仅适用于路由器已核验的旧配置，不能套用到最新发布。' : ''
-      return done(result.status,notice+'仅表示该路由器观察到的网页延迟和流量活动。无法推断视频卡顿或游戏对战延迟。',{...result,router_id,hours,method:'url-test'})
+      return done(result.status,notice+'仅表示路由器侧的网络测量。下载为当前出口样本，YouTube 探测仅代表连通性。无法推断视频卡顿或游戏对战延迟。',{...result,router_id,hours,method:'url-test'})
     } catch (err) {
       if (['unknown_host_key','host_key_changed','authentication_failed'].includes(err.message)) return fail(err.message,'请在本机核实 SSH 信任和权限，禁止跳过指纹校验。')
       return fail('unavailable','无法验证云端或软路由状态。请检查管理连接和插件版本，再核对原目标。')

@@ -67,6 +67,15 @@ try {
     const auto = validated.structuredContent.result.groups[1]
     if (auto.type !== 'url-test' || auto.check.tolerance !== 50) throw Error('basic group preset')
   }
+  if (args.action==='probe' && !args.upload) {
+    const denied=await c.callTool({name:'subscription_probe',arguments:{id:args.id,node:args.node,mode:args.mode}})
+    if (!denied.isError) throw Error('unconfirmed probe')
+    const plan=await c.callTool({name:'viawisp_plan',arguments:{goal:'manage',task:{action:'device.probe',id:args.id,node:args.node,mode:args.mode}}})
+    const next=plan.structuredContent.result.next
+    if(next.kind!=='confirm') throw Error(JSON.stringify(next))
+    const checked=await c.callTool({name:'viawisp_execute',arguments:{...next.arguments,confirm:true}})
+    if(checked.structuredContent.result.data.sample?.node!==args.node) throw Error(JSON.stringify(checked.structuredContent.result.next))
+  }
   const tool=({probe:'subscription_probe',history:'subscription_measurements'})[args.action] || 'subscription_device'
   if (tool !== 'subscription_device') delete args.action
   const r=await c.callTool({name:tool,arguments:args})
@@ -96,7 +105,7 @@ try {
     report = call('ranking', device=setup['device'], network='home')
     assert report['current'] and report['nodes'][0]['successes'] == 3, report
     assert report['nodes'][1]['successes'] == 0
-    local = call('probe', mode='network', node='offline', network='office')
+    local = call('probe', mode='network', node='offline', network='office', confirm=True)
     assert 'uploaded' not in local
     assert call('history')[0]['freshness']['network'] == 'fresh'
     assert call('metrics', device=setup['device'], network='office')['status'] == 'missing'

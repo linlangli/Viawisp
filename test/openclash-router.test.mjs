@@ -41,7 +41,7 @@ async function fixture(t) {
       state.networkCalls++
       throw Error('no cloud')
     }
-    const responses={'auth status':{admin:true,url:service},doctor:{api:2,router_metrics:state.health,router_scenes:1,router_observe:1,home_priority:1},
+    const responses={'auth status':{admin:true,url:service},doctor:{api:2,router_metrics:state.health,router_download:state.download,router_collection:1,router_scenes:1,router_observe:1,home_priority:1},
       'subscription list':[{id:'s',pid:'daily',paused:0,name:'test'}],
       'subscription probe':{digest,nodes:['Node A']}}
     let result=responses[key]
@@ -53,7 +53,7 @@ async function fixture(t) {
         result={state:'registered',router_id:state.id}
       }
       if (data.action==='status') result=state.offline?[]:[{state:state.cloudState??'healthy',router_id:state.id,subscription_id,last_sample:state.latest??100,
-          rss_kib:12000,available_kib:60000,delay_nodes:1,snapshots:2,secret:'private-secret'}]
+          collection:state.collection,rss_kib:12000,available_kib:60000,delay_nodes:1,snapshots:2,secret:'private-secret'}]
       if (data.action==='revoke') result={state:'revoked',router_id:data.router_id}
       if (data.action==='rank') result={status:'available',groups:[{group:1,observed:1,failed_latest:0,current:null,
           best:[{source_index:1,attempts:4,success:4,latest_at:100,latest_ms:52,p95_ms:52,median_ms:50,eligible:true}]}],
@@ -331,4 +331,20 @@ test('a legacy home server never receives a business change or a generic write a
   const flat=await f.task('plan',{goal:'prioritize',router_id:f.id,layout:'flat'})
   assert.equal(flat.reason,'server_upgrade_required')
   assert.equal(f.requests.some(input=>input.action==='priority'),false)
+})
+
+test('download diagnostic requires compatible cloud and collector, cost preview and unchanged consent',async t=>{
+  const s=await fixture(t)
+  s.id='a'.repeat(32)
+  s.collection={heartbeat:123,link:'online',applied:true,desired:{generation:1,mode:'standard',seconds:300,report_choices:false},
+    health:{protocol:1,applied:1,queued:0,dropped:0,recovered:0,failures:0,error:'none',last_error:0,last_ack:100}}
+  const task={goal:'collection',mode:'standard',seconds:300,router_id:s.id,download_probe:true}
+  assert.equal((await s.task('plan',task)).reason,'server_upgrade_required')
+  s.download=1
+  assert.equal((await s.task('plan',task)).reason,'collector_upgrade_required')
+  s.collection.health.download_supported=true
+  const plan=await s.task('plan',task)
+  assert.match(plan.next.message,/2 MiB/)
+  assert.equal((await s.task('execute',{...plan.next.arguments,download_probe:false,confirm:true})).reason,'plan_changed')
+  assert.ok(!s.requests.some(x=>x.action==='collection'))
 })

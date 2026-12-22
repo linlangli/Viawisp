@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
+import { analysis, routerRow } from './openclash-router.mjs'
 import { scheduler } from './openclash-scheduler.mjs'
 import { endpoint } from './onboarding.mjs'
 import { bundle } from './servers.mjs'
@@ -21,6 +22,8 @@ const operation = (action, fields) => z.strictObject({action:z.literal(action), 
 const server = {domain:endpoint,ssh}
 const patch = z.record(z.string(),z.unknown()).describe('只传变化的策略字段。对象按字段更新，列表整体替换。')
 export const changes = z.discriminatedUnion('action', [
+  operation('device.probe',{...bySubscription,mode:z.enum(['network','download','youtube','both']),
+    node:z.string().min(1).max(512).optional(),video:z.string().regex(/^[a-zA-Z0-9_-]{11}$/).optional()}),
   operation('source.import',{id,values:z.strictObject({name,handle})}),
   operation('source.remove',{id}),
   operation('profile.create',{id,values:patch}),
@@ -49,6 +52,7 @@ export const recoveries = z.discriminatedUnion('action',[
 export const queries = z.discriminatedUnion('action',[
   ...['source','subscription','profile','monitor','device','history'].map(k=>operation(k,
     k==='source'||k==='profile'?{id:id.optional()}:bySubscription)),
+  operation('network',{...bySubscription,router_id:z.string().regex(/^[a-f0-9]{32}$/).optional()}),
   operation('receipt',{id:handle}),operation('job',{id}),operation('client',{}),
   operation('server',{domain:endpoint.optional(),ssh:ssh.optional()})
 ])
@@ -104,6 +108,15 @@ const impact = {
   undo:'恢复变更前的配置。涉及策略时重新检测并发布，不恢复历史测量。'
 }
 const summary = ({id,name,pid,paused,updated_at})=>({id,name,pid,paused,updated_at})
+// Describes telemetry placement, independently of any publication or ranking policy.
+function placement(entry,routers) {
+  const candidates=routers.filter(r=>r.subscription_id===entry.id && r.state!=='revoked')
+    .map(({router_id,state,last_sample,collection})=>({
+      router_id,state,last_sample,link:collection?.link,applied:collection?.applied,mode:collection?.desired.mode
+    }))
+  return {mode:candidates.length?'home':'basic',local_background_required:false,
+    latency_source:candidates.length?'router':'client',routers:candidates}
+}
 const safeProfile = ({id,name,sources,groups,interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms})=>
   ({id,name,sources,groups:groups?.map(g=>g.name),interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms})
 
@@ -121,6 +134,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       }
       return value
     }
+    const inventory=async (health,service)=>health.router_metrics===1?
+      z.array(routerRow).parse(await invoke('subscription router',{action:'status',service})):[]
     const service = async (action,input) => {
       const handler=services.get('server_'+action)
       if (!handler) throw Error('unsupported')
@@ -136,7 +151,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       const connected=auth.admin && !auth.v1 && !auth.migration_pending
       if(tool==='discover') {
         const host=dependencies()
-        const data={mode,protocol:1,loaded,installed:current,restart_required:stale,skills:skillState(),
+        const data={mode,protocol:1,local_background_required:false,local_diagnostics:'on_demand',loaded,installed:current,restart_required:stale,skills:skillState(),
           dependencies:{...host.dependencies,browser:host.browser_found,mihomo:host.mihomo_found,user_service:host.user_service},
           service:auth.url,permission:auth.admin?'admin':auth.operator?'operator':'none',migration_pending:auth.migration_pending,
           server_check:localOnly?'skipped':!auth.url?'not_connected':!connected?'admin_required':'unavailable'}
@@ -151,8 +166,9 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
               digest:!health.server_digest?'unknown':health.server_digest===loaded.server?'matched':'different'}
             data.server_check=health.task_protocol===1?'compatible':'upgrade_required'
             data.subscriptions=(await invoke('subscription list')).map(summary)
-            if(health.router_metrics) data.routers=(await invoke('subscription router',{action:'status',service:auth.url}))
-              .map(({router_id,subscription_id,state,last_sample})=>({router_id,subscription_id,state,last_sample}))
+            const routers=await inventory(health,auth.url)
+            data.routers=routers.map(({router_id,subscription_id,state,last_sample})=>({router_id,subscription_id,state,last_sample}))
+            for(const entry of data.subscriptions) entry.collection=placement(entry,routers)
           } catch { data.inventory_incomplete=true }
         }
         data.recommendations=[]
@@ -180,10 +196,17 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         const issues=[]
         if(data.subscription?.paused) issues.push('paused')
         if(data.subscription && !data.subscription.pid) issues.push('unbound')
-        if(data.subscription?.summary?.passed===0) issues.push('no_available_nodes')
+        if(data.subscription?.summary?.passed===0 || data.server?.passed===0) issues.push('no_available_nodes')
         if(data.subscription?.summary?.sources?.some(s=>s.state!=='online')) issues.push('source_degraded')
         if(data.local?.last?.failed_at) issues.push('device_probe_failed')
-        if(data.local && !data.local.configured) issues.push('timer_disabled')
+        if(data.router) {
+          const {state,link,applied,mode}=data.router
+          if(link!=='online') issues.push(link==='offline'?'router_offline':'heartbeat_unknown')
+          if(applied===false) issues.push('settings_pending')
+          if(mode==='paused') issues.push('collection_paused')
+          if(state!=='healthy') issues.push('router_'+state)
+          if(data.measurement.status!=='available') issues.push('measurement_'+data.measurement.status)
+        }
         if(data.task_protocol!==undefined && data.task_protocol!==1) issues.push('upgrade_required')
         if(data.ai?.failures || data.auto?.failures) issues.push('monitor_failures')
         return done({...data,issues},issues.length?'发现需要核对的状态，未执行变更。':'已完成现有数据检查，未主动测速。')
@@ -261,7 +284,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       }
       if(action==='source') return done({sources:(await invoke('source list')).filter(r=>!task.id||r.id===task.id)})
       if(action==='profile') return done({profiles:(await invoke('profile list')).filter(r=>!task.id||r.id===task.id).map(safeProfile)})
-      const subscriptionTarget=['profile.patch','monitor.patch','monitor','history','device','subscription'].includes(action)
+      const subscriptionTarget=['profile.patch','monitor.patch','monitor','history','device','network','subscription'].includes(action)
         || area==='device' || area==='subscription' && verb!=='create'
       let entry
       if(subscriptionTarget) {
@@ -277,6 +300,42 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         if(action==='history') return done({versions:await invoke('history list '+entry.id)})
         if(action==='monitor') return report({subscription:summary(entry),profile:entry.pid?safeProfile(await invoke('profile get '+entry.pid)):null,
           ai:entry.ai_monitor,auto:entry.auto_monitor})
+        if(action==='network' || action==='device.enable') {
+          const collection=placement(entry,await inventory(health,auth.url))
+          const data={subscription:summary(entry),collection,
+            server:{passed:entry.summary?.passed,candidates:entry.summary?.candidates}}
+          const routers=collection.routers
+          if(action==='network') {
+            if(!routers.length && !task.router_id)
+              return report({...data,note:'基础模式。服务端检查可用性，支持 url-test 的分组由客户端实测。没有家庭延迟样本，未启动电脑测速。'})
+            const router=task.router_id?routers.find(r=>r.router_id===task.router_id):routers.length===1?routers[0]:null
+            if(!router) return {status:'input',outcome:'target_required',data,
+              next:{kind:'ask',field:'router_id',choices:routers,message:'请指定本订阅下唯一有效的软路由。'}}
+            const {status,groups,quality,measured_at,publication_current,source_version}=analysis.parse(
+              await invoke('subscription router',{action:'rank',service:auth.url,router_id:router.router_id,hours:24,limit:5}))
+            return report({...data,router,measurement:{status,groups,quality,measured_at,publication_current,source_version},
+              note:'最近 24 小时云端记录。检查心跳、样本时间和版本。下载只代表该出口，YouTube 连通性不能证明播放流畅。未启动测速。'})
+          }
+          if(routers.length) return stop('router_registered','订阅已有软路由，请先查网络报告。如需比较当前电脑网络，可按需单次诊断。',data)
+        }
+        if(action==='device.probe') {
+          const {mode,node,video}=task
+          const browser=['youtube','both'].includes(mode)
+          const host=dependencies()
+          if(!host.mihomo_found || browser && !host.browser_found)
+            return stop('device_unavailable',browser?'本机实播需要 Mihomo 和浏览器。':'本机诊断需要 Mihomo。')
+          if(video && !browser) return stop('invalid_video','只有实播模式可指定视频。')
+          const {nodes,digest}=await invoke('subscription probe',{id:entry.id,mode:'list'})
+          if(!/^[a-f0-9]{64}$/.test(digest)) return stop('unverified','无法核对订阅版本。')
+          if(executing && saved.digest!==digest) return stop('subscription_changed','订阅版本已变化，请重新选择节点。')
+          if(!node || nodes.filter(n=>n===node).length!==1) return {status:'input',outcome:'target_required',data:{},
+            next:{kind:'ask',field:'node',choices:nodes,message:'请指定一个完整节点名，仅在这台电脑上诊断一次。'}}
+          if(!executing) return request({subscription:summary(entry),mode,node,video,upload:false},
+            '在当前电脑上单次诊断，消耗流量，结果仅保存到本机，不上传、不注册后台任务。'+(browser?'将启动浏览器实播。':''),{digest})
+          const sample=await invoke('subscription probe',{id:entry.id,origin:auth.url,digest,node,mode,video,confirm:true})
+          if(sample.node!==node || sample.origin!=='device' || sample.uploaded) return stop('unverified','未能核实单次诊断结果。')
+          return done({sample},'已完成本机单次诊断，未上传或修改策略。')
+        }
         if(area==='device') {
           const device=(action,options={})=>invoke('subscription device',{id:entry.id,origin:auth.url,action,...options})
           const local=await device('status')
@@ -285,7 +344,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             return stop('device_unavailable','请检查订阅绑定、暂停状态、Mihomo 和服务端采集支持。')
           const guard=sha(JSON.stringify([summary(entry),local]))
           if(!executing) return request({subscription:summary(entry),local,network:task.network,minutes:task.minutes},
-            verb==='disable'?'停用本机定时任务。':'对全部节点测速并上传设备和网络代号、节点序号与样本，会消耗流量。',{guard})
+            verb==='disable'?'停用本机定时任务。':(verb==='enable'?'将注册本机后台定时任务。':'本机执行一次。')+'对全部节点测速并上传设备和网络代号、节点序号与样本，会消耗流量。',{guard})
           if(guard!==saved.guard) return stop('device_changed','当前设备或订阅已变化。')
           const result=await device(verb,{network:task.network,minutes:task.minutes,confirm:true})
           const checked=await device('status')

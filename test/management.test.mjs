@@ -40,7 +40,17 @@ function fixture() {
   const run=async(cmd,{data})=>{
     switch(cmd.join(' ')){
     case 'auth status':return reply({url:state.origin,admin:true})
-    case 'doctor':return reply({api:2,task_protocol:state.revision,remote_clients:1,device_metrics:1})
+    case 'doctor':return reply({api:2,task_protocol:state.revision,remote_clients:1,device_metrics:1,router_metrics:1})
+    case 'subscription router':
+      if(state.broken)throw Error('unavailable')
+      if(data.action==='status')return reply(state.routers??[])
+      if(data.action==='rank')return reply({status:'stale',groups:[],activity:[],quality:{downloads:[],youtube:[],playback_verified:false}})
+      throw Error('unexpected')
+    case 'capability catalog':return reply({capabilities:[],scenes:[]})
+    case 'subscription probe':
+      if(data.mode==='list')return reply({nodes:['A','B'],digest:(state.digest??'b').repeat(64)})
+      state.writes.push(data)
+      return reply({node:data.node,origin:'device'})
     case 'subscription list':return reply(state.list)
     case 'subscription device':
       if(data.action==='status')return reply({configured:!!state.configured})
@@ -63,6 +73,7 @@ function fixture() {
   state.services=new Map()
   const manager=management({run,clock:()=>state.time,versions:()=>({version:state.version,server:'package'}),
     dependencies:()=>({mihomo_found:true}),services:state.services})
+  state.manage=manager
   state.plan=task=>manager('plan',{goal:'manage',task})
   state.execute=plan=>manager('execute',{...plan.next.arguments,confirm:true})
   return state
@@ -119,4 +130,42 @@ test('service tasks check drift, backup and installed digest before success',asy
   assert.equal((await s.execute(await s.plan(task))).status,'done')
   assert.equal(s.writes.length,1)
   assert.equal((await s.plan(task)).status,'done')
+})
+
+test('network reads by subscription, never switches to a computer on missing, offline or ambiguous data',async()=>{
+  const s=fixture()
+  const report=(router_id)=>s.manage('diagnose',{task:{action:'network',id:'one',router_id}})
+  const router={router_id:'a'.repeat(32),subscription_id:'one',state:'stale',last_sample:1,
+    available_kib:null,rss_kib:null,snapshots:null,delay_nodes:0,
+    collection:{link:'offline',heartbeat:1,applied:false,health:null,desired:{generation:1,mode:'standard',seconds:300,report_choices:false}}}
+  s.routers=[{...router,state:'revoked'},{...router,subscription_id:'two',router_id:'b'.repeat(32)}]
+  assert.equal((await report()).data.collection.mode,'basic')
+  s.routers[0]=router
+  const env=await s.manage('discover',{environment:true})
+  assert.equal(env.data.subscriptions[0].collection.mode,'home')
+  assert.equal(env.data.local_background_required,false)
+  assert.ok((await report()).data.issues.includes('router_offline'))
+  assert.equal((await s.plan({action:'device.enable',id:'one'})).reason,'router_registered')
+  s.routers.push({...router,router_id:'c'.repeat(32)})
+  assert.equal((await report()).next.field,'router_id')
+  assert.equal((await report('b'.repeat(32))).next.field,'router_id')
+  assert.equal((await report(router.router_id)).data.measurement.quality.playback_verified,false)
+  s.broken=true
+  assert.equal((await report()).status,'blocked')
+  assert.equal((await s.manage('discover',{environment:true})).data.inventory_incomplete,true)
+  assert.equal(s.writes.length,0)
+})
+
+test('single device probe needs a unique node, matching publication and explicit execution',async()=>{
+  const s=fixture(),task={action:'device.probe',id:'one',mode:'download'}
+  assert.equal((await s.plan(task)).next.field,'node')
+  task.node='A'
+  const plan=await s.plan(task)
+  s.digest='c'
+  assert.equal((await s.execute(plan)).reason,'subscription_changed')
+  assert.equal(s.writes.length,0)
+  assert.equal((await s.execute(await s.plan(task))).status,'done')
+  assert.equal(s.writes.length,1)
+  assert.equal(s.writes[0].confirm,true)
+  assert.equal(s.writes[0].upload,undefined)
 })

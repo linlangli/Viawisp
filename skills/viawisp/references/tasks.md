@@ -8,7 +8,7 @@
 
 1. 调用 `viawisp_discover({})`，检查 `data.scope=cloud`。若 role=read 只允许查询。即使用户要求变更也须先通过本机管理员另行授权。从 subscriptions、routers 匹配订阅及未撤销的 router_id。有多个匹配时请用户选择，不猜测。401 时请管理员通过本机统一任务的 client 状态核对实例、独立权限和到期时间，勿在聊天收集密钥。
 2. `viawisp_diagnose({router_id})` 检查心跳、积压和版本。用 `viawisp_status({router_id,view})`，view 可为 collection、rank、scenes、priority、selection。仅用户要看名称时对 selection 增加 include_names=true。只报告云端最后一次快照和时间。
-3. 请求变更时调用 `viawisp_plan({"operation":{"goal":"collection","router_id":"替换成选定ID","mode":"standard","video_probe":true}})`。示例仅用于明确要求轻量探测。mode 可选 standard、latency、paused，seconds 可选 300 或 360。省略 report_choices 和 video_probe 保持原设置，离开标准模式自动关闭主动探测。恢复标准采集可能继续已授权任务。
+3. 请求变更时调用 `viawisp_plan({"operation":{"goal":"collection","router_id":"替换成选定ID","mode":"standard","video_probe":true}})`。示例仅用于明确要求轻量探测。mode 可选 standard、latency、paused，seconds 可选 300 或 360。省略 report_choices、download_probe 和 video_probe 保持原设置，离开标准模式自动关闭主动探测。恢复标准采集可能继续已授权任务。
 4. 家庭排序使用 operation 的 goal=prioritize 或 unprioritize，先开家庭排序，再单独传 kind=youtube 或 ps5。仅实战范围已核对并获授权时对 ps5 使用 verified=true。调整布局单独传 goal=prioritize 和 layout=flat 或 nested。每次一项。撤回家庭排序影响全部业务。远程 `viawisp_recover({router_id})` 只预览暂停采集，无法撤销局域网临时策略。
 5. 仅 status=ready 时说明目标订阅、旧值、拟改值和 next.message 全部影响。用户确认后复制 next.arguments，增加 confirm=true 调用 viawisp_execute。不要修改票据或参数。超时、冲突或重启后重新预览并确认。blocked 时停止，不改走其他接口。done 后回读 collection 或 priority，区分云端保存、设备已应用、客户端已刷新。
 
@@ -48,6 +48,10 @@
 未知协议、异常、缺字段或没有结果都不能报告成功。只允许返回到上述六个工具。不要自行生成 revision。上一项授权仅用于该项，不能自动接着进入下一步。
 
 ## 云端采集管理
+
+只读查询先用 view=rank 查 quality。downloads 是当前规则选中的单一出口对 Cloudflare 的短时下载样本。仅 state=ok 且 fresh=true 才可描述近期吞吐量。youtube 汇总已授权轻量探测的尝试数、成功数、成功延迟中位数和相邻成功延迟差的中位数。缺测和过期要指出，playback_verified=false 表示本报告无法验证实播、卡顿或分辨率。不要将节点序号套到另一版订阅。
+
+download_probe 默认关闭。用户明确需要时核对服务 router_download 和设备 health.download_supported。预览 goal=collection、mode=standard、原 seconds、download_probe=true，说明采集器启动满一小时并保持心跳后，通过当前规则每小时最多一次 2 MiB，按套餐倍率计费。video_probe 是独立开关，沿用原有视频流程。离开标准模式会关闭两项主动探测。变更须确认，保存后再核对心跳与 applied。
 
 1. 已连接服务的管理员运行 `viawisp_discover({cloud_only:true})`，按服务地址、订阅和设备核对 router_id。多台设备先选择。缺少 capabilities.collection 时仅能查看旧上报，不得用本机采集替代。只读诊断用 `viawisp_diagnose({router_id})`，查看策略用 `viawisp_status({router_id,view:"collection"})`。无需安装控制端定时任务、SSH 或本机关联。
 2. 依次报告 data.diagnosis、data.collection.link、heartbeat、desired、applied、data.last_sample 和 state。时间为 Unix 秒。unknown 表示没有收到过心跳，先核对版本。offline 表示超过 180 秒未收到心跳，仅凭这个结果无法推断进程退出。pending 代表待回执。paused 只留心跳。health 的 queued、dropped、recovered、failures 是当前进程的积压、丢弃、补传和失败计数。last_error 与 last_ack 分别是最近错误和最近成功应答的样本时间，零表示无记录。不要将历史错误当成当前故障。心跳正常但窗口超 15 分钟仍属 stale。

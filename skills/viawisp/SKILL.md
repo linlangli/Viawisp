@@ -11,6 +11,12 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 若 `viawisp_plan` 输入包含 `operation`，使用[远程任务协议](references/tasks.md#远程-https-入口)。只调用此实例公开的六个工具，从空参数 discover 开始。不要索要凭证、SSH、本机路径或启动本机采集。远程 recover 只预览暂停采集。状态查询先辨别网络证据和实播证据，禁止把网络排名说成已验证 4K。以下本地流程仅用于完整插件和本地 guided 模式。
 
+## 默认采集分工
+
+管理电脑无需常驻。一般的网络、延迟、下载或视频表现查询，完整插件和 --tasks 先用 `viawisp_status` 或 `viawisp_diagnose` 的 task.action=network，按订阅名称或 ID 查已有云端记录。无软路由时由服务端检查可用性及出口信誉，兼容客户端按已有配置测速。家庭模式复用已登记软路由。区分未登记、离线、暂停、过期、版本不符和查询失败。不得用服务器延迟代替家庭或本机体验，不自动启用探测、常驻、排序或部署。
+
+只有用户明确要核对当前电脑的体验才预览 device.probe，说明流量和范围，确认后执行。缺少本机 Mihomo 或浏览器不影响常规管理。不要在换电脑时复制定时器或停用原任务。
+
 ## 本地优先使用统一任务
 
 本机完整版和 --tasks 模式先读[统一管理任务](references/management.md)。通过 `viawisp_discover({"environment":true})` 发现版本、权限、已连接实例、依赖和设备。配置来源、策略、订阅、监控、设备、独立客户端或服务时，优先使用 goal=manage 的预览、确认、执行和回执流程。下文分项工具用于兼容与补充检查。不得绕过任务失败、冲突或用户确认。软路由保持原有任务协议。
@@ -162,6 +168,8 @@ strategies:
 
 ### 设备定时探测和独立排名
 
+仅限明确要求本机定时采集、查看独立排名或管理旧任务。已有软路由登记时不要新增本机定时采集。
+
 1. 先用 subscription_list 核对订阅 ID，要求管理员接入、已绑定、未暂停。用 subscription_device 的 action=list 检查服务端支持，404 时核对服务版本。缺少工具则更新插件并重启 Agent。用户希望在某台设备上运行时，需要在那台设备执行。支持 macOS launchd 和 Linux systemd 用户服务。需要 Mihomo，可设 VIAWISP_MIHOMO 或放入 PATH。
 2. 说明会对全部已发布节点各做 3 次普通网络请求，并上传设备随机代号、网络代号、订阅版本摘要、节点序号、采集时间、任务间隔和延迟样本。取得用户同意后，subscription_device 传 id、action=enable、minutes（默认 30，5–1440）、confirm=true。单次采集用 run。默认按网关自动识别网络，无法识别时请用户选一个固定 network 代号，如 home。固定代号不会随网络切换，避免混用。不要使用真实 Wi-Fi 名或密钥。停用用 disable 和 confirm=true，卸载前先停用。
 3. status 返回本机配置和上次结果。list 返回设备、网络和采集时间。ranking 需要 id、device、network，返回最近一轮按成功次数和延迟中位数排列的全部节点，包括失败项。先看 status，version_changed 表示订阅版本变化，missing 表示没有对应数据。排名只供分析，不自动修改分组、筛选、客户端选择和订阅发布顺序。设备网络切换或重新发布途中产生的失效样本会被拒绝。
@@ -170,7 +178,7 @@ strategies:
 5. 超过两个任务周期加 5 分钟没有上报会返回 offline_suspected，可能是休眠、换网或任务停止。未知周期不推断离线。遇到 fallback=client_probe 时建议在目标设备复测缺少的项目，不用服务器或其他网络结果填补，不据此判定节点故障。paused 时先告知已暂停。
 6. 单节点默认只保存本机。仅在用户明确同意上传本次结果后，对已绑定、未暂停的订阅调用 subscription_probe 时附带 upload=true 和 confirm=true，network 规则同上。上传测量数值或失败标记，不含视频 ID、错误详情。单节点回传不修改整轮排名，定时任务不自动测下载和视频。
 
-用户要求测网络、下载速度或 YouTube 流畅度时，用 subscription_list 定位订阅 ID。对该 ID 调用 subscription_probe，mode=list 获取已发布节点名，再按完整 node 名逐个调用。mode 可选 network（普通网络）、download、youtube、both（下载和视频），video 可传 11 位 YouTube 视频 ID。每次仅测一个节点，说明会消耗流量。未指定范围时先选一个有代表性的节点。需要本机 Mihomo，实播还需要 Chrome 或 Chromium。
+用户明确要求本机单次探测且使用兼容入口时，用 subscription_list 定位订阅 ID。对该 ID 调用 subscription_probe，mode=list 获取已发布节点名，说明流量影响，确认后传完整 node 名及 confirm=true。mode 可选 network（普通网络）、download、youtube、both（下载和视频），video 可传 11 位 YouTube 视频 ID。每次仅测一个节点，说明会消耗流量。目标不明确时先请用户选择。需要本机 Mihomo，实播还需要 Chrome 或 Chromium。
 
 报告下载 Mbps、首字节时间和样本是否完整。视频同时报告实际分辨率、起播时间、播放进度、卡顿次数与时长、掉帧率。错误或广告中断记为未取得样本。短时测量仅代表当前设备和线路，不据此修改策略。
 

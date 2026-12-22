@@ -107,7 +107,7 @@ class PilotRemote < PilotMenu
     mode = data.fetch('mode')
     raise '未知检测模式' unless %w[list network download youtube both].include?(mode)
     upload = data['upload'] == true
-    raise '请先确认上传本次测速结果' if upload && data['confirm'] != true
+    raise '请先确认本机测速及可能的上传' if (mode != 'list' || upload) && data['confirm'] != true
     if upload
       raise '需要已绑定且未暂停的订阅' unless entry['pid'] && entry['paused'] == 0
       raise '请先升级 Viawisp 服务端以支持单次测速回传' unless v2('GET', 'health')['device_metrics'] == 1
@@ -147,6 +147,8 @@ class PilotRemote < PilotMenu
       result['service_groups'] = services unless services.empty?
       return result
     end
+    raise '服务已变更' if data['origin'] && data['origin'] != origin
+    raise '订阅已变更' if data['digest'] && data['digest'] != Digest::SHA256.hexdigest(body)
     targets = nodes.select { |node| node.fetch('name') == data['node'] }
     raise '请用 list 查询并指定唯一的完整节点名' unless targets.size == 1
     raise '请通过 VIAWISP_MIHOMO 指定本机 Mihomo 路径' unless File.executable?(mihomo_core)
@@ -312,7 +314,7 @@ class PilotRemote < PilotMenu
     when 'collection'
       raise '采集策略需要授权' unless data['confirm'] == true
       method, route = 'PUT', "routers/#{rid}/collection"
-      payload = data.slice('generation','mode','seconds','report_choices','video_probe','confirm')
+      payload = data.slice('generation','mode','seconds','report_choices','video_probe','download_probe','confirm')
     when 'priority'
       method, route = 'GET', "routers/#{rid}/priority"
       if data.key?('enabled')

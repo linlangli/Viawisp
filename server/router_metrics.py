@@ -33,6 +33,9 @@ CREATE TRIGGER IF NOT EXISTS router_collection_cleanup AFTER DELETE ON router_ag
  BEGIN DELETE FROM router_collection WHERE rid=OLD.id; END;
 CREATE TRIGGER IF NOT EXISTS router_collection_revoke AFTER UPDATE OF revoked ON router_agents
  WHEN NEW.revoked IS NOT NULL BEGIN DELETE FROM router_collection WHERE rid=NEW.id; END;
+CREATE TABLE IF NOT EXISTS download_probes(rid TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS download_cleanup AFTER DELETE ON router_collection
+ BEGIN DELETE FROM download_probes WHERE rid=OLD.rid; END;
 CREATE TABLE IF NOT EXISTS video_probes(rid TEXT PRIMARY KEY);
 CREATE TRIGGER IF NOT EXISTS video_cleanup AFTER DELETE ON router_collection
  BEGIN DELETE FROM video_probes WHERE rid=OLD.rid; END;
@@ -59,6 +62,7 @@ class Collection(Strict):
     seconds: Literal[300, 360]
     report_choices: bool = False
     video_probe: bool = False
+    download_probe: bool = False
 
 
 class CollectionChange(Collection):
@@ -86,14 +90,16 @@ def collection(db, rid):
                    report_choices=bool(row["report_choices"])) if row else dict(
         generation=0, mode="standard", seconds=300, report_choices=False)
     desired["video_probe"] = bool(db.execute("SELECT 1 FROM video_probes WHERE rid=?", (rid,)).fetchone())
+    desired["download_probe"] = bool(db.execute("SELECT 1 FROM download_probes WHERE rid=?", (rid,)).fetchone())
     seen = row["seen"] if row else None
     health = json.loads(row["health"]) if seen else None
     link = "unknown" if not seen else "offline" if int(time.time()) - seen > 180 else "online"
     return dict(desired=desired, heartbeat=seen, link=link, health=health,
-                applied=bool(health and health["applied"] == desired["generation"]))
+                applied=bool(health and health["applied"] == desired["generation"] and
+                             (not desired["download_probe"] or health.get("download_supported"))))
 
 
-def heartbeat(store, identity, data):
+def heartbeat(store, identity, data, download_supported=False):
     rid, key = identity
     with store.transaction() as db:
         # Re-check the credential under the write lock. A paused subscription
@@ -101,9 +107,12 @@ def heartbeat(store, identity, data):
         if not db.execute("SELECT 1 FROM router_agents WHERE id=? AND token_hash=? AND revoked IS NULL",
                           (rid, key)).fetchone():
             raise HTTPException(401, "unauthorized")
+        health = data.model_dump()
+        if download_supported:
+            health["download_supported"] = True
         db.execute("""INSERT INTO router_collection(rid,seen,health) VALUES(?,?,?)
                       ON CONFLICT(rid) DO UPDATE SET seen=excluded.seen,health=excluded.health""",
-                   (rid, int(time.time()), data.model_dump_json()))
+                   (rid, int(time.time()), json.dumps(health)))
         return dict(protocol=1, **collection(db, rid)["desired"])
 
 
@@ -117,6 +126,14 @@ def configure(store, rid, data):
             raise HTTPException(409, "plan_changed")
         db.execute("""UPDATE router_collection SET generation=generation+1,mode=?,seconds=?,report_choices=? WHERE rid=?""",
                    (data.mode, data.seconds, data.report_choices, rid))
+        if data.mode == "standard" and item["desired"]["download_probe"] and "download_probe" not in data.model_fields_set:
+            raise HTTPException(409, "download_setting_required")
+        if data.download_probe:
+            if data.mode != "standard" or not item["health"].get("download_supported"):
+                raise HTTPException(409, "download_unsupported")
+            db.execute("INSERT OR IGNORE INTO download_probes VALUES(?)", (rid,))
+        else:
+            db.execute("DELETE FROM download_probes WHERE rid=?", (rid,))
         if data.video_probe:
             if data.mode != "standard":
                 raise HTTPException(422, "standard_required")
@@ -162,7 +179,16 @@ class VideoCheck(Strict):
     ms: int = Field(ge=0, le=4000)
 
 
+class Download(Strict):
+    state: Literal["ok", "unavailable", "unverified", "failed"]
+    node: int | None = Field(None, ge=1, le=2000)
+    bytes: Literal[2097152] | None = None
+    first_ms: int | None = Field(None, ge=1, le=13000)
+    transfer_ms: int | None = Field(None, ge=1, le=13000)
+
+
 class Window(Strict):
+    download: Download | None = None
     video_checks: list[VideoCheck] | None = Field(None, max_length=3)
     digest: Digest
     runtime: Digest
@@ -354,6 +380,13 @@ def validate(config, data, now):
     if data.snapshots == 0 and (not data.incomplete or data.traffic):
         raise HTTPException(422, "invalid_snapshot")
     nodes, groups = config["nodes"], config["groups"]
+    if data.download:
+        probe = data.download
+        numeric = [probe.node, probe.bytes, probe.first_ms, probe.transfer_ms]
+        if (data.incomplete or data.network == "unknown" or data.snapshots < 20 or data.finished - data.started < 300
+                or (probe.state == "ok" and (not all(numeric) or probe.node > len(nodes)))
+                or (probe.state != "ok" and any(numeric))):
+            raise HTTPException(422, "invalid_point")
     if data.video_checks and (len({v.node for v in data.video_checks}) != len(data.video_checks)
                               or any(v.node > len(nodes) for v in data.video_checks)):
         raise HTTPException(422, "invalid_point")
@@ -407,6 +440,7 @@ def ingest(store, identity, data):
             raise HTTPException(409, "subscription_changed")
         policy = collection(db, rid)["desired"]
         if (policy["mode"] == "paused" or policy["mode"] == "latency" and (data.traffic or data.scenes)
+                or data.download and (not policy["download_probe"] or policy["mode"] != "standard")
                 or data.video_checks and not policy["video_probe"]
                 or data.choices and not policy["report_choices"]
                 or (data.generation or 0) != policy["generation"]):
@@ -494,15 +528,30 @@ def windows(db, rid, since, before):
         before = batch[-1]["finished"]
 
 
+def quality_report(downloads, video, now, reason):
+    # Observational diagnostics only. No delivery or ranking code reads this report.
+    checks = []
+    for index, samples in video.items():
+        successes = [ms for _, ms in samples if ms]
+        deltas = [abs(a[1]-b[1]) for a, b in zip(samples, samples[1:]) if a[1] and b[1]]
+        checks.append(dict(source_index=index, latest_at=samples[0][0], attempts=len(samples),
+                           successes=len(successes), median_ms=statistics.median(successes) if successes else None,
+                           jitter_ms=statistics.median(deltas) if deltas else None,
+                           fresh=not reason and 0 <= now-samples[0][0] <= 3600))
+    return dict(downloads=downloads, youtube=checks[:40], playback_verified=False)
+
+
 def analyze(store, rid, hours, limit):
     now = int(time.time())
     since = now - hours * 3600
     groups = defaultdict(lambda: defaultdict(dict))
     activity = defaultdict(lambda: [0, 0, 0])
     current = {}
+    downloads, video = [], defaultdict(list)
     used = excluded = partial = seconds = 0
     scope = None
     with store.transaction(False) as db:
+        generation = collection(db, rid)["desired"]["generation"]
         for row in windows(db, rid, since, now + 61):
             w = unpack(store, row)
             context = w["digest"], w["runtime"], w["network"]
@@ -512,6 +561,17 @@ def analyze(store, rid, hours, limit):
                 excluded += 1
                 continue
             used += 1
+            if w["network"] != "unknown" and not w["incomplete"] and w.get("generation", 0) == generation:
+                sample = w.get("download")
+                if sample and len(downloads) < 24:
+                    point = dict(state=sample["state"], measured_at=w["finished"])
+                    if sample["state"] == "ok":
+                        point.update(source_index=sample["node"], first_ms=sample["first_ms"],
+                                     transfer_ms=sample["transfer_ms"], bytes=sample["bytes"],
+                                     mbps=round(sample["bytes"] * 8 / sample["transfer_ms"] / 1000, 2))
+                    downloads.append(point)
+                for check in w.get("video_checks") or []:
+                    video[check["node"]].append((w["finished"], check["ms"]))
             partial += w["incomplete"]
             seconds += w["finished"] - w["started"]
             for p in w["points"]:
@@ -535,6 +595,8 @@ def analyze(store, rid, hours, limit):
     reason = ("revoked" if binding["revoked"] else "paused" if binding["paused"] else
               "version_mismatch" if not is_current and scope[0] != binding["digest"] else
               "network_unknown" if scope[2] == "unknown" else "stale" if not 0 <= now-last <= 900 else None)
+    for sample in downloads:
+        sample["fresh"] = not reason and 0 <= now-sample["measured_at"] <= 4200
     output = []
     for group, nodes in sorted(groups.items()):
         rows = [stats(index, samples, now) for index, samples in nodes.items()]
@@ -550,4 +612,5 @@ def analyze(store, rid, hours, limit):
     return dict(status=reason or ("available" if any(g["best"] for g in output) else "insufficient"),
                 publication_current=is_current, source_version=binding["version"],
                 digest=scope[0], measured_at=last, windows=used, other_contexts=excluded, partial=partial,
+                quality=quality_report(downloads, video, now, reason),
                 covered_seconds=seconds, groups=output, activity=traffic[:40], omitted=max(0, len(traffic)-40))

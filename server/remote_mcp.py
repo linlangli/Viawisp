@@ -30,6 +30,7 @@ class Operation(BaseModel):
     seconds: Literal[300, 360] | None = None
     report_choices: bool | None = None
     video_probe: bool | None = None
+    download_probe: bool | None = None
     kind: Literal["youtube", "ps5"] | None = None
     verified: bool = False
     layout: Literal["flat", "nested"] | None = None
@@ -159,25 +160,29 @@ def gateway(store):
                 if not row["collection"]["heartbeat"]:
                     return blocked("collector_required")
                 before = row["collection"]["desired"]
-                values = {**before, **op.model_dump(include={"mode","seconds","report_choices","video_probe"},
+                values = {**before, **op.model_dump(include={"mode","seconds","report_choices","video_probe","download_probe"},
                                                       exclude_none=True)}
                 if op.mode != "standard":
-                    if op.video_probe:
+                    if op.video_probe or op.download_probe:
                         return blocked("standard_required")
-                    values["video_probe"] = False
+                    values["video_probe"] = values["download_probe"] = False
+                if values["download_probe"] and not row["collection"]["health"].get("download_supported"):
+                    return blocked("collector_upgrade_required")
                 if values == before and ticket is not None:
                     return blocked()
                 if values == before:
                     return result(row, "设置已一致，请核对设备回执。")
                 request = rm.CollectionChange(**values, confirm=True)
                 effect = "切换窗口会清空旧队列，可能影响排名。离线设备重连后应用。"
+                if values["download_probe"]:
+                    effect += "采集器启动满一小时后，将通过当前代理出口每小时最多下载一次 2 MiB，会消耗流量。"
                 if values["video_probe"]:
                     effect += "将对最多三条线路探测 YouTube，每轮间隔至少 15 分钟，会消耗流量。"
                 if values["report_choices"]:
                     effect += "将上报业务组节点序号，可查询名称。"
             else:
                 enable = op.goal == "prioritize"
-                if (any(v is not None for v in (op.mode,op.seconds,op.report_choices,op.video_probe))
+                if (any(v is not None for v in (op.mode,op.seconds,op.report_choices,op.video_probe,op.download_probe))
                         or op.verified and (not enable or op.kind != "ps5")
                         or op.layout and (op.kind or not enable)):
                     return blocked("invalid_priority")

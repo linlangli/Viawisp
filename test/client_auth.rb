@@ -525,7 +525,10 @@ class ClientAuthTest < Minitest::Test
     guide = wizard(service: nil)
     assert_includes guide, '已连接已有服务'
     assert_includes guide, '先预演'
-    assert_includes guide, '实际使用的设备和网络'
+    assert_includes guide, '查看日常订阅已有的测速报告'
+    assert_includes guide, '电脑无需常驻'
+    assert_includes guide, '单次诊断指定节点'
+    refute_includes guide, '请在实际使用的设备和网络上运行插件'
     assert_includes guide, '基础模式只需在各设备导入同一订阅'
     assert_includes guide, 'OpenClash 软路由 my-router'
     refute_includes guide, '空白主机'

@@ -22,6 +22,7 @@ type heartbeat struct {
 	LastAck   int64  `json:"last_ack"`
 }
 type collection struct {
+	DownloadProbe bool   `json:"download_probe"`
 	VideoProbe    bool   `json:"video_probe"`
 	Protocol      int    `json:"protocol"`
 	Generation    int64  `json:"generation"`
@@ -31,10 +32,11 @@ type collection struct {
 }
 type monitor struct {
 	sync.Mutex
-	status  heartbeat
-	desired collection
-	video   probePlan // accessed only by the collection loop
-	revoked bool
+	status      heartbeat
+	desired     collection
+	confirmedAt time.Time
+	video       probePlan // accessed only by the collection loop
+	revoked     bool
 }
 
 func (m *monitor) report(update func(*heartbeat)) {
@@ -62,6 +64,7 @@ func (m *monitor) poll(cfg settings, cl *http.Client) {
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
+	req.Header.Set("X-Viawisp-Download", "1")
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := cl.Do(req)
 	if err != nil {
@@ -98,6 +101,7 @@ func (m *monitor) poll(cfg settings, cl *http.Client) {
 	}
 	m.Lock()
 	m.desired = p
+	m.confirmedAt = time.Now()
 	m.Unlock()
 }
 

@@ -142,6 +142,10 @@ module DeviceProbe
       raise '需要已绑定且未暂停的订阅' unless entry
       v2('GET', route)
       if action == 'enable'
+        if v2('GET', 'health')['router_metrics'] == 1
+          registered = v2('GET', 'routers').any? { |r| r['subscription_id'] == id && r['state'] != 'revoked' }
+          raise '此订阅已有软路由采集，请使用单次诊断' if registered
+        end
         minutes = data.fetch('minutes', 30)
         raise '探测间隔应为 5 至 1440 分钟' unless minutes.is_a?(Integer) && minutes.between?(5, 1440)
         config = {action: 'tick', origin: origin, id: id, core: File.realpath(node_core), network: data['network'], minutes: minutes}

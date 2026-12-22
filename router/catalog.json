@@ -216,6 +216,32 @@
       }
     },
     {
+      "id": "home_download",
+      "adapter": "router_download",
+      "scope": "node",
+      "origins": ["router"],
+      "cost": "high",
+      "types": {
+        "home_download.mbps": "number",
+        "home_download.first_ms": "number",
+        "home_download.transfer_ms": "number",
+        "home_download.bytes": "number"
+      }
+    },
+    {
+      "id": "youtube_network",
+      "adapter": "video_checks",
+      "scope": "node",
+      "origins": ["router"],
+      "cost": "standard",
+      "types": {
+        "youtube_network.attempts": "number",
+        "youtube_network.successes": "number",
+        "youtube_network.median_ms": "number",
+        "youtube_network.jitter_ms": "number"
+      }
+    },
+    {
       "id": "playback",
       "adapter": "video",
       "scope": "node",

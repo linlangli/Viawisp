@@ -85,14 +85,14 @@ test('observer computes deltas and rejects untrusted, oversized and ambiguous co
 
 test('capability preview, service confirmation, independent worker, status and shutdown', async t => {
   const {collector,request,flow,state,apply,connection_id,home} = await fixture(t)
-  const preview = await request('capabilities')
+  const preview = await request('capabilities',{intent:'enable'})
   assert.equal(preview.placement,'user_service')
   assert.deepEqual(state.calls,[-1])
   assert.equal(existsSync(join(home,'.config/viawisp/collectors')),false)
   assert.equal((await request('collector',preview.next.arguments)).reason,'confirmation_required')
   state.network = 'd'.repeat(16)
   assert.equal((await apply(preview.next)).reason,'plan_changed')
-  const next = (await request('capabilities')).next
+  const next = (await request('capabilities',{intent:'enable'})).next
   state.failStart = true
   assert.equal((await apply(next)).reason,'start_failed')
   assert.equal(collector.store(connection_id).enabled(),undefined)
@@ -140,7 +140,7 @@ test('capability preview, service confirmation, independent worker, status and s
 test('no manager, low memory, stale publications, network change, partial and failed reads', async t => {
   const {state,apply,request,collector,connection_id} = await fixture(t)
   state.service = false
-  const preview = await request('capabilities')
+  const preview = await request('capabilities',{intent:'enable'})
   assert.equal(preview.next.arguments.action,'run')
   state.memory = 12000
   assert.equal((await apply(preview.next)).reason,'memory_unknown_or_low')
@@ -231,3 +231,8 @@ for (const platform of ['darwin','linux']) {
     assert.equal(readFileSync(file,'utf8'),'unrelated')
   })
 }
+
+test('local collector defaults to one shot even with a working service manager',async t=>{
+  const {request}=await fixture(t)
+  assert.equal((await request('capabilities')).next.arguments.action,'run')
+})

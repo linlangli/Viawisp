@@ -31,6 +31,7 @@ const undo = ['pause','rollback','remove']
 const select = sceneKinds.map(id => 'optimize_' + id)
 const details = {
   ...connection,...link,...service,router_id:rid.optional(),kind:kind.optional(),options:opts.optional(),videos:videos.optional(),
+  download_probe:z.boolean().optional().describe('仅标准采集。授权后由路由器每小时最多下载一次 2 MiB，仅诊断。'),
   video_probe:z.boolean().optional().describe('仅标准采集，明确授权后开启 YouTube 轻量探测。'),
   report_choices:z.boolean().optional().describe('仅 collection，显式开启或关闭业务节点序号上报，省略保留原设置。'),
   mode:z.enum(['standard','latency','paused']).optional().describe('仅 collection。标准采集、仅延迟、暂停并保留心跳。'),
@@ -50,7 +51,7 @@ const inputs = {
 const descriptions = {
   discover:'软路由起点。列出当前服务、已登记设备和本机关联。cloud_only 仅查云端登记与心跳，无需本机关联。local_only 仅读本机，适用于云端离线。',
   diagnose:'只读检查。仅传 router_id 从云端诊断心跳、采集与补传。传已信任的 ssh 单独诊断 OpenClash，或传 connection_id 复核订阅及节点映射。',
-  status:'用 view=collection 和 router_id 查云端心跳、队列和策略回执。查看 YouTube 和 PS5 当前分组最终节点用 view=selection 和 connection_id 实时读取，或只传 router_id 读取云端最后一次样本。云端上报和业务实测用 router_id，网页排名用 view=rank，订阅家庭排序用 view=priority。本机实时策略只传 connection_id。不会切换。',
+  status:'用 view=collection 和 router_id 查云端心跳、队列和策略回执。查看 YouTube 和 PS5 当前分组最终节点用 view=selection 和 connection_id 实时读取，或只传 router_id 读取云端最后一次样本。云端上报和业务实测用 router_id，网页排名及网络质量报告用 view=rank，订阅家庭排序用 view=priority。本机实时策略只传 connection_id。不会切换。',
   plan:'只读预览。collection 仅传 router_id、mode、seconds，云端持久化采集设置。prioritize/unprioritize 用 router_id 启停家庭排序，另传 kind 可单独管理 youtube 或 ps5 的订阅优选。prioritize 单独传 layout=flat 将已开启业务合并为直接列出节点的分组，layout=nested 恢复手选与直连。sync/unsync 用 connection_id 设置或恢复 OpenClash 订阅自动更新，reschedule 调整单文件更新时间，refresh 立即执行单文件刷新。connect 复用服务，link 关联，install/upgrade/uninstall 管理采集器，observe 观察，prepare 固定，test 实测，enable 自动。optimize_youtube/optimize_ps5 仅评估。',
   recover:'独立本地恢复预检。status 仅查看，pause 暂停某业务，rollback 回退并暂停，remove 结束观察或恢复两组原分流。无需云端在线。',
   execute:'唯一写入入口。用户明确授权当前计划后，复制 next.arguments 并加 confirm=true。执行前复核，执行后回读。'
@@ -108,7 +109,7 @@ function normalize(goal,value,executing=false) {
 }
 
 function validParameters(goal,args) {
-  const allow=goal==='collection'?['router_id','mode','seconds','report_choices','video_probe']:goal==='link' ? Object.keys(link) : goal==='connect'?Object.keys(service):priorityGoals.includes(goal)?['router_id','kind',...(goal==='prioritize'?['verified','layout']:[])]:
+  const allow=goal==='collection'?['router_id','mode','seconds','report_choices','video_probe','download_probe']:goal==='link' ? Object.keys(link) : goal==='connect'?Object.keys(service):priorityGoals.includes(goal)?['router_id','kind',...(goal==='prioritize'?['verified','layout']:[])]:
     ['connection_id',...({prepare:['options'], test:['kind','videos'], enable:['kind','verified'],
       pause:['kind'],rollback:['kind']}[goal]??[])]
   return Object.keys(args).every(k=>args[k]===undefined || allow.includes(k)) &&
@@ -321,9 +322,9 @@ const managementInputs = {
 }
 const managementHelp = {
   discover:'传 environment=true 检查本机版本、Skill、依赖、权限、服务兼容和订阅。local_only=true 禁止联网。',
-  status:'传 task.action 查看 server/source/profile/subscription/monitor/device/history/job/receipt/client。可用订阅 ID 或 subscription_name。',
-  diagnose:'传 task 做只读检查，支持订阅、监控、设备、服务和任务回执，不触发测速。',
-  plan:'管理任务用 goal=manage 和 task。profile.patch 与 monitor.patch 按订阅 ID 或 subscription_name 定位，只传变化的 values。source.import 仅接受本机私密输入的编号。client.enable 默认只读。',
+  status:'传 task.action 查看 server/source/profile/subscription/monitor/network/device/history/job/receipt/client。可用订阅 ID 或 subscription_name。',
+  diagnose:'优先用 task.action=network 按订阅查已有云端报告。传 task 做只读检查，支持订阅、监控、设备、服务和任务回执，不触发测速。',
+  plan:'仅明确要求本机单次测速时用 device.probe。管理任务用 goal=manage 和 task。profile.patch 与 monitor.patch 按订阅 ID 或 subscription_name 定位，只传变化的 values。source.import 仅接受本机私密输入的编号。client.enable 默认只读。',
   recover:'传 goal=manage 和 task，undo 按回执撤销配置，subscription.rollback 恢复内容，server.restore 恢复快照。',
   execute:'管理任务仅传原 goal=manage、revision 和 confirm=true。回执 pending 时继续用 status 查询。'
 }

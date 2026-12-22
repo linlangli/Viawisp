@@ -52,7 +52,7 @@ export function createCollector({ run, home = homedir(), inspect = inspectOpenCl
       network_known:sample?.network_known ?? null, delay_nodes:sample?.points.length ?? 0,
       incomplete:sample?.incomplete ?? null, activity:activity(sample) }
   }
-  async function capabilities({connection_id, intent = 'enable'}, signal) {
+  async function capabilities({connection_id, intent = 'run'}, signal) {
     const host = manager.capabilities()
     if (host.missing.length) return fail('dependencies_missing','请先补齐控制端依赖。',{host})
     if (!connection_id) return {status:'input', reason:'connection_required', host,
@@ -181,7 +181,7 @@ export function registerCollector({register,response,run}) {
     return response(result,result.status === 'blocked')
   }, 'openclash')
   add('capabilities','检查当前控制端、用户后台服务和已关联软路由的采集能力。预检不读取连接表。',{
-    connection_id:connectionKey.optional(), intent:z.enum(['enable','run']).default('enable')
+    connection_id:connectionKey.optional(), intent:z.enum(['enable','run']).default('run')
   })
   add('collector','原样使用采集预检的 next.arguments 并加 confirm。disable 仅需 connection_id、action 和 confirm。',{
     connection_id:connectionKey, action:z.enum(['enable','run','disable']), revision:connectionKey.optional(),

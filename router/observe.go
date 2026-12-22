@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"net"
 	"strings"
@@ -34,11 +35,12 @@ type traffic struct {
 }
 
 type window struct {
-	VideoChecks    []videoCheck   `json:"video_checks,omitempty"`
-	Choices        map[string]int `json:"choices,omitempty"`
-	Generation     int64          `json:"generation,omitempty"`
-	ObservingSince int64          `json:"observing_since,omitempty"`
-	Scenes         []report       `json:"scenes,omitempty"`
+	Download       *downloadSample `json:"download,omitempty"`
+	VideoChecks    []videoCheck    `json:"video_checks,omitempty"`
+	Choices        map[string]int  `json:"choices,omitempty"`
+	Generation     int64           `json:"generation,omitempty"`
+	ObservingSince int64           `json:"observing_since,omitempty"`
+	Scenes         []report        `json:"scenes,omitempty"`
 	busy           bool
 	clients        map[string]bool
 	Digest         string    `json:"digest"`
@@ -162,8 +164,11 @@ func (w *window) delays(source, runtime []group, indices map[string]int, live ma
 }
 
 type connection struct {
-	ID, RulePayload  string
-	Metadata         struct{ SourceIP, Host, Network, InboundName, InboundPort, DestinationIP, DestinationPort string }
+	ID, RulePayload string
+	Metadata        struct {
+		SourceIP, Host, Network, InboundName, InboundPort, DestinationIP, DestinationPort string
+		SourcePort                                                                        json.RawMessage
+	}
 	Chains           []string
 	Download, Upload *int64
 }

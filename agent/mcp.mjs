@@ -73,7 +73,7 @@ tool('profile preview', '对已保存策略提交真实检测任务，不发布�
 tool('profile migrate', '迁移本地配置。默认仅检查，dry_run=false 会上传来源凭据和策略',
   { id, dry_run: z.boolean().default(true) }, a => ({ flags: a.dry_run ? ['--dry-run'] : [] }))
 tool('subscription list', '列出订阅及绑定状态，不含下载令牌', {}, undefined, read)
-tool('subscription probe', 'list 只读取当前发布的节点名、可见分组、隐藏组数、业务组结构与节点顺序（service_groups）和内容摘要。其余模式指定完整节点名，在本机逐个测速或实播，会消耗流量。', {
+tool('subscription probe', 'list 只读取当前发布的节点名、可见分组、隐藏组数、业务组结构与节点顺序（service_groups）和内容摘要。其余模式仅用户明确要求并传 confirm=true 时使用，指定完整节点名，在本机逐个测速或实播，会消耗流量。', {
   id, mode: z.enum(['list', 'network', 'download', 'youtube', 'both']),
   node: z.string().min(1).max(512).optional(),
   upload: z.boolean().optional().describe('默认仅本机保存，明确同意上传本次测量后传 true 和 confirm=true'),

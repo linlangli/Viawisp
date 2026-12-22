@@ -72,6 +72,38 @@ proxy-groups:
     def send(self, data, code=200):
         return self.call("POST", "/router-windows", data, code, self.token)
 
+    def test_quality_is_opt_in_versioned_and_separate_from_ranking(self):
+        pulse = dict(protocol=1, applied=0, queued=0, dropped=0, recovered=0, failures=0,
+                     error="none", last_error=0, last_ack=0)
+        path = self.route + "/collection"
+        plan = dict(confirm=True, generation=0, mode="standard", seconds=300,
+                    video_probe=True, download_probe=True)
+        sample = dict(state="ok", node=1, bytes=2097152, first_ms=100, transfer_ms=1000)
+        self.send(self.window(0, started=self.now-300, download=sample), 409)
+        self.call("POST", "/router-heartbeat", pulse, 200, self.token)
+        self.call("PUT", path, plan, 409)
+        self.client.headers["X-Viawisp-Download"] = "1"
+        self.assertFalse(self.call("POST", "/router-heartbeat", pulse, 200, self.token)["download_probe"])
+        self.call("PUT", path, dict(plan, mode="latency"), 409)
+        self.call("PUT", path, plan)
+        self.assertTrue(self.call("POST", "/router-heartbeat", dict(pulse, applied=1), 200, self.token)["download_probe"])
+        for invalid in [dict(sample, node=3), dict(sample, bytes=1024), dict(sample, state="failed")]:
+            self.send(self.window(0, started=self.now-300, generation=1, download=invalid), 422)
+        for age, ms in [(1800, 40), (900, 60), (0, 0)]:
+            self.send(self.window(age, started=self.now-age-300, generation=1,
+                                  video_checks=[dict(node=2, ms=ms)], download=sample if not age else None))
+        before = self.call("GET", self.route+"/analysis")
+        quality = before["quality"]
+        self.assertFalse(quality["playback_verified"])
+        self.assertTrue(quality["downloads"][0]["fresh"])
+        self.assertEqual(quality["downloads"][0]["mbps"], 16.78)
+        video, = quality["youtube"]
+        self.assertEqual((video["attempts"], video["successes"], video["median_ms"], video["jitter_ms"]), (3, 2, 50, 20))
+        self.call("PUT", path, dict(plan, generation=1, download_probe=False, video_probe=False))
+        after = self.call("GET", self.route+"/analysis")
+        self.assertEqual(before["groups"], after["groups"])
+        self.assertEqual(after["quality"], dict(youtube=[], downloads=[], playback_verified=False))
+
     def test_remote_mcp(self):
         from web import application
         token = secrets.token_urlsafe(32)
