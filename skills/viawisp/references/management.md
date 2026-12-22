@@ -19,6 +19,21 @@
 
 多步任务每一步独立预览。首次配对使用 server.pair，只有用户可运行配对命令。只在确认是全新主机时安装依赖，外部反代新增独立站点使用 server.site。涉及签发证书先说明并确认订户协议。连接失败不触发部署。原订阅和其他订阅共用策略时，修改可能引起复制及重绑，说明软路由登记和测量历史会被清除。私密来源的导入与追加、策略保存、发布入队在同一事务，发布结果需另外核验。旧服务不支持时先单独预览升级。不要拆成兼容写操作。
 
+## 分组模板与只读诊断
+
+| 目的 | 工具与参数 |
+|---|---|
+| 查看本机模板及所需能力 | viawisp_status `{"intent":"policy.templates"}` |
+| 检查已有组 | viawisp_status `{"intent":"policy.compile","input":{"subscription_name":"日常","groups":[{"name":"自动切换","preset":"basic"}]}}` |
+| 预览修改 | viawisp_plan `{"intent":"policy.apply","input":{"subscription_name":"日常","groups":[{"name":"Ai","preset":"privacy","allowed_regions":["JP","SG"]}]}}` |
+| 查询家庭网络故障 | viawisp_diagnose `{"intent":"network","input":{"subscription_name":"日常"}}` |
+
+先核对订阅和组名。编译与预览修改时使用相同 input。新增组加 `create:true`，如 `{"name":"浏览器","preset":"basic","create":true,"domains":["example.org"]}`。include 引用其他分组，domains 指定域名，省略两项会保留原值，传空列表会清空。已有自定义策略、固定成员、关键词或仅引用其他组的分组禁止直接套用模板。隐式旧版分组需先核对配置，禁止直接替换整套分组。
+
+查看 preview.compilation 的 bindings、changes、warnings 和 ai_groups，核对 before、after、clone 及设备数据影响。地区限制由所有 AI 来源组共享，不能按地区顺序指定优先级。编译只验证离线分组结构，执行需要单独预览和本人确认。旧服务缺少 policy_templates 时单独预览升级。
+
+诊断从 data.diagnosis 读取 evidence、findings、unconfirmed 和 actions。evidence.recent 为 false 时勿把历史失败当成当前故障。router.diagnose 保留原有 diagnosis 状态码，详情读取 network_diagnosis。追加探测需要另行授权。
+
 ## 兼容任务协议 1
 
 仅限本机完整 MCP 和 `viawisp mcp --tasks`。先检查 viawisp_discover 的 schema 是否有 environment，viawisp_plan 是否有 task。若本地 Skill 已更新但工具仍未出现，先重启 Agent 并核对安装来源。远程入口按 [远程任务协议](tasks.md) 操作，guided 保持原软路由范围。

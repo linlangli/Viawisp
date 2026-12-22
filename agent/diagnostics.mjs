@@ -1,5 +1,7 @@
 // Read-only summaries. Never use these labels to order or remove subscription nodes.
 import { z } from 'zod'
+import {readFileSync} from 'node:fs'
+const rules=JSON.parse(readFileSync(new URL('../server/diagnosis.json',import.meta.url)))
 
 const count=z.int().nonnegative()
 const tag=z.string().regex(/^[0-9a-f]{12}$/)
@@ -30,7 +32,7 @@ export function networkIssues(report) {
     // Old services aggregate last values across the whole query period, without
     // individual timestamps. Flag the observation but do not infer fresh results.
     issues.push('diagnostics_unavailable')
-    if(report.groups.some(g=>g.observed>=3 && g.failed_latest*5>=g.observed*4)) issues.push('historical_failures')
+    if(report.groups?.some(g=>g.observed>=3 && g.failed_latest*5>=g.observed*4)) issues.push('historical_failures')
   }
   const state=report.sync?.state
   if(state && !['current','derived'].includes(state)) issues.push('sync_'+state)
@@ -83,4 +85,52 @@ export function measurements(row,server,report) {
     youtube_network:item(server.video_network===1,standard && desired.video_probe,latest||null,
       youtube.some(v=>v.fresh))
   }
+}
+
+// Produce evidence and advice only. The diagnoses never enter a measurement,
+// strategy, task queue or change request.
+export function explain({measurement:m,router,collection,server,subscription,capabilities},issues=[]){
+  const health=m?.network_health
+  const codes=new Set(issues)
+  if(m)for(const issue of networkIssues(m))codes.add(issue)
+  if(collection?.mode==='basic')codes.add('no_router')
+  if(collection?.mode==='unknown')codes.add('inventory_unknown')
+  if(router){
+    if(router.link!=='online')codes.add(router.link==='offline'?'router_offline':'heartbeat_unknown')
+    if(router.applied===false)codes.add('settings_pending')
+    if(router.mode==='paused')codes.add('collection_paused')
+    if(router.queued>0)codes.add('report_backlog')
+  }
+  if(subscription?.paused)codes.add('paused')
+  if(subscription?.pid===null)codes.add('unbound')
+  if(server?.passed===0)codes.add('no_available_nodes')
+  const groups=(health?.groups??[]).map(g=>{
+    const {group,expected,tested,failed,eligible,latest_at}=g
+    return {group,expected,tested,failed,eligible,latest_at,
+      missing:expected==null?null:Math.max(0,expected-tested),successes:tested-failed}
+  })
+  const reliable=['normal','warning','critical'].includes(health?.level)&&['available','insufficient'].includes(m.status)
+  const findings=[]
+  for(const code of codes){
+    if(!Object.hasOwn(rules,code))continue
+    const [level,fact,advice]=rules[code]
+    const historical=!reliable&&['mass_failure','high_failure','single_candidate','no_eligible','low_coverage'].includes(code)
+    if(historical)continue
+    findings.push({code,level,fact,advice,groups:(health?.groups??[]).filter(g=>g.issues.includes(code)).map(g=>g.group)})
+  }
+  const severity=['critical','warning','unknown','normal']
+  findings.sort((a,b)=>severity.indexOf(a.level)-severity.indexOf(b.level))
+  const level=findings[0]?.level??(reliable?health.level:m||collection?'unknown':'normal')
+  const unconfirmed=findings.some(f=>['mass_failure','high_failure'].includes(f.code))?
+    ['共同测速目标或预期状态码异常','并发请求超时或家庭网络异常','节点本身不可达']:[]
+  return {level,findings,unconfirmed,actions:[...new Set(findings.map(f=>f.advice))],
+    evidence:{groups,recent:reliable,measured_at:m?.measured_at,windows:health?.windows,link:router?.link,
+      sync:m?.sync?.state,changes:m?.sync?.changes,server_passed:server?.passed,server_candidates:server?.candidates,
+      home_sample_fresh:capabilities?.home_http?.fresh},
+    read_only:true,probe_started:false,requires_approval_for_probes:true}
+}
+
+export function explainRouter(row,measurement){
+  const c=row.collection
+  return explain({measurement,router:{link:c?.link,applied:c?.applied,mode:c?.desired?.mode,queued:c?.health?.queued}})
 }

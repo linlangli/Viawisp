@@ -4,6 +4,7 @@ import {z} from 'zod'
 import {changes,queries,recoveries,management} from './management.mjs'
 import {taskManager,routerSchemas,routerQueries} from './tasks.mjs'
 import {journal,nonce,key,digest} from './workflow-state.mjs'
+import {templates} from './templates.mjs'
 import {serverInputs,serverStep} from './workflow-server.mjs'
 
 const catalog=new Map()
@@ -49,6 +50,8 @@ add('plan','router.setup',routerSchemas.link,async(ctx,input)=>{
 for(const [name,schema] of Object.entries(routerQueries))
   add(name==='diagnose'?'diagnose':'status','router.'+name,schema,(ctx,input)=>ctx.readRouter(name,input))
 
+add('status','policy.templates',z.strictObject({}),async ctx=>ctx.done({templates},
+  '本机内置模板。编译时核对服务端实际能力，不自动启动探测。'))
 add('status','receipts',z.strictObject({}),async ctx=>{
   if(!ctx.auth.admin || ctx.auth.migration_pending)return ctx.block('admin_required','需要当前实例的管理员连接。')
   return ctx.done({receipts:await ctx.call('server receipts')},'当前实例最近 24 小时最多 50 条配置任务。请按 receipt 查询最终结果。')
@@ -64,6 +67,7 @@ add('plan','auth.migrate',z.strictObject({}),async ctx=>{
 })
 
 const list=tool=>[...catalog].filter(([,entry])=>entry.tool===tool).map(([intent])=>intent)
+const diagnosticAlias=(intent,entry)=>entry.tool==='status'&&!intent.startsWith('router.')
 const intent=z.string().regex(/^[a-z][a-z0-9_.]{0,63}$/)
 const input=z.record(z.string(),z.unknown()).optional().describe('只传此意图所需字段。discover 传 intent 获取单项格式。')
 const operation={intent:intent.optional(),input,workflow_id:key.optional()}
@@ -92,6 +96,19 @@ const describe=intent=>{
   return done({intent,tool:'viawisp_'+entry.tool,input:z.toJSONSchema(entry.schema,{io:'input',unrepresentable:'any'})},
     '仅提供所列字段。写操作需要预览和授权。')
 }
+// Documentation and compatibility tests consume the same registry as MCP.
+export function workflowReference(){
+  return [...catalog.keys()].sort().flatMap(name=>{
+    const data=describe(name).data
+    return diagnosticAlias(name,catalog.get(name))?[data,{...data,tool:'viawisp_diagnose'}]:[data]
+  })
+}
+
+export function workflowTools(){
+  return Object.entries(tools).map(([name,[,description]])=>({
+    name:'viawisp_'+name,description,inputSchema:z.toJSONSchema(schemas[name],{io:'input'})
+  }))
+}
 function normalized(value){
   const {status,outcome,reason,data,next:step}=value
   if(outcome==='pending')return {status:'running',message:step.message,data}
@@ -110,13 +127,18 @@ function summary(intent,input,result){
     p.id,p.client,input.id,input.subscription_name,input.subscription_id,input.connection_id,input.router_id,input.kind,input.mode,input.layout,input.method,input.values?.profile,input.values?.version,
     p.backup,p.role,p.days,p.version,p.target_digest?.slice(0,12),p.inspect?.active_version,p.inspect?.active_digest?.slice(0,12),
     p.source_name,p.source_id,p.changed?.join(','),p.affected_names?.join(',')].filter(Boolean)
+  for(const g of input.groups??[]){
+    details.push((g.create?'新增 ':'')+g.name+' → '+g.preset+(g.allowed_regions?' '+g.allowed_regions.join(','):''))
+    if(g.include)details.push('引用 '+(g.include.join(',')||'清空'))
+    if(g.domains)details.push('域名 '+(g.domains.join(',')||'清空'))
+  }
   if(input.seconds)details.push(input.seconds+' 秒')
   for(const k of ['report_choices','download_probe','video_probe','verified'])
     if(input[k]!==undefined)details.push(k+'='+input[k])
   return [intent,...details,result.message].join(' · ').replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/https?:\/\/[^\s/]+\/\S+/g,'[地址已隐藏]')
 }
 function needsTrusted(intent,preview,input){
-  return /^(auth\.|server\.|client\.|router\.|.*\.remove$|subscription\.(rollback|unbind|bind)$|undo$)/.test(intent) ||
+  return /^(policy\.|auth\.|server\.|client\.|router\.|.*\.remove$|subscription\.(rollback|unbind|bind)$|undo$)/.test(intent) ||
     Boolean(preview?.clears_device_history||preview?.replaces||intent==='device.enable'||intent==='subscription.edit'&&input.values.paused!==undefined)
 }
 const errors={
@@ -241,7 +263,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       questions.delete(id)
     }
     const entry=catalog.get(intent)
-    if(!entry||!(entry.tool===tool||tool==='diagnose'&&entry.tool==='status'&&!intent.startsWith('router.')))
+    if(!entry||!(entry.tool===tool||tool==='diagnose'&&diagnosticAlias(intent,entry)))
       return block('wrong_intent','请按 discover 列表选择对应工具和意图。')
     const parsed=entry.schema.safeParse(input)
     if(!parsed.success){

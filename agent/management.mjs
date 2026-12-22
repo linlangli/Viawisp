@@ -6,11 +6,12 @@ import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
-import { collectorVersion, measurements, networkIssues, networkNotice } from './diagnostics.mjs'
+import { collectorVersion, explain, measurements, networkIssues, networkNotice } from './diagnostics.mjs'
 import { analysis, routerRow } from './openclash-router.mjs'
 import { scheduler } from './openclash-scheduler.mjs'
 import { endpoint } from './onboarding.mjs'
 import { bundle } from './servers.mjs'
+import {templateErrors,templateGroups} from './templates.mjs'
 import { ssh } from './ssh.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -25,6 +26,7 @@ const patch = z.record(z.string(),z.unknown()).describe('只传变化的策略�
 export const changes = z.discriminatedUnion('action', [
   operation('device.probe',{...bySubscription,mode:z.enum(['network','download','youtube','both']),
     node:z.string().min(1).max(512).optional(),video:z.string().regex(/^[a-zA-Z0-9_-]{11}$/).optional()}),
+  operation('policy.apply',{...bySubscription,groups:templateGroups}),
   operation('source.import',{id,values:z.strictObject({name,handle})}),
   operation('source.remove',{id}),
   operation('source.add',{...bySubscription,values:z.union([z.strictObject({source_id:id}),z.strictObject({source_id:id,name,handle})])}),
@@ -55,6 +57,7 @@ export const recoveries = z.discriminatedUnion('action',[
 export const queries = z.discriminatedUnion('action',[
   ...['source','subscription','profile','monitor','device','history'].map(k=>operation(k,
     k==='source'||k==='profile'?{id:id.optional()}:bySubscription)),
+  operation('policy.compile',{...bySubscription,groups:templateGroups}),
   operation('network',{...bySubscription,router_id:z.string().regex(/^[a-f0-9]{32}$/).optional()}),
   operation('receipt',{id:handle}),operation('job',{id}),operation('client',{}),
   operation('server',{domain:endpoint.optional(),ssh:ssh.optional()})
@@ -79,7 +82,7 @@ function binaryDigest(arch) {
 function fingerprints() {
   const agent=packagedFiles(join(root,'agent'),/\.(mjs|sh|rb|py)$/).map(f=>'agent/'+f)
   const local=['bin/viawisp','bin/viawisp.rb','lib/remote.rb','lib/device_probe.rb','lib/client_auth.rb',
-    'router/catalog.json','router/viawisp.init','server/compose/manage.py']
+    'router/catalog.json','router/viawisp.init','server/compose/manage.py','server/presets.json','server/diagnosis.json']
   return {
     version:JSON.parse(readFileSync(join(root,'package.json'))).version,
     mcp:fingerprint(root,[...agent,...local]),
@@ -120,6 +123,7 @@ const impact = {
   'subscription.create':'将新建独立链接并启动检测任务。',
   'subscription.edit':'改名或暂停、恢复会影响该链接的使用者。',
   'source.import':'保存或替换来源，关联策略下次检测时使用。',
+  'policy.apply':'按模板更新指定分组并重新发布原订阅。离线验证分组结构，实际成员取决于发布时的检测。',
   'source.add':'仅向当前订阅追加来源，保留其他来源并重新发布。新导入与策略修改同时保存。',
   'source.detach':'仅从当前订阅移除来源并重新发布，保留来源库和其他订阅。',
   'source.remove':'移除未引用的来源。',
@@ -187,7 +191,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
           try {
             const health=await invoke('doctor')
             data.server={version:health.server_version??null,api:health.api,task_protocol:health.task_protocol??null,
-              source_workflows:health.source_workflows===1,remote_clients:health.remote_clients===1,pending:health.pending,
+              policy_templates:health.policy_templates===1,source_workflows:health.source_workflows===1,remote_clients:health.remote_clients===1,pending:health.pending,
               digest:!health.server_digest?'unknown':health.server_digest===current.server?'matched':'different'}
             data.components.server={version:data.server.version,state:data.server.digest,
               running:health.server_digest?.slice(0,12),target:current.server.slice(0,12),
@@ -241,7 +245,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         }
         if(data.task_protocol!==undefined && data.task_protocol!==1) issues.push('upgrade_required')
         if(data.ai?.failures || data.auto?.failures) issues.push('monitor_failures')
-        return done({...data,issues},data.measurement?networkNotice(data.measurement):issues.length?'发现需要核对的状态，未执行变更。':'已完成现有数据检查，未主动测速。')
+        return done({...data,issues,diagnosis:explain(data,issues)},data.measurement?networkNotice(data.measurement):issues.length?'发现需要核对的状态，未执行变更。':'已完成现有数据检查，未主动测速。')
       }
       const request=(preview, effect, context={})=>{
         if (preview.clears_device_history) effect+=' 将清除该订阅的设备测量记录。'
@@ -320,7 +324,9 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       if(action==='profile') return done({profiles:(await invoke('profile list')).filter(r=>!task.id||r.id===task.id).map(safeProfile)})
       if (['source.add','source.detach'].includes(action) && health.source_workflows!==1)
         return stop('upgrade_required','服务端尚不支持原子变更来源，请预览升级，不要拆分执行。')
-      const subscriptionTarget=['source.add','source.detach','profile.patch','monitor.patch','monitor','history','device','network','subscription'].includes(action)
+      if(area==='policy'&&health.policy_templates!==1)
+        return stop('upgrade_required','服务未提供模板编译，请先单独预览服务升级。')
+      const subscriptionTarget=['policy.compile','policy.apply','source.add','source.detach','profile.patch','monitor.patch','monitor','history','device','network','subscription'].includes(action)
         || area==='device' || area==='subscription' && verb!=='create'
       let entry
       if(subscriptionTarget) {
@@ -332,6 +338,17 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             next:{kind:'ask',field:'id',choices:(matches.length?matches:list).map(summary),message:'请指定唯一的订阅 ID。'}}
         entry=matches[0]
         if(!executing) {task.id=entry.id; delete task.subscription_name}
+        if(area==='policy'&&!executing){
+          task.action='policy.apply'
+          task.values={groups:task.groups}
+          delete task.groups
+          if(action==='policy.compile'){
+            const {preview}=await invoke('server policy_compile',{origin:auth.url,body:task})
+            if(preview?.action!==task.action||preview.id!==entry.id||!verifiedCompilation(preview,task))
+              return stop('unverified','编译结果与目标不符。')
+            return done({preview},'模板分组已用离线样本通过 Mihomo 配置检查，未保存、发布或测试真实节点。')
+          }
+        }
         if(action==='subscription') return report({subscription:entry})
         if(action==='history') return done({versions:await invoke('history list '+entry.id)})
         if(action==='monitor') return report({subscription:summary(entry),profile:entry.pid?safeProfile(await invoke('profile get '+entry.pid)):null,
@@ -341,6 +358,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
           const collection=placement(entry,inventoryRows)
           const data={subscription:summary(entry),collection,
             server:{passed:entry.summary?.passed,candidates:entry.summary?.candidates}}
+          if(action==='network'&&health.router_metrics!==1)
+            return report({...data,collection:{mode:'unknown'},note:'服务缺少软路由清单，家庭网络状态未知。'})
           const routers=collection.routers
           if(action==='network') {
             if(!routers.length && !task.router_id)
@@ -351,7 +370,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             const {digest,activity,...measurement}=analysis.parse(
               await invoke('subscription router',{action:'rank',service:auth.url,router_id:router.router_id,hours:24,limit:5}))
             const row=inventoryRows.find(r=>r.router_id===router.router_id)
-            return report({...data,router,measurement,capabilities:measurements(row,health,measurement),
+            return report({...data,router:{...router,queued:row.collection?.health?.queued},measurement,capabilities:measurements(row,health,measurement),
               collector:collectorVersion(row,health,current.router),
               note:networkNotice(measurement)+'最近 24 小时云端记录。检查心跳、样本时间和版本。下载只代表该出口，YouTube 连通性不能证明播放流畅。未启动测速。'})
           }
@@ -405,16 +424,30 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       }
       const plan=await invoke('server task_plan',{origin:auth.url,body:task})
       if(plan.preview?.action!==action || plan.preview?.id!==task.id ||
+        action==='policy.apply'&&!verifiedCompilation(plan.preview,task) ||
         !/^[0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}$/.test(plan.ticket) ||
         !Number.isSafeInteger(plan.expires) || Number(plan.ticket.split('.')[0])!==plan.expires)
         return stop('invalid_preview','服务端预览与目标不匹配，未执行。')
-      return request(plan.preview,impact[action]+(plan.preview.clone?' 共享策略将复制并仅重绑当前订阅，关联设备历史可能重置。':''),
+      const warnings=plan.preview.compilation?.warnings??[]
+      let effect=impact[action]
+      if(warnings.includes('shared_ai_regions'))effect+=' 允许地区会影响本策略的全部 AI 来源组，不按地区顺序排序。'
+      if(warnings.includes('removed_url_test_tolerance'))effect+=' 故障切换组将移除自动测速容差。'
+      return request(plan.preview,effect+(plan.preview.clone?' 共享策略将复制并仅重绑当前订阅，关联设备历史可能重置。':''),
         {ticket:plan.ticket,deadline:plan.expires*1000})
     } catch(e) {
+      if(args.task?.action?.startsWith('policy.')&&Object.hasOwn(templateErrors,e.message))
+        return stop(e.message,templateErrors[e.message])
       return stop(/^[a-z_]{1,48}$/.test(e.message)?e.message:'unavailable','请核对权限、版本和目标状态，重新预览。未验证时勿重复执行。')
     }
   }
   // Expose only the read-only receipt identifier to the workflow journal.
   manage.receipt = revision => plans.get(revision)?.ticket?.split('.')[1]
   return manage
+}
+
+function verifiedCompilation(preview,task){
+  const c=preview.compilation
+  return c?.validation==='offline_mihomo_groups'&&c.live_nodes_checked===false&&
+    Array.isArray(c.bindings)&&c.bindings.length===task.values.groups.length&&
+    c.bindings.every(({name,preset},i)=>name===task.values.groups[i].name&&preset===task.values.groups[i].preset)
 }

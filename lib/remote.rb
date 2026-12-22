@@ -448,6 +448,10 @@ class PilotRemote < PilotMenu
         puts "组 ##{g['group']}  已测 #{g['tested']}/#{g['expected'] || '?'} · 失败 #{g['failed']} · 成功率 #{success} · 网页排名合格 #{g['eligible']}"
       end
     end
+    if (diagnosis = rank['diagnosis'])
+      Array(diagnosis['findings']).first(3).each { |f| puts "提示  #{f['fact']} · #{f['advice']}" }
+      puts '原因待核实，未触发额外测速。' unless Array(diagnosis['unconfirmed']).empty?
+    end
     return unless (sync = rank['sync'])
     puts "基础 #{sync['base']} · 下发 #{sync['delivered']} · 路由 #{sync['observed']}"
     puts "最近确认一致  #{local_update_time(Time.at(sync['last_match_at']).utc.iso8601)}" if sync['last_match_at']
@@ -900,11 +904,11 @@ class PilotRemote < PilotMenu
                saved = File.file?(path) ? JSON.parse(File.read(path)).slice('ssh', 'instance') : {}
                saved.merge('domain' => origin.host)
              when ['server', 'clients'] then remote_mcp(action, data)
-             when ['server', 'task_plan'], ['server', 'task_execute']
+             when ['server', 'task_plan'], ['server', 'task_execute'], ['server', 'policy_compile']
                settings = publishing_settings
                origin = publishing_origin(settings['url'])
                raise '目标已变更。' unless data['origin'] == origin.to_s
-               route = "tasks/#{action.delete_prefix('task_')}"
+               route = action == 'policy_compile' ? 'policies/compile' : "tasks/#{action.delete_prefix('task_')}"
                server_request(origin, client_token(origin, settings, route), 'POST', route: route, payload: data.fetch('body'))
              when ['server', 'receipts'] then v2('GET', 'tasks/receipts')
              when ['server', 'receipt'] then v2('GET', "tasks/receipts/#{identifier(id)}")

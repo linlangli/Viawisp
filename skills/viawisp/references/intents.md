@@ -1,0 +1,144 @@
+# Viawisp 意图索引
+
+由 npm run docs:generate 从当前 MCP 注册表生成。问号表示可选，方括号表示列表。精确限制和默认值以 discover 指定 intent 后返回的 input 为准。
+
+## 分组模板
+
+| preset | 名称 | 场景 | 必需能力 | 使用范围 |
+|---|---|---|---|---|
+| basic | 客户端自动测速 | basic | client_http | 各终端按自身网络测速。新增组默认容差 50 毫秒。 |
+| performance | 服务端综合优选 | auto | network | 沿用服务器自动切换排序和客户端故障切换，服务器延迟不能代表家庭网络。 |
+| privacy | AI 优选 | ai | network, chatgpt | 沿用 AI 优选规则，允许地区作用于当前策略全部 AI 来源组，不按地区顺序排序。 |
+
+## viawisp_discover
+
+起点。空参数发现现有服务和意图列表。指定 intent 只返回该项的输入格式。
+
+参数 `intent? string, local_only? boolean`
+
+## viawisp_status
+
+只读。传 workflow_id 查执行进度。传 intent 查询 subscription、network、router.status 等。空参数列出本机近期任务。
+
+参数 `intent? string, input? object, workflow_id? string`
+
+| intent | input |
+|---|---|
+| `client` | `{}` |
+| `device` | `id? string, subscription_name? string` |
+| `history` | `id? string, subscription_name? string` |
+| `job` | `id string` |
+| `monitor` | `id? string, subscription_name? string` |
+| `network` | `id? string, subscription_name? string, router_id? string` |
+| `policy.compile` | `id? string, subscription_name? string, groups [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}]` |
+| `policy.templates` | `{}` |
+| `profile` | `id? string` |
+| `receipt` | `id string` |
+| `receipts` | `{}` |
+| `router.discover` | `local_only? boolean, cloud_only? boolean` |
+| `router.status` | `connection_id? string, router_id? string, view? scenes / rank / priority / selection / collection, hours? integer, include_names? boolean` |
+| `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
+| `source` | `id? string` |
+| `subscription` | `id? string, subscription_name? string` |
+
+## viawisp_diagnose
+
+只读诊断。network 按 input.subscription_name 查询已有采集，不启动探测。
+
+参数 `intent string, input? object`
+
+| intent | input |
+|---|---|
+| `client` | `{}` |
+| `device` | `id? string, subscription_name? string` |
+| `history` | `id? string, subscription_name? string` |
+| `job` | `id string` |
+| `monitor` | `id? string, subscription_name? string` |
+| `network` | `id? string, subscription_name? string, router_id? string` |
+| `policy.compile` | `id? string, subscription_name? string, groups [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}]` |
+| `policy.templates` | `{}` |
+| `profile` | `id? string` |
+| `receipt` | `id string` |
+| `receipts` | `{}` |
+| `router.diagnose` | `connection_id? string, ssh? {host string, user? string, port? integer, host_key_alias? string}, router_id? string` |
+| `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
+| `source` | `id? string` |
+| `subscription` | `id? string, subscription_name? string` |
+
+## viawisp_plan
+
+预览单个意图。server.setup 优先复用，server.upgrade 仅升级当前服务，router.upgrade 单独预览。按 next 补充字段。
+
+参数 `intent? string, input? object, workflow_id? string`
+
+| intent | input |
+|---|---|
+| `auth.migrate` | `{}` |
+| `client.enable` | `id string, role? read / manage, days? integer` |
+| `client.revoke` | `id string` |
+| `client.rotate` | `id string, role? read / manage, days? integer` |
+| `device.disable` | `id? string, subscription_name? string` |
+| `device.enable` | `id? string, subscription_name? string, network? string, minutes? integer` |
+| `device.probe` | `id? string, subscription_name? string, mode network / download / youtube / both, node? string, video? string` |
+| `device.run` | `id? string, subscription_name? string, network? string` |
+| `monitor.patch` | `id? string, subscription_name? string, values {ai_monitor? boolean, auto_monitor? string 或 null, auto_monitor_ms? integer 或 null}` |
+| `policy.apply` | `id? string, subscription_name? string, groups [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}]` |
+| `profile.create` | `id string, values object` |
+| `profile.patch` | `id? string, subscription_name? string, values object` |
+| `profile.remove` | `id string` |
+| `router.collection` | `router_id? string, mode? standard / latency / paused, seconds? 300 或 360, report_choices? boolean, video_probe? boolean, download_probe? boolean` |
+| `router.enable` | `connection_id? string, kind? youtube / ps5, verified? true` |
+| `router.install` | `connection_id? string` |
+| `router.link` | `ssh? {host string, user? string, port? integer, host_key_alias? string}, subscription_id? string, subscription_name? string` |
+| `router.observe` | `connection_id? string` |
+| `router.optimize_ps5` | `connection_id? string` |
+| `router.optimize_youtube` | `connection_id? string` |
+| `router.prepare` | `connection_id? string, options? {youtube? {nodes? [integer], height? 1080 或 2160, streams? integer}, ps5? {nodes? [integer], device? string, game? string, region? string, destination? string, port? integer, echo? string, echo_port? integer}}` |
+| `router.prioritize` | `router_id? string, kind? youtube / ps5, verified? true, layout? flat / nested` |
+| `router.refresh` | `connection_id? string` |
+| `router.reschedule` | `connection_id? string` |
+| `router.setup` | `ssh? {host string, user? string, port? integer, host_key_alias? string}, subscription_id? string, subscription_name? string` |
+| `router.sync` | `connection_id? string` |
+| `router.test` | `connection_id? string, kind? youtube / ps5, videos? [string]` |
+| `router.uninstall` | `connection_id? string` |
+| `router.unprioritize` | `router_id? string, kind? youtube / ps5` |
+| `router.unsync` | `connection_id? string` |
+| `router.upgrade` | `connection_id? string` |
+| `server.backup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
+| `server.connect` | `domain string, method? saved / file / service_ssh, service_ssh? {host string, user? string, port? integer, sudo? boolean}` |
+| `server.pair` | `ssh {host string, user? string, port? integer, sudo? boolean}` |
+| `server.repair` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
+| `server.setup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, proxy? external / caddy` |
+| `server.site` | `domain string, ssh {host string, user? string, port? integer, sudo? boolean}, service nginx / caddy, accept_acme_terms boolean` |
+| `server.upgrade` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
+| `source.add` | `id? string, subscription_name? string, values {source_id string} 或 {source_id string, name string, handle string}` |
+| `source.detach` | `id? string, subscription_name? string, values {source_id string}` |
+| `source.import` | `id string, values {name string, handle string}` |
+| `source.remove` | `id string` |
+| `subscription.bind` | `id? string, subscription_name? string, values {profile string}` |
+| `subscription.create` | `id string, values? {name string}` |
+| `subscription.edit` | `id? string, subscription_name? string, values {name? string, paused? boolean}` |
+| `subscription.refresh` | `id? string, subscription_name? string` |
+| `subscription.remove` | `id? string, subscription_name? string` |
+| `subscription.unbind` | `id? string, subscription_name? string` |
+
+## viawisp_recover
+
+预览恢复。undo 用回执，subscription.rollback 用版本，server.restore 用快照。
+
+参数 `intent? string, input? object, workflow_id? string`
+
+| intent | input |
+|---|---|
+| `router.pause` | `connection_id? string, kind? youtube / ps5` |
+| `router.remove` | `connection_id? string` |
+| `router.rollback` | `connection_id? string, kind? youtube / ps5` |
+| `server.restore` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, backup string` |
+| `subscription.rollback` | `id? string, subscription_name? string, values {version integer}` |
+| `undo` | `id string` |
+
+## viawisp_execute
+
+只执行当前已授权计划。不可修改参数。超时用 status 查原编号，禁止重发。
+
+参数 `workflow_id string, confirm true`

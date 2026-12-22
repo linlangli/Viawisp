@@ -1,4 +1,4 @@
-import { buildInfo, diagnosticFields, networkIssues, networkNotice, measurements } from './diagnostics.mjs'
+import { buildInfo, explainRouter, diagnosticFields, networkIssues, networkNotice, measurements } from './diagnostics.mjs'
 import { business, sceneKinds } from './catalog.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -482,7 +482,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
         const state=await collection(service,found,args,signal,health)
         if(state.status!=='collection') return state
         const {digest,activity,...report}=analysis.parse(await cloud(service,'rank',{router_id:found.router_id,hours:24,limit:5},signal))
-        return {...state,measurement:report,issues:networkIssues(report),capabilities:measurements(found,health,report),
+        return {...state,measurement:report,network_diagnosis:explainRouter(found,report),issues:networkIssues(report),capabilities:measurements(found,health,report),
           next:{...state.next,message:state.next.message+networkNotice(report)}}
       }
       if (operation==='collection') {
@@ -516,7 +516,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
         }
       }
       const notice=networkNotice(result)
-      return done(result.status,notice+'仅表示路由器侧的网络测量。下载为当前出口样本，YouTube 探测仅代表连通性。无法推断视频卡顿或游戏对战延迟。',{...result,router_id,hours,method:'url-test'})
+      return done(result.status,notice+'仅表示路由器侧的网络测量。下载为当前出口样本，YouTube 探测仅代表连通性。无法推断视频卡顿或游戏对战延迟。',{...result,diagnosis:explainRouter(found,result),router_id,hours,method:'url-test'})
     } catch (err) {
       if (['unknown_host_key','host_key_changed','authentication_failed'].includes(err.message)) return fail(err.message,'请在本机核实 SSH 信任和权限，禁止跳过指纹校验。')
       return fail('unavailable','无法验证云端或软路由状态。请检查管理连接和插件版本，再核对原目标。')

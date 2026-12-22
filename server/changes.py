@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS task_receipts(
 
 
 class Change(Model):
-    action: Literal["source.add", "source.detach", "source.import", "source.remove", "profile.create", "profile.patch",
+    action: Literal["policy.apply", "source.add", "source.detach", "source.import", "source.remove", "profile.create", "profile.patch",
                     "profile.remove", "monitor.patch", "subscription.create", "subscription.edit",
                     "subscription.refresh", "subscription.bind", "subscription.unbind",
                     "subscription.remove", "subscription.rollback", "undo"]
@@ -69,7 +69,7 @@ def visible(spec):
     return result
 
 
-def prepare(store, db, change, imports, now):
+def prepare(store, db, change, imports, now, *, preview_only=False):
     from worker import validate
     action, target, fields = change.action, change.id, change.values
     state = projection(db)
@@ -147,9 +147,9 @@ def prepare(store, db, change, imports, now):
             check(not fields and previous and not using, "missing_or_in_use")
             def perform(api):
                 return api["remove"](target)
-    elif action.startswith(("profile.", "monitor.")) or action in ("source.add", "source.detach"):
+    elif action.startswith(("profile.", "monitor.", "policy.")) or action in ("source.add", "source.detach"):
         create = action == "profile.create"
-        if action in ("profile.patch", "monitor.patch", "source.add", "source.detach"):
+        if action in ("policy.apply", "profile.patch", "monitor.patch", "source.add", "source.detach"):
             sid = target
             check(sid in subs and subs[sid]["pid"], "binding_required")
             pid = subs[sid]["pid"]
@@ -172,6 +172,10 @@ def prepare(store, db, change, imports, now):
                 check(fields.keys() <= {"ai_monitor", "auto_monitor", "auto_monitor_ms"})
             # Bind the import, fork (if shared), refresh and inverse to one approval.
             addition = None
+            if action == "policy.apply":
+                from presets import compile_groups
+                from worker import extension_catalog
+                fields, view["compilation"] = compile_groups(old, fields, extension_catalog())
             if action in ("source.add", "source.detach"):
                 source_id = fields.get("source_id")
                 check(isinstance(source_id, str))
@@ -205,17 +209,27 @@ def prepare(store, db, change, imports, now):
                     spec["ranking"]["weights"] = {**old["ranking"]["weights"], **fields["ranking"]["weights"]}
             if create and fields.get("groups") is None and not spec.get("auto_monitor"):
                 spec["groups"] = [g.model_dump() for g in basic_groups()]
-            check(Profile.model_validate(spec).model_dump(exclude_none=True) != old, "unchanged")
-            if len(owners) > 1:
+            unchanged = Profile.model_validate(spec).model_dump(exclude_none=True) == old
+            check(not unchanged or preview_only, "unchanged")
+            if len(owners) > 1 and not unchanged:
                 clone = "fork-" + digest([pid, sid, spec])[:24]
                 check(clone not in profiles, "profile_conflict")
                 spec["id"] = undo["clone"] = clone
             profile = Profile.model_validate(spec)
             spec = profile.model_dump(exclude_none=True)
             check(all(i in sources or (addition and i == addition.id) for i in spec["sources"]), "unknown_source")
-            validate(spec)
+            if action == "policy.apply":
+                validate(spec, check_groups=True)
+                def describe(group):
+                    return {k: group[k] for k in ("type", "source", "include", "domains", "roles") if k in group}
+                previous = {g["name"]: describe(g) for g in old["groups"]}
+                view["compilation"]["changes"] = [
+                    dict(name=g["name"], before=previous.get(g["name"]), after=describe(g))
+                    for g in spec["groups"] if previous.get(g["name"]) != describe(g)]
+            else:
+                validate(spec)
             changed = [k for k in sorted(set(old or {}) | set(spec)) if (old or {}).get(k) != spec.get(k)]
-            view.update(after=visible(spec), changed=changed, clone=undo.get("clone"), refresh=bool(sid),
+            view.update(after=visible(spec), changed=changed, clone=undo.get("clone"), refresh=bool(sid) and not unchanged,
                         groups=[g["name"] for g in spec.get("groups", [])])
             def perform(api):
                 if addition:
@@ -223,6 +237,9 @@ def prepare(store, db, change, imports, now):
                 next_due = due if old and old["interval_hours"] == profile.interval_hours else now + profile.interval_hours * 3600
                 db.execute("""INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
                               spec=excluded.spec,due=excluded.due""", (profile.id, json.dumps(spec), next_due))
+                if action == "policy.apply":
+                    saved = one(db, "SELECT spec FROM profiles WHERE id=?", profile.id)
+                    check(saved and json.loads(saved[0]) == spec, "unverified")
                 if sid:
                     if "clone" in undo:
                         api["bind"](sid, Binding(profile=profile.id))
@@ -300,7 +317,7 @@ def verify(db, change, view, after, result):
         valid = target not in sources
     elif action == "profile.remove":
         valid = target not in profiles
-    elif action in ("profile.create", "profile.patch", "monitor.patch", "source.add", "source.detach"):
+    elif action in ("policy.apply", "profile.create", "profile.patch", "monitor.patch", "source.add", "source.detach"):
         if action in ("source.add", "source.detach"):
             check(view["source_id"] in sources, "unverified")
         pid = view["after"]["id"]
@@ -352,14 +369,22 @@ def install(app, base, private, store, api):
         message = f"{expiry}.{nonce}.{guard}".encode()
         return f"{expiry}.{nonce}." + hmac.digest(key, message, "sha256").hex()
 
-    def build(db, change, now):
+    def build(db, change, now, *, preview_only=False):
         try:
             with lock:
                 prune()
                 available = imports.copy()
-            return prepare(store, db, change, available, now)
+            return prepare(store, db, change, available, now, preview_only=preview_only)
         except (ValueError, TypeError):
             raise HTTPException(422, "invalid_change") from None
+
+    @app.post(base + "/policies/compile", dependencies=private)
+    def compile_template(change: Change):
+        check(change.action == "policy.apply")
+        with store.transaction(False) as db:
+            db.execute("BEGIN")
+            view, _, _, _ = build(db, change, int(time.time()), preview_only=True)
+        return dict(preview=view)
 
     @app.post(base + "/tasks/plan", dependencies=private)
     def plan(change: Change):

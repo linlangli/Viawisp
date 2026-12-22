@@ -1,5 +1,6 @@
 #!/usr/bin/env ruby
 require 'yaml'
+require 'securerandom'
 require 'json'
 require 'net/http'
 require 'uri'
@@ -396,7 +397,19 @@ begin
         raise '规则目标不存在' unless (groups + %w[DIRECT REJECT]).include?(rule.fetch('target'))
         raise '规则值无效' if rule.fetch('value').include?(',')
       end
-      published_profile(build_config([], []))
+      if @policy['validate_template']
+        # Validate the actual group renderer offline. Real providers and routes
+        # may fetch resources, so the fixture only uses a local direct proxy.
+        label = 'viawisp-template-' + SecureRandom.hex(8)
+        test_profile = published_profile(build_config([{'name' => label, 'type' => 'direct'}], [label], [label]))
+        sample = test_profile.slice('proxies', 'proxy-groups', 'mode')
+        sample['rules'] = test_profile['rules'].select { |rule| rule.start_with?('MATCH,', 'DOMAIN,', 'DOMAIN-SUFFIX,', 'DOMAIN-KEYWORD,') }
+        path = File.join(STATE, 'template.yaml')
+        write_private(path, YAML.dump(sample))
+        validate(path)
+      else
+        published_profile(build_config([], []))
+      end
     end
     if @policy['validate_only']
       puts 'ok'

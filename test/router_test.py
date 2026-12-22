@@ -128,6 +128,10 @@ proxy-groups:
                 self.assertFalse(data.get("isError"),data)
                 return data["structuredContent"] if name else data["tools"]
             self.assertEqual(len(rpc()),6)
+            report = rpc("diagnose",router_id=self.rid)["data"]["diagnosis"]
+            self.assertTrue(report["read_only"])
+            self.assertFalse(report["probe_started"])
+            self.assertIn("measurement_missing",[item["code"] for item in report["findings"]])
             self.assertEqual(rpc("discover")["data"]["subscriptions"][0]["id"],self.sid)
             op = dict(router_id=self.rid,goal="collection",mode="standard",video_probe=True)
             ticket = rpc("plan",operation=op)["data"]["ticket"]
@@ -315,6 +319,12 @@ proxy-groups:
         self.assertEqual(self.call("GET", "/routers")[0]["state"], "healthy")
         health = rank["network_health"]
         self.assertEqual(health["level"], "critical")
+        import router_diagnostics
+        diagnosis = router_diagnostics.explain({"collection":{"link":"online"}},rank)
+        self.assertEqual(diagnosis["level"], "critical")
+        self.assertEqual(diagnosis["evidence"]["groups"][0]["missing"],0)
+        self.assertIn("mass_failure",[f["code"] for f in diagnosis["findings"]])
+        self.assertTrue(diagnosis["unconfirmed"])
         self.assertEqual(health["groups"][0], dict(group=1,expected=86,tested=86,failed=85,eligible=1,latest_at=self.now-1,
                          coverage_pct=100,success_pct=1.16,issues=["mass_failure","single_candidate"]))
         self.assertEqual([n["source_index"] for n in rank["groups"][0]["best"]], [1])

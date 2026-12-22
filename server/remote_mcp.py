@@ -20,6 +20,7 @@ from starlette.responses import Response
 import home_priority as hp
 import router_metrics as rm
 import router_scenes
+import router_diagnostics
 
 
 class Operation(BaseModel):
@@ -144,7 +145,7 @@ def gateway(store):
         if not row:
             return blocked("router_missing")
         report = rm.analyze(store, router_id, 24, 5)
-        return result(dict(row, network_health=report.get("network_health"), sync=report.get("sync"),
+        return result(dict(row, diagnosis=router_diagnostics.explain(row, report), network_health=report.get("network_health"), sync=report.get("sync"),
                            measurement_status=report["status"]),
                       "心跳只代表采集器状态。按 network_health 检查测速覆盖及失败，按 sync 核对内容版本。", goal="diagnose")
 

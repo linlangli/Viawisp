@@ -187,12 +187,16 @@ def monitor_once(store, probe=None, kind="ai"):
                    (sid, now, status, failures, triggered, job))
 
 
-def validate(spec):
+def validate(spec, *, check_groups=False):
     try:
         if spec.get("ai_monitor"):
             ai_group(spec)
         if spec.get("auto_monitor"):
             auto_group(spec)
+        if check_groups:
+            if not os.access(os.getenv("MIHOMO_CORE", "/usr/local/bin/mihomo"), os.X_OK):
+                raise HTTPException(409, "validation_core_required")
+            spec = dict(spec, validate_template=True)
         engine(spec, [], True)
     except (ValueError, subprocess.TimeoutExpired):
         raise HTTPException(422, "invalid_policy") from None

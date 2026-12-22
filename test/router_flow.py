@@ -148,7 +148,25 @@ try {
     }
     const inventory=await invoke('discover')
     assert.equal(inventory.data.server.source_workflows,true)
+    assert.equal(inventory.data.server.policy_templates,true)
+    const catalog=await invoke('status',{intent:'policy.templates'})
+    assert.deepEqual(catalog.data.templates.map(t=>t.preset),['basic','performance','privacy'])
     const item=inventory.data.subscriptions[0]
+    const network=await invoke('diagnose',{intent:'network',input:{id:item.id}})
+    assert.equal(network.data.diagnosis.read_only,true)
+    assert.equal(network.data.diagnosis.probe_started,false)
+    if(process.env.TEST_TEMPLATE){
+      const input={id:item.id,groups:[{name:'自动切换',preset:'performance'}]}
+      const compile=await invoke('status',{intent:'policy.compile',input})
+      assert.equal(compile.status,'succeeded',compile.reason)
+      assert.equal(compile.data.preview.compilation.validation,'offline_mihomo_groups')
+      assert.equal(compile.data.preview.compilation.live_nodes_checked,false)
+      const apply=await invoke('plan',{intent:'policy.apply',input})
+      assert.equal(apply.status,'needs_confirmation')
+      assert.ok(apply.approval)
+      assert.deepEqual(apply.data.preview,compile.data.preview)
+      assert.deepEqual((await invoke('status',{intent:'receipts'})).data.receipts,[])
+    }
     for(const name of ['workflow-rename',item.name]){
       const preview=await invoke('plan',{intent:'subscription.edit',input:{id:item.id,values:{name}}})
       assert.equal(preview.status,'needs_confirmation')
@@ -261,7 +279,9 @@ try {
     const applied=await other('viawisp_execute',args)
     assert.equal(applied.outcome,'collection_saved')
     assert.equal(applied.data.collection.applied,false)
-    assert.equal((await other('viawisp_diagnose',{router_id})).data.diagnosis,'pending')
+    const pending=(await other('viawisp_diagnose',{router_id})).data
+    assert.equal(pending.diagnosis,'pending')
+    assert.ok(pending.network_diagnosis.findings.some(f=>f.code==='settings_pending'))
     assert.equal((await inspect()).data.collection.desired.seconds,360)
     execFileSync(process.env.HOME+'/simulator',['-test.run','^TestCloud$'],{
       env:{...process.env,VIAWISP_TEST_CLOUD:process.env.HOME,VIAWISP_ACK:'1'}})
@@ -411,6 +431,9 @@ def check(folder):
     assert (package / "skills/viawisp/references/router.md").exists()
     assert (package / "skills/viawisp/references/routing.md").exists()
     assert (package / "skills/viawisp/references/tasks.md").exists()
+    for path in ("agent/templates.mjs", "server/presets.py", "server/presets.json", "server/diagnosis.json",
+                 "skills/viawisp/references/intents.md", "skills/viawisp/references/legacy.md"):
+        assert (package / path).exists(), path
     for file in ("workflow.mjs", "workflow-server.mjs", "workflow-state.mjs"):
         assert (package / "agent" / file).exists()
     assert (package / "agent/tasks.mjs").exists()
@@ -425,7 +448,7 @@ def check(folder):
     assert (package / "server/video_network.py").exists()
     assert (package / "server/remote_mcp.py").exists()
     sys.path.insert(0, str(package / "server"))
-    from control import Store
+    from control import Store, Profile
     from web import application
 
     subprocess.run(["go", "test", "-c", "-o", folder / "simulator"], cwd=ROOT / "router", check=True)
@@ -440,6 +463,10 @@ def check(folder):
     source = json.loads((folder / "window.json").read_text())["source"]
     sid = store.create("test", source)["id"]
     with store.transaction() as db:
+        if os.getenv("MIHOMO_CORE"):
+            profile = Profile(id="test", name="测试", sources=["demo"], groups="basic")
+            db.execute("INSERT INTO profiles VALUES(?,?,?)", ("test",profile.model_dump_json(exclude_none=True),0))
+            db.execute("INSERT INTO sources VALUES(?,?,?)", ("demo","demo",store.cipher.encrypt(b"https://example.test/never")))
         db.execute("INSERT INTO bindings(sid,pid) VALUES(?,?)", (sid, "test"))
         store.replace(db, sid, source.replace("private-node", "current-node"), "{}")
     with socket.socket() as sock:
@@ -491,6 +518,8 @@ def check(folder):
                 "require 'openssl'\nOpenSSL::SSL::SSLContext::DEFAULT_CERT_STORE.add_file(File.join(Dir.home, 'test.pem'))\n")
             env = dict(HOME=str(folder), PATH=str(folder)+":"+os.environ["PATH"],
                        RUBYOPT=f"-r{ROOT}/test/keychain_stub -r{folder}/trust", LANG="en_US.UTF-8")
+            if os.getenv("MIHOMO_CORE"):
+                env["TEST_TEMPLATE"] = "1"
             subprocess.run(["node", "--input-type=module", "-e", FLOW], cwd=package, check=True, env=env)
             assert not (folder / "owner").exists()
             import router_metrics as rm

@@ -1,0 +1,5 @@
+{
+  "basic": {"scene":"basic", "title":"客户端自动测速", "description":"各终端按自身网络测速。新增组默认容差 50 毫秒。"},
+  "performance": {"scene":"auto", "title":"服务端综合优选", "description":"沿用服务器自动切换排序和客户端故障切换，服务器延迟不能代表家庭网络。"},
+  "privacy": {"scene":"ai", "title":"AI 优选", "description":"沿用 AI 优选规则，允许地区作用于当前策略全部 AI 来源组，不按地区顺序排序。"}
+}

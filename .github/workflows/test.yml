@@ -42,7 +42,6 @@ jobs:
           "$RUNNER_TEMP/pilot-tests/bin/pip" install -r server/requirements.txt httpx
           "$RUNNER_TEMP/pilot-tests/bin/python" test/router_test.py
           "$RUNNER_TEMP/pilot-tests/bin/python" test/home_priority_test.py
-          "$RUNNER_TEMP/pilot-tests/bin/python" test/router_flow.py
       - name: Test with a pinned Mihomo kernel
         shell: bash
         run: |
@@ -61,6 +60,7 @@ jobs:
           (cd router && MIHOMO_CORE="$RUNNER_TEMP/mihomo" go test -count=1 -run TestPolicyMihomo)
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" /usr/bin/ruby test/menu_flow.rb
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/control_test.py
+          MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/router_flow.py
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/device_flow.py
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/basic_mode.py
 

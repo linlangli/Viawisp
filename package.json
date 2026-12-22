@@ -58,6 +58,8 @@
     "agent/proxy.py",
     "bin/viawisp",
     "skills/viawisp/SKILL.md",
+    "skills/viawisp/references/intents.md",
+    "skills/viawisp/references/legacy.md",
     "skills/viawisp/references/openclash.md",
     "skills/viawisp/references/tasks.md",
     "skills/viawisp/references/management.md",
@@ -65,6 +67,8 @@
     "skills/viawisp/references/router.md",
     "skills/viawisp/references/routing.md",
     "server/*.py",
+    "server/presets.json",
+    "server/diagnosis.json",
     "server/requirements.txt",
     "server/compose/Dockerfile",
     "server/compose/Caddyfile",
@@ -100,8 +104,11 @@
   },
   "scripts": {
     "build:router": "sh router/build.sh",
-    "prepack": "npm run build:router",
-    "test": "node --test test/*.test.mjs"
+    "docs:generate": "node agent/reference.mjs",
+    "docs:check": "node agent/reference.mjs --check",
+    "test:models": "node test/agent-eval.mjs",
+    "prepack": "npm run docs:check && npm run build:router",
+    "test": "npm run docs:check && node --test test/*.test.mjs"
   },
   "engines": {
     "node": ">=20"

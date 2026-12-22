@@ -1,6 +1,10 @@
 """Read-only network and publication diagnostics. Never used to choose nodes."""
 from collections import Counter
 import re
+import json
+from pathlib import Path
+
+RULES = json.loads(Path(__file__).with_name("diagnosis.json").read_text())
 
 
 def node_changes(previous, current):
@@ -100,3 +104,42 @@ def collector_build(header):
     match = re.fullmatch(r"(amd64|arm64)/([0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*)/([0-9a-f]{64})", header[:160])
     if match and len(header) <= 160 and len(match[2]) <= 80:
         return dict(arch=match[1], version=match[2], digest=match[3])
+
+def explain(row, report):
+    """Remote read-only explanation. Use the same issue dictionary as local MCP."""
+    health = report.get("network_health") or {}
+    sync = report.get("sync") or {}
+    collection = row.get("collection") or {}
+    issues = list(health.get("issues", []))
+    if report["status"] != "available":
+        issues.append("measurement_" + report["status"])
+    if sync and sync["state"] not in ("current", "derived"):
+        issues.append("sync_" + sync["state"])
+    if collection.get("link") != "online":
+        issues.append("router_offline" if collection.get("link") == "offline" else "heartbeat_unknown")
+    if collection.get("applied") is False:
+        issues.append("settings_pending")
+    if (collection.get("desired") or {}).get("mode") == "paused":
+        issues.append("collection_paused")
+    if (collection.get("health") or {}).get("queued"):
+        issues.append("report_backlog")
+    groups, findings = [], []
+    recent = health.get("level") in ("normal", "warning", "critical") and report["status"] in ("available","insufficient")
+    for g in health.get("groups", []):
+        missing = None if g["expected"] is None else max(0, g["expected"] - g["tested"])
+        groups.append(dict(group=g["group"], expected=g["expected"], tested=g["tested"], failed=g["failed"],
+                           successes=g["tested"]-g["failed"], missing=missing, eligible=g["eligible"], latest_at=g.get("latest_at")))
+    for code in dict.fromkeys(issues):
+        if code not in RULES or (not recent and code in ("mass_failure","high_failure","single_candidate","no_eligible","low_coverage")):
+            continue
+        level, fact, advice = RULES[code]
+        findings.append(dict(code=code, level=level, fact=fact, advice=advice,
+                             groups=[g["group"] for g in health.get("groups", []) if code in g["issues"]]))
+    findings.sort(key=lambda f: ("critical","warning","unknown","normal").index(f["level"]))
+    return dict(level=findings[0]["level"] if findings else health.get("level","unknown"), findings=findings,
+                evidence=dict(groups=groups, recent=recent, measured_at=report.get("measured_at"), windows=health.get("windows"),
+                              link=collection.get("link"), sync=sync.get("state"), changes=sync.get("changes")),
+                actions=list(dict.fromkeys(f["advice"] for f in findings)),
+                unconfirmed=["共同测速目标或预期状态码异常","并发请求超时或家庭网络异常","节点本身不可达"]
+                if recent and set(issues).intersection(("mass_failure","high_failure")) else [],
+                read_only=True, probe_started=False, requires_approval_for_probes=True)

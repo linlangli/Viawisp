@@ -177,6 +177,75 @@ class Migration(unittest.TestCase):
         self.assertEqual(self.call("GET","/profiles/personal")["sources"],["nice"])
         self.assertEqual(len(self.call("GET","/sources")),2)
 
+    def test_template_validation_before_writes(self):
+        original = self.call("GET","/profiles/personal")
+        def reject(groups, reason):
+            error = self.call("POST","/policies/compile",dict(action="policy.apply",id=self.id,values=dict(groups=groups)),409)
+            self.assertEqual(error["detail"],reason)
+        group = dict(name="自动切换",preset="performance")
+        reject([dict(group,include=["Proxies"])],"group_cycle")
+        reject([dict(group,include=["unknown"])],"unknown_group_reference")
+        reject([dict(group,domains=["https://example.test/private"])],"invalid_group_item")
+        reject([dict(group,preset="missing")],"unknown_preset")
+        reject([dict(group,name="新组")],"unknown_group")
+        reject([dict(group,allowed_regions=["JP"])],"regions_require_ai")
+        reject([group,group],"duplicate_group")
+        reject([dict(group,name="Final")],"custom_group_conflict")
+        from unittest.mock import patch
+        from worker import extension_catalog
+        catalog=dict(extension_catalog(),capabilities=[])
+        with patch("worker.extension_catalog", return_value=catalog):
+            reject([group],"missing_capability")
+        from presets import graph
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as empty:
+            graph([dict(name="empty",source="none",include=[])])
+        self.assertEqual(empty.exception.detail,"empty_group")
+        self.assertEqual(self.call("GET","/profiles/personal"),original)
+        self.assertEqual(self.call("GET","/tasks/receipts"),[])
+
+    @unittest.skipUnless(os.getenv("MIHOMO_CORE"), "requires MIHOMO_CORE")
+    def test_template_compile_apply_and_undo(self):
+        other = self.store.create("other",self.original)["id"]
+        self.call("PUT","/subscriptions/"+other+"/binding", {"profile":"personal"})
+        old=self.call("GET","/profiles/personal")
+        groups=[dict(name="自动切换",preset="performance"),
+                dict(name="Ai",preset="privacy",allowed_regions=["JP","SG"]),
+                dict(name="浏览器",preset="basic",create=True,domains=["example.org"])]
+        change=dict(action="policy.apply",id=self.id,values=dict(groups=groups))
+        self.call("POST","/policies/compile",change,403,self.operator)
+        dry=self.call("POST","/policies/compile",change)
+        self.assertEqual(set(dry),{"preview"})
+        report=dry["preview"]["compilation"]
+        self.assertEqual(report["validation"],"offline_mihomo_groups")
+        self.assertFalse(report["live_nodes_checked"])
+        self.assertIn("shared_ai_regions",report["warnings"])
+        self.assertEqual(self.call("GET","/profiles"),[old])
+        self.assertEqual(self.call("GET","/tasks/receipts"),[])
+        self.assertEqual(self.download(),self.original)
+        preview,approval=self.task_plan("policy.apply",self.id,change["values"])
+        self.assertEqual(preview,dry["preview"])
+        result=self.call("POST","/tasks/execute",approval)
+        self.assertEqual(result["state"],"queued")
+        self.assertEqual(self.call("GET","/profiles/personal"),old)
+        saved=self.call("GET","/profiles/"+preview["clone"])
+        self.assertEqual(saved["ranking"]["countries"],["JP","SG"])
+        self.assertEqual(saved["ranking"]["weights"],old["ranking"]["weights"])
+        self.assertEqual(saved["interval_hours"],old["interval_hours"])
+        self.assertEqual(saved["groups"][1]["source"],"auto")
+        self.assertEqual(saved["groups"][1]["type"],"fallback")
+        self.assertEqual(saved["groups"][0],old["groups"][0])
+        self.assertEqual(saved["groups"][-1]["domains"],["example.org"])
+        self.run_job(result)
+        _,undo=self.task_plan("undo",result["receipt"])
+        self.run_job(self.call("POST","/tasks/execute",undo))
+        self.assertEqual(self.call("GET","/profiles"),[old])
+        change["values"]["groups"]=[dict(name="自动切换",preset="basic")]
+        unchanged=self.call("POST","/policies/compile",change)["preview"]
+        self.assertFalse(unchanged["refresh"])
+        self.assertFalse(unchanged["clone"])
+        self.assertEqual(unchanged["changed"],[])
+
     def test_private_import(self):
         data = {"url": self.source["url"]}
         self.call("POST", "/tasks/import", data, 403, self.operator)
