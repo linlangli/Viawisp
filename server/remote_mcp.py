@@ -1,6 +1,7 @@
 """Stateless cloud management. No shell, subscription secrets or controller access."""
 from contextlib import asynccontextmanager
 from functools import wraps
+from contextvars import ContextVar
 import hashlib
 import hmac
 import json
@@ -55,6 +56,10 @@ def blocked(reason="plan_changed"):
     return result({}, "请重新检查目标和当前状态，再生成预览。", "blocked", reason)
 
 
+# Each HTTP request has its own identity, including calls dispatched to worker threads.
+principal = ContextVar("remote_principal", default=None)
+
+
 class Gateway:
     def __init__(self, store, app):
         self.store, self.app = store, app
@@ -62,18 +67,31 @@ class Gateway:
     def authorized(self, token):
         with self.store.transaction(False) as db:
             row = db.execute("SELECT value FROM control_meta WHERE name='remote_mcp'").fetchone()
-            return bool(row and hmac.compare_digest(row[0], hashlib.sha256(token.encode()).hexdigest()))
+            supplied = hashlib.sha256(token.encode()).hexdigest()
+            if row and hmac.compare_digest(row[0], supplied):
+                return ("legacy", "manage", supplied)
+            for record in db.execute("SELECT value FROM control_meta WHERE name GLOB 'client:*'"):
+                entry = json.loads(record[0])
+                if hmac.compare_digest(entry["token_hash"], supplied) and entry["expires"] > time.time():
+                    return (entry["id"], entry["role"], entry["revision"])
+            return None
 
     async def __call__(self, scope, receive, send):
         headers = Headers(scope=scope)
         auth = headers.getlist("authorization")
         if "origin" in headers:
             status = 403
-        elif (len(auth) != 1 or not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", auth[0])
-              or not await run_in_threadpool(self.authorized, auth[0][7:])):
+        elif len(auth) != 1 or not re.fullmatch(r"Bearer [A-Za-z0-9_-]{43}", auth[0]):
             status = 401
         else:
-            return await self.app(scope, receive, send)
+            identity = await run_in_threadpool(self.authorized, auth[0][7:])
+            if identity:
+                context = principal.set(identity)
+                try:
+                    return await self.app(scope, receive, send)
+                finally:
+                    principal.reset(context)
+            status = 401
         await Response(status_code=status, headers={"Cache-Control": "no-store"})(scope, receive, send)
 
 
@@ -98,7 +116,7 @@ def gateway(store):
         """列出该实例的订阅和软路由。多台设备时先确认目标。"""
         with store.transaction(False) as db:
             subs = [dict(r) for r in db.execute("SELECT id,name,paused FROM subscriptions")]
-        return result(dict(subscriptions=subs, routers=rm.status(store), scope="cloud"),
+        return result(dict(subscriptions=subs, routers=rm.status(store), scope="cloud", role=principal.get()[1]),
                       "使用 router_id 查询采集和排名。", goal="discover")
 
     @cloud_tool
@@ -127,6 +145,9 @@ def gateway(store):
         return result(row, "先检查心跳和应用代次，再检查样本状态。离线时请在局域网检查采集服务。", goal="diagnose")
 
     def change(op, ticket=None):
+        identity = principal.get()
+        if not identity or identity[1] != "manage":
+            return result({}, "此客户端只有查看权限。", "blocked", "read_only")
         row = target(op.router_id)
         if not row:
             return blocked("router_missing")
@@ -166,7 +187,7 @@ def gateway(store):
                 hp.evaluate(store, op.router_id, request, preview_only=True)
                 effect = "影响此订阅所有设备的下次刷新。关闭家庭排序会一并撤回专项排名。切换布局可能重置手选。"
             expiry = int(time.time()) + 300 if ticket is None else int(ticket.split(".")[0])
-            payload = json.dumps([op.model_dump(), row["subscription_id"], request.model_dump(), expiry],
+            payload = json.dumps([identity, op.model_dump(), row["subscription_id"], request.model_dump(), expiry],
                                  sort_keys=True).encode()
             signed = str(expiry) + "." + hmac.digest(key, payload, "sha256").hex()
             if ticket is None:

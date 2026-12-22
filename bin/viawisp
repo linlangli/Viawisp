@@ -12,9 +12,11 @@ const help = `Viawisp · Agent 订阅管理插件
   viawisp setup --ask          关闭安装时自动同步
   viawisp             查看状态、获取订阅、导出文件和检查更新
   viawisp maintenance 查看软路由报告、更新订阅和服务端
+  viawisp import-source  私密输入机场链接，向当前服务申请一次性导入编号
   viawisp recover     进入本机关联的软路由恢复菜单，无需云端在线
   viawisp uninstall   解除本安装的 Agent 集成，保留订阅与凭证
   viawisp mcp         启动 Agent 的 stdio 服务
+  viawisp mcp --tasks   仅提供六个统一管理工具（含管理员操作）
   viawisp mcp --guided  仅提供六个软路由任务工具
 
 部署、连接、授权和策略配置请告诉 Agent，例如「帮我连接已有的订阅服务」。`
@@ -27,7 +29,10 @@ if (action === 'setup') {
     args.length = 1
   }
 }
-if (action === 'mcp' && args.length === 2 && args[1] === '--guided') {
+if (action === 'import-source' && args.length === 1) {
+  const result = spawnSync('ruby', [join(__dirname, 'viawisp.rb'), 'source', 'stage'], { stdio: 'inherit' })
+  process.exitCode = result.status ?? 1
+} else if (action === 'mcp' && args.length === 2 && ['--guided','--tasks'].includes(args[1])) {
   import('../agent/mcp.mjs')
 } else if (action === 'pair' && args.length === 2) {
   import('../agent/ssh.mjs').then(({pair}) => pair(args[1])).catch(() => {

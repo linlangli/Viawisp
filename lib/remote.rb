@@ -651,6 +651,35 @@ class PilotRemote < PilotMenu
     raise '无法使用本机剪贴板，未修改授权。'
   end
 
+  def remote_client(origin, token, data)
+    route = 'remote-clients'
+    clients = server_request(origin, token, 'GET', route: route)
+    clean = lambda { |row| row.slice('id', 'role', 'expires', 'revision') }
+    return clients.map(&clean) unless data
+    id = identifier(data.fetch('client'))
+    old = clients.find { |row| row['id'] == id }
+    action = data['action']
+    unless data['confirm'] == true && data['endpoint'] == "#{origin}/api/v2/mcp" &&
+           %w[enable rotate revoke].include?(action) && old.nil? == (action == 'enable') &&
+           (old && old['revision']) == data['revision']
+      raise '授权已变化，请重新预览。'
+    end
+    payload = data.slice('confirm', 'action', 'role', 'days', 'revision')
+    payload['token_hash'] = action == 'revoke' ? nil : remote_credential_hash
+    begin
+      result = server_request(origin, token, 'PUT', route: "#{route}/#{id}", payload: payload)
+      row = server_request(origin, token, 'GET', route: route).find { |item| item['id'] == id }
+      if action == 'revoke'
+        raise unless result['removed'] && !row
+        return {id: id, removed: true, copied: false}
+      end
+      raise unless row && row['revision'] == result['revision'] && row['role'] == payload['role']
+      clean.call(row).merge('copied'=>true, 'endpoint'=>data['endpoint'])
+    rescue StandardError
+      raise '未能核验客户端授权，请清空剪贴板并复查状态。'
+    end
+  end
+
   def remote_mcp(action, data)
     settings = publishing_settings
     raise '请先让 Agent 连接 Viawisp 服务。' unless settings['url']
@@ -659,6 +688,7 @@ class PilotRemote < PilotMenu
     endpoint = "#{origin}/api/v2/mcp"
     route = 'remote-access'
     token = client_token(origin, settings, route)
+    return remote_client(origin, token, data) if action == 'clients'
     read_enabled = lambda do
       result = server_request(origin, token, 'GET', route: route)
       raise '无法核对远程授权状态。' unless result.is_a?(Hash) && [true, false].include?(result['enabled'])
@@ -810,6 +840,29 @@ class PilotRemote < PilotMenu
     end
   end
 
+  def stage_private_source
+    raise '请本人在本机交互终端中运行 viawisp import-source。' unless STDIN.tty? && STDOUT.tty?
+    settings = publishing_settings
+    origin = publishing_origin(settings['url'])
+    raise '需要 HTTPS v2 管理员连接。' if settings['v1'] || origin.scheme != 'https'
+    token = client_token(origin, settings, 'tasks/import')
+    raise '服务端需升级。' unless server_request(origin, token, 'GET', route: 'health')['task_protocol'] == 1
+    puts "目标 #{origin} · 链接仅提交到此实例，导入编号 10 分钟内有效，回车取消。"
+    print '私密输入 HTTPS 机场地址（不回显）  '
+    url = STDIN.noecho(&:gets).to_s.strip
+    puts
+    return puts '已取消。' if url.empty?
+    begin
+      raise unless URI.parse(url).is_a?(URI::HTTPS)
+      response = server_request(origin, token, 'POST', route: 'tasks/import', payload: {'url'=>url})
+      handle = response.fetch('handle')
+      raise unless handle.match?(/\A[a-f0-9]{32}\z/)
+      puts "只将此导入编号交给 Agent  #{handle}"
+    rescue StandardError
+      raise '导入未确认，请检查地址和服务版本。请勿发送原始链接。'
+    end
+  end
+
   def command(resource, args, opts)
     action, id = args
     raise '此操作不支持预演' if opts[:dry] && [resource, action] != ['profile', 'migrate']
@@ -820,7 +873,16 @@ class PilotRemote < PilotMenu
            elsif file
              YAML.safe_load(File.read(file), permitted_classes: [], permitted_symbols: [], aliases: false)
            end
+    return stage_private_source if [resource, action] == ['source', 'stage']
     result = case [resource, action]
+             when ['server', 'clients'] then remote_mcp(action, data)
+             when ['server', 'task_plan'], ['server', 'task_execute']
+               settings = publishing_settings
+               origin = publishing_origin(settings['url'])
+               raise '目标已变更。' unless data['origin'] == origin.to_s
+               route = "tasks/#{action.delete_prefix('task_')}"
+               server_request(origin, client_token(origin, settings, route), 'POST', route: route, payload: data.fetch('body'))
+             when ['server', 'receipt'] then v2('GET', "tasks/receipts/#{identifier(id)}")
              when ['capability', 'catalog'], ['capability', 'scenes'], ['capability', 'scene']
                extension = if data && data['origin'] == 'server'
                              v2('GET', 'extensions')
@@ -903,6 +965,6 @@ class PilotRemote < PilotMenu
       result = result.is_a?(Array) ? result.map { |r| wait_for(r) } : wait_for(result)
     end
     puts JSON.generate(result)
-    exit 1 if [result].flatten.any? { |r| %w[failed cancelled].include?(r['state']) }
+    exit 1 if action != 'receipt' && action != 'task_execute' && [result].flatten.any? { |r| %w[failed cancelled].include?(r['state']) }
   end
 end

@@ -69,6 +69,84 @@ class Migration(unittest.TestCase):
         self.assertEqual(result["state"], state, result)
         return result["result"]
 
+    def task_plan(self, action, target, values=None):
+        change = dict(action=action, id=target, values=values or {})
+        plan = self.call("POST", "/tasks/plan", change)
+        self.assertNotIn("private-key", json.dumps(plan))
+        return plan["preview"], dict(change=change, ticket=plan["ticket"], confirm=True)
+
+    def test_management_revision_and_receipt(self):
+        preview, approval = self.task_plan("subscription.edit", self.id, {"name": "renamed"})
+        self.assertEqual(preview["before"]["name"], "existing")
+        self.assertEqual(self.call("GET", self.link)["name"], "existing")
+        self.call("POST", "/tasks/execute", approval, 403, self.operator)
+        self.call("POST", "/tasks/execute", dict(approval, confirm=False), 409)
+        altered = dict(approval, change=dict(approval["change"], values={"paused": True}))
+        self.call("POST", "/tasks/execute", altered, 409)
+        self.call("PATCH", self.link, {"name": "concurrent"})
+        self.call("POST", "/tasks/execute", approval, 409)
+        _, approval = self.task_plan("subscription.edit", self.id, {"name": "renamed"})
+        result = self.call("POST", "/tasks/execute", approval)
+        self.call("POST", "/tasks/execute", approval, 409)
+        self.assertEqual(self.call("GET", self.link)["name"], "renamed")
+        self.assertEqual(result, self.call("GET", "/tasks/receipts/" + result["receipt"]))
+        _, undo = self.task_plan("undo", result["receipt"])
+        self.call("POST", "/tasks/execute", undo)
+        self.assertEqual(self.call("GET", self.link)["name"], "concurrent")
+        self.assertEqual(self.download(), self.original)
+
+    def test_management_shared_profile_and_undo(self):
+        other = self.store.create("other", self.original)["id"]
+        self.call("PUT", "/subscriptions/"+other+"/binding", {"profile":"personal"})
+        old = self.call("GET", "/profiles/personal")
+        preview, approval = self.task_plan("profile.patch", self.id, {"ranking":{"countries":["US"]}})
+        self.assertEqual(preview["shared_with"], [other])
+        self.assertEqual(len(self.call("GET", "/profiles")), 1)
+        result = self.call("POST", "/tasks/execute", approval)
+        self.assertEqual(result["state"], "queued")
+        self.assertEqual(self.call("GET", "/profiles/personal"), old)
+        self.assertEqual(self.call("GET", "/profiles/"+preview["clone"])["ranking"]["weights"], old["ranking"]["weights"])
+        self.run_job(result)
+        self.assertEqual(self.call("GET", "/tasks/receipts/"+result["receipt"])["state"], "done")
+        _, undo = self.task_plan("undo", result["receipt"])
+        self.run_job(self.call("POST", "/tasks/execute", undo))
+        self.assertEqual(self.call("GET", "/profiles"), [old])
+        self.assertEqual({s["pid"] for s in self.call("GET", "/subscriptions")}, {"personal"})
+
+    def test_management_failed_refresh_recovery_and_versions(self):
+        old = self.call("GET", "/profiles/personal")
+        _, approval = self.task_plan("monitor.patch", self.id, {"ai_monitor": True})
+        result = self.call("POST", "/tasks/execute", approval)
+        self.run_job(result, 0, "failed")
+        receipt = self.call("GET", "/tasks/receipts/"+result["receipt"])
+        self.assertEqual(receipt["state"], "failed")
+        self.assertEqual(self.download(),self.original)
+        _, undo = self.task_plan("undo", receipt["receipt"])
+        self.run_job(self.call("POST", "/tasks/execute", undo))
+        self.assertEqual(self.call("GET", "/profiles/personal"),old)
+        version = self.call("GET", self.link+"/versions")[0]["version"]
+        _, rollback = self.task_plan("subscription.rollback", self.id, dict(version=version))
+        self.call("POST", "/tasks/execute", rollback)
+        self.assertEqual(self.download(),self.original)
+
+    def test_private_import(self):
+        data = {"url": self.source["url"]}
+        self.call("POST", "/tasks/import", data, 403, self.operator)
+        response = self.call("POST", "/tasks/import", data)
+        self.assertNotIn("private-key", json.dumps(response))
+        values = dict(name="new",handle=response["handle"])
+        _, approval = self.task_plan("source.import", "new", values)
+        receipt = self.call("POST","/tasks/execute",approval)
+        self.assertNotIn("private-key",json.dumps(receipt))
+        self.call("POST","/tasks/plan",approval["change"],409)
+        self.assertEqual(len(self.call("GET","/sources")),2)
+        _, undo = self.task_plan("undo",receipt["receipt"])
+        self.call("POST","/tasks/execute",undo)
+        self.assertEqual(len(self.call("GET","/sources")),1)
+        from unittest.mock import patch
+        with patch("changes.time.time",return_value=response["expires"]+1):
+            self.call("POST","/tasks/execute",approval,409)
+
     def test_link_survives_publish_failure_rollback_and_restart(self):
         self.assertEqual(self.old.store.refresh("a"*64, "bad"), 0)
         j = self.call("POST", self.link + "/refresh", headers=self.operator)

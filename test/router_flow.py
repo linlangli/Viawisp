@@ -135,6 +135,20 @@ async function call(name,args={}) {
 const confirm=plan=>call(plan.next.tool,{...plan.next.arguments,confirm:true})
 try {
   assert.ok((await call('auth_migrate')).admin)
+  const environment=(await call('viawisp_discover',{environment:true})).data
+  assert.equal(environment.server_check,'compatible')
+  assert.equal(environment.restart_required,false)
+  assert.deepEqual(environment.routers,[])
+  const current=environment.subscriptions[0]
+  const edit=await call('viawisp_plan',{goal:'manage',task:{action:'subscription.edit',
+    subscription_name:current.name,values:{name:'test-rename'}}})
+  assert.equal(edit.status,'ready')
+  const receipt=(await confirm(edit)).data.receipt
+  assert.equal((await call('viawisp_status',{task:{action:'receipt',id:receipt}})).status,'done')
+  assert.equal((await call('viawisp_status',{task:{action:'subscription',id:current.id}})).data.subscription.name,'test-rename')
+  const recovery=await call('viawisp_recover',{goal:'manage',task:{action:'undo',id:receipt}})
+  assert.equal((await confirm(recovery)).status,'done')
+  assert.equal((await call('viawisp_status',{task:{action:'subscription',id:current.id}})).data.subscription.name,current.name)
   const localCatalog=await call('capability_catalog')
   assert.deepEqual(await call('capability_catalog',{origin:'server'}),localCatalog)
   assert.deepEqual(await call('capability_scenes',{origin:'server'}),localCatalog.scenes)
@@ -347,6 +361,9 @@ def check(folder):
     assert (package / "skills/viawisp/references/routing.md").exists()
     assert (package / "skills/viawisp/references/tasks.md").exists()
     assert (package / "agent/tasks.mjs").exists()
+    assert (package / "agent/management.mjs").exists()
+    assert (package / "server/changes.py").exists()
+    assert (package / "skills/viawisp/references/management.md").exists()
     assert (package / "agent/openclash-sync.rb").exists()
     assert (package / "agent/openclash-sync.mjs").exists()
     assert (package / "server/home_priority.py").exists()

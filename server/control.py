@@ -11,6 +11,7 @@ import sqlite3
 import time
 import uuid
 from contextlib import closing, contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -34,6 +35,13 @@ class Model(BaseModel):
 class RemoteAccess(Model):
     confirm: bool
     token_hash: router_metrics.Digest | None = None
+
+
+class ClientAccess(RemoteAccess):
+    action: Literal["enable", "rotate", "revoke"]
+    role: Literal["read", "manage"] = "read"
+    days: int = Field(default=30, ge=1, le=365)
+    revision: router_metrics.Digest | None = None
 
 
 class Source(Model):
@@ -239,11 +247,13 @@ CREATE TRIGGER IF NOT EXISTS cleanup AFTER DELETE ON subscriptions
 
 class Store(SubscriptionStore):
     def __init__(self, directory, key):
+        self._active = ContextVar("task_db", default=None)
         self.directory = directory
         self.cipher = Fernet(key)
         super().__init__(directory)
         with closing(self.connect()) as db:
-            db.executescript(SCHEMA + router_metrics.SCHEMA + home_priority.SCHEMA)
+            import changes
+            db.executescript(SCHEMA + router_metrics.SCHEMA + home_priority.SCHEMA + changes.SCHEMA)
             home_priority.install_view(db)
             with db:
                 db.execute("INSERT OR IGNORE INTO control_meta VALUES('key_check',?)",
@@ -251,7 +261,20 @@ class Store(SubscriptionStore):
                 self.cipher.decrypt(db.execute("SELECT value FROM control_meta WHERE name='key_check'").fetchone()[0])
 
     @contextmanager
+    def atomic(self):
+        # Inner API operations share the outer transaction and cannot commit separately.
+        with self.transaction() as db:
+            token = self._active.set(db)
+            try:
+                yield db
+            finally:
+                self._active.reset(token)
+
+    @contextmanager
     def transaction(self, write=True):
+        if self._active.get() is not None:
+            yield self._active.get()
+            return
         with closing(self.connect()) as db, db:
             if write:
                 db.execute("BEGIN IMMEDIATE")
@@ -303,7 +326,8 @@ def settings():
 
 def create_app(store=None, admin=None, operator=None):
     package = Path(__file__).resolve().parent.parent / "package.json"
-    digest = json.loads(package.read_text()).get("serverDigest") if package.is_file() else None
+    metadata = json.loads(package.read_text()) if package.is_file() else {}
+    digest = metadata.get("serverDigest")
     store = store or settings()
     admin = admin or os.environ["PILOT_SUBSCRIPTION_ADMIN_KEY"]
     operator = operator or os.getenv("PILOT_OPERATOR_KEY")
@@ -362,11 +386,36 @@ def create_app(store=None, admin=None, operator=None):
                 db.execute("INSERT INTO control_meta VALUES('remote_mcp',?)", (data.token_hash,))
         return access_status()
 
+    @app.get(base + "/remote-clients", dependencies=private)
+    def clients():
+        with store.transaction(False) as db:
+            rows = db.execute("SELECT value FROM control_meta WHERE name GLOB 'client:*' ORDER BY name")
+            return [{k: v for k, v in json.loads(row[0]).items() if k != "token_hash"} for row in rows]
+
+    @app.put(base + "/remote-clients/{id}", dependencies=private)
+    def client_change(id: Id, data: ClientAccess):
+        if not data.confirm or bool(data.token_hash) != (data.action != "revoke"):
+            raise HTTPException(422, "confirmation_required")
+        name = "client:" + id
+        with store.transaction() as db:
+            old = db.execute("SELECT value FROM control_meta WHERE name=?", (name,)).fetchone()
+            if bool(old) == (data.action == "enable") or (old and json.loads(old[0])["revision"] != data.revision):
+                raise HTTPException(409, "client_changed")
+            if data.action == "revoke":
+                db.execute("DELETE FROM control_meta WHERE name=?", (name,))
+                return {"id": id, "removed": True}
+            import secrets
+            entry = dict(id=id, role=data.role, expires=int(time.time()) + data.days * 86400,
+                         revision=secrets.token_hex(32))
+            db.execute("INSERT OR REPLACE INTO control_meta VALUES(?,?)",
+                       (name, json.dumps(dict(entry, token_hash=data.token_hash))))
+            return entry
+
     @app.get(base + "/health")
     def health():
         with store.transaction(False) as db:
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
-        return {"api": 2, "pending": pending, "server_digest": digest, "device_metrics": 1, "extension_catalog": 1,
+        return {"api": 2, "task_protocol": 1, "remote_clients": 1, "server_version": metadata.get("version"), "pending": pending, "server_digest": digest, "device_metrics": 1, "extension_catalog": 1,
                 "router_metrics": 1, "router_collection": 1, "video_network": 1, "router_history": 1, "router_snapshot_names": 1,
                 "router_scenes": 1, "router_observe": 1,
                 "home_priority": 1, "scene_priority": 1, "scene_layout": 1, "video_cost": 1}
@@ -677,4 +726,8 @@ def create_app(store=None, admin=None, operator=None):
             db.execute("UPDATE jobs SET state='cancelled' WHERE sid=? AND state IN ('queued','running')", (id,))
         return {"id": id, "restored": data.version}
 
+    import changes
+    changes.install(app, base, private, store, dict(source=source, remove=remove, remove_profile=remove_profile,
+                    bind=bind, unbind=unbind, create=create, refresh=refresh, edit=edit, rollback=rollback,
+                    remove_subscription=remove_subscription))
     return app

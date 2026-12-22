@@ -216,6 +216,8 @@ module PilotSetup
     end
     puts
     puts style('  连接后可直接对 Agent 说', '1')
+    puts '  检查  「检查 Viawisp 的版本、可用能力和已连接服务，先不修改。」'
+    puts '  导入  在本机运行 viawisp import-source，核对服务后私密粘贴机场链接，只将导入编号交给 Agent。'
     puts '  新建  「帮我接入机场，创建日常订阅，每 6 小时更新。」'
     puts '  修改  「给日常订阅加一个日本分组，先预演给我看。」'
     puts '  测速  「检查这台电脑上日常订阅的延迟，列出最快的节点。」'

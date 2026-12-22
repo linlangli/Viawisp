@@ -11,13 +11,11 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 若 `viawisp_plan` 输入包含 `operation`，使用[远程任务协议](references/tasks.md#远程-https-入口)。只调用此实例公开的六个工具，从空参数 discover 开始。不要索要凭证、SSH、本机路径或启动本机采集。远程 recover 只预览暂停采集。状态查询先辨别网络证据和实播证据，禁止把网络排名说成已验证 4K。以下本地流程仅用于完整插件和本地 guided 模式。
 
-### 管理远程 MCP 授权
+## 本地优先使用统一任务
 
-仅在本机完整插件中使用，要求已连接 HTTPS v2 且具备管理员权限。远程客户端和 guided 模式不能管理授权。先用 `server_remote_mcp_status` 查询 endpoint 和 enabled。只问状态就到此为止。
+本机完整版和 --tasks 模式先读[统一管理任务](references/management.md)。通过 `viawisp_discover({"environment":true})` 发现版本、权限、已连接实例、依赖和设备。配置来源、策略、订阅、监控、设备、独立客户端或服务时，优先使用 goal=manage 的预览、确认、执行和回执流程。下文分项工具用于兼容与补充检查。不得绕过任务失败、冲突或用户确认。软路由保持原有任务协议。
 
-- 一个实例共享一枚凭证，可查看全部订阅的设备报告并调整采集和排序。先告知目标、权限范围和操作影响。启用或轮换会覆盖本机剪贴板，建议关闭剪贴板同步。轮换或撤销会使所有旧客户端失效。
-- 获得针对该操作的明确授权后，用 `server_remote_mcp_configure`，原样传入 endpoint、confirm=true 和 action。未开启时用 enable，已开启时按用户意图用 rotate 或 revoke。不能把重复启用自动改为轮换。
-- 成功后报告核验结果。copied=true 时让用户将剪贴板中的凭证粘贴到可信客户端的 Bearer 密钥栏，使用返回的 Streamable HTTP 地址，然后清空剪贴板。不要读取剪贴板，不在聊天中索取或回显密钥。结果不明时清空剪贴板并复查状态，勿自动重试。
+机场原始地址通过用户本机 `viawisp import-source` 私密提交，Agent 只接收导入编号。禁止主动索要或复述原始链接。远程授权优先为每台客户端单独创建有期限的只读权限，需要变更采集或排序时才授权 manage。旧共享凭证仅通过完整本机插件的 server_remote_mcp_status 和 server_remote_mcp_configure 管理，轮换或撤销影响所有使用该共享凭证的客户端。变更前须明确确认，凭证仅经本机剪贴板交付，提醒用户粘贴后清空。
 
 ## 软路由优先使用任务入口
 
@@ -100,7 +98,7 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 ## 机场和策略
 
-用 source_list、profile_list、subscription_list 先识别现有对象。source_apply 接收 id、name 和 HTTPS url，按 ID 整体替换。工具输入可能被记录，提醒用户避免公开订阅地址。不要在回复或日志复述敏感信息。
+优先用统一任务检查来源、策略与订阅。来源变更使用 source.import。旧版 source_apply 可能记录原始地址，不作为私密导入的降级路径。
 
 编辑前 profile_get 读取完整对象，保留未涉及的字段。profile_validate 和 profile_apply 都接收 profile 对象。可从下面的最小示例开始，替换实际来源 ID。
 

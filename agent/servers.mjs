@@ -34,7 +34,7 @@ export function serverDigest(files) {
 export function bundle() {
   const files = JSON.parse(load('package.json')).files.filter(path => path.endsWith('.rb') && !path.startsWith('agent/'))
   files.push('package.json', 'bin/viawisp.rb', 'templates/base.yaml', 'router/catalog.json',
-    'server/requirements.txt', ...['control', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements', 'device_metrics', 'router_metrics', 'router_scenes', 'home_priority', 'scene_priority', 'video_cost', 'video_network', 'remote_mcp', 'extensions'].map(n => 'server/' + n + '.py'),
+    'server/requirements.txt', ...['control', 'changes', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements', 'device_metrics', 'router_metrics', 'router_scenes', 'home_priority', 'scene_priority', 'video_cost', 'video_network', 'remote_mcp', 'extensions'].map(n => 'server/' + n + '.py'),
     ...['Dockerfile', 'compose.yaml', 'external.yaml', 'Caddyfile', 'Caddyfile.ip'].map(n => 'server/compose/' + n))
   const contents = Object.fromEntries(files.map(path => [path, load(path)]))
   const metadata = JSON.parse(contents['package.json'])
@@ -57,8 +57,13 @@ function response(value, isError = false) {
   return { isError, content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: { result: value } }
 }
 
-export function registerServers(server, run) {
+export function registerServers(server, run, services = new Map()) {
   function register(action, description, fields, handler, prefix = 'server') {
+    if (prefix === 'server') {
+      const schema = z.strictObject(fields)
+      services.set('server_' + action, (args, signal, notify) => handler(schema.parse(args), signal, notify))
+    }
+    if (!server) return
     server.registerTool(prefix + '_' + action, {
       description, inputSchema: z.strictObject(fields),
       annotations: { readOnlyHint: ['inspect','plan','verify','check','capabilities','status','rank','scenes'].includes(action), destructiveHint: ['restore', 'upgrade', 'migrate', 'forget', 'revoke'].includes(action) || ['openclash_router','openclash_policy'].includes(prefix) && action === 'apply' }
@@ -93,6 +98,7 @@ export function registerServers(server, run) {
       domain, managed: z.boolean(), resume: z.boolean(), blockers: z.array(z.string().regex(/^[a-z0-9_]+$/)),
       maintenance_busy:z.boolean().optional(), image_ready:z.boolean().optional(),
       active_version:z.string().regex(/^[0-9]+(?:\.[0-9]+){2}(?:-[a-zA-Z0-9.-]+)?$/).optional(),
+      active_digest:z.string().regex(/^[a-f0-9]{64}$/).optional(),
       staged_digest:z.string().regex(/^[0-9a-f]{64}$/).optional(),
       certificate: z.enum(['external', 'acme_shortlived', 'automatic']).optional(),
       action: z.enum(['deploy', 'migrate', 'upgrade']), proxy, legacy: legacy.optional(), snapshots: z.array(snapshot)

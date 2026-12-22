@@ -195,7 +195,11 @@ def release_status():
                 result["maintenance_busy"] = True
     meta = CURRENT / "package.json"
     if meta.is_file():
-        version = json.loads(meta.read_text()).get("version")
+        metadata = json.loads(meta.read_text())
+        fingerprint = metadata.get("serverDigest")
+        if isinstance(fingerprint, str) and re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            result["active_digest"] = fingerprint
+        version = metadata.get("version")
         if isinstance(version, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+){2}(?:-[a-zA-Z0-9.-]+)?", version):
             result["active_version"] = version
     if result.get("maintenance_busy"):

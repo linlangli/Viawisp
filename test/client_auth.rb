@@ -130,6 +130,21 @@ class ClientAuthTest < Minitest::Test
     assert_equal [['/api/v2/subscriptions', :admin]], @calls.uniq
   end
 
+  def test_private_input_only_returns_handle
+    FileUtils.mkdir_p(@state)
+    File.write(@file, JSON.generate(url: 'https://service.test'))
+    env = @env.merge('RUBYOPT' => '-r./test/remote_access_stub')
+    PTY.spawn(env, File.expand_path('../bin/viawisp', __dir__), 'import-source') do |r, w, pid|
+      assert r.expect('不回显', 5)
+      w.puts 'https://source.test/private-input'
+      output = r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+      refute_match(/private-input|source.test/, output)
+      assert_includes output, 'b' * 32
+    end
+  end
+
   def test_daily_menu
     login('admin', @admin)
     File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))

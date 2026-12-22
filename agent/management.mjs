@@ -1,0 +1,319 @@
+// Session-scoped plans. The API also checks a signed revision inside its write transaction.
+import { setTimeout as delay } from 'node:timers/promises'
+import { randomBytes, createHash } from 'node:crypto'
+import { readFileSync, readdirSync } from 'node:fs'
+import { join } from 'node:path'
+import { homedir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { z } from 'zod'
+import { scheduler } from './openclash-scheduler.mjs'
+import { endpoint } from './onboarding.mjs'
+import { bundle } from './servers.mjs'
+import { ssh } from './ssh.mjs'
+
+const root = fileURLToPath(new URL('../', import.meta.url))
+const id = z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
+const name = z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/)
+const handle = z.string().regex(/^[a-f0-9]{32}$/)
+const bySubscription = {id:id.optional(),subscription_name:name.optional()}
+const snapshot = z.string().regex(/^[a-f0-9]{24}$/)
+const operation = (action, fields) => z.strictObject({action:z.literal(action), ...fields})
+const server = {domain:endpoint,ssh}
+const patch = z.record(z.string(),z.unknown()).describe('只传变化的策略字段。对象按字段更新，列表整体替换。')
+export const changes = z.discriminatedUnion('action', [
+  operation('source.import',{id,values:z.strictObject({name,handle})}),
+  operation('source.remove',{id}),
+  operation('profile.create',{id,values:patch}),
+  operation('profile.patch',{...bySubscription,values:patch}),
+  operation('profile.remove',{id}),
+  operation('monitor.patch',{...bySubscription,values:z.strictObject({
+    ai_monitor:z.boolean().optional(),auto_monitor:name.nullable().optional(),
+    auto_monitor_ms:z.int().min(100).max(5000).nullable().optional()
+  })}),
+  operation('subscription.create',{id:id.describe('策略 ID'),values:z.strictObject({name})}),
+  operation('subscription.edit',{...bySubscription,values:z.strictObject({name:name.optional(),paused:z.boolean().optional()})}),
+  operation('subscription.bind',{...bySubscription,values:z.strictObject({profile:id})}),
+  ...['refresh','unbind','remove'].map(k=>operation('subscription.'+k,bySubscription)),
+  ...['run','enable','disable'].map(k=>operation('device.'+k,{...bySubscription,
+    ...(k==='disable'?{}:{network:id.optional()}),...(k==='enable'?{minutes:z.int().min(5).max(1440).optional()}:{})})),
+  ...['enable','rotate','revoke'].map(k=>operation('client.'+k,{id,...(k==='revoke'?{}:{
+    role:z.enum(['read','manage']).default('read'),days:z.int().min(1).max(365).default(30)})})),
+  ...['deploy','migrate','upgrade','repair','backup'].map(k=>operation('server.'+k,{
+    ...server,...(k==='deploy'?{proxy:z.enum(['external','caddy']).optional()}:{})}))
+])
+export const recoveries = z.discriminatedUnion('action',[
+  operation('undo',{id:handle.describe('配置变更回执')}),
+  operation('subscription.rollback',{...bySubscription,values:z.strictObject({version:z.int().positive()})}),
+  operation('server.restore',{...server,backup:snapshot})
+])
+export const queries = z.discriminatedUnion('action',[
+  ...['source','subscription','profile','monitor','device','history'].map(k=>operation(k,
+    k==='source'||k==='profile'?{id:id.optional()}:bySubscription)),
+  operation('receipt',{id:handle}),operation('job',{id}),operation('client',{}),
+  operation('server',{domain:endpoint.optional(),ssh:ssh.optional()})
+])
+
+const sha = data => createHash('sha256').update(data).digest('hex')
+function fingerprints() {
+  const files = directory => readdirSync(join(root,directory),{recursive:true,withFileTypes:true})
+    .filter(f=>f.isFile() && /\.(md|mjs)$/.test(f.name))
+    .map(f=>join(f.parentPath ?? f.path,f.name)).sort()
+  const fingerprint = paths => sha(paths.map(file=>sha(readFileSync(file))).join(''))
+  return {
+    version:JSON.parse(readFileSync(join(root,'package.json'))).version,
+    mcp:fingerprint([...files('agent'),join(root,'lib/remote.rb'),join(root,'bin/viawisp')]),
+    skill:fingerprint(files('skills/viawisp')),
+    server:JSON.parse(bundle()['package.json']).serverDigest
+  }
+}
+function skillState() {
+  const installed = {}
+  for (const [agent,path] of Object.entries({agents:join(homedir(),'.agents'),claude:process.env.CLAUDE_CONFIG_DIR||join(homedir(),'.claude')})) {
+    try {
+      const actual=readFileSync(join(path,'skills/viawisp/SKILL.md'))
+      installed[agent]=actual.equals(readFileSync(join(root,'skills/viawisp/SKILL.md')))?'matched':'different'
+    } catch { installed[agent]='missing' }
+  }
+  return installed
+}
+
+const stop = (reason,message,data={}) => ({status:'blocked',outcome:reason,reason,next:{kind:'stop',message},data})
+const done = (data,message='已读取当前状态。') => ({status:'done',outcome:'verified',next:{kind:'done',message},data})
+const receiptResult = (r,task={action:'receipt',id:r.receipt}) => {
+  if (['queued','running'].includes(r.state)) return {
+    status:'input',outcome:'pending',data:r,
+    next:{kind:'ask',message:'任务已提交，稍后用回执查询。尚未确认发布成功，勿重复执行。',
+      tool:'viawisp_status',arguments:{task}}}
+  if (r.state!=='done') return stop('publication_unverified','发布失败或无法核验。检查上次版本，支持撤销时先用 recover 预览。',r)
+  return done(r,r.job?'发布任务已完成且订阅仍可读取，客户端需刷新。':'已核验变更回执。')
+}
+const impact = {
+  'subscription.remove':'永久删除链接和版本记录，所有客户端失效，无法撤销。',
+  'subscription.rollback':'恢复历史内容，清除家庭排序，保留现有策略与计划。',
+  'subscription.unbind':'解除绑定并停止该策略对本链接的定时更新。',
+  'subscription.bind':'更改绑定，下一次发布后生效。',
+  'subscription.refresh':'重新拉取并检测，成功后替换原链接的内容。',
+  'subscription.create':'将新建独立链接并启动检测任务。',
+  'subscription.edit':'改名或暂停、恢复会影响该链接的使用者。',
+  'source.import':'保存或替换来源，关联策略下次检测时使用。',
+  'source.remove':'移除未引用的来源。',
+  'profile.create':'保存新策略，不创建订阅。',
+  'profile.remove':'移除未绑定的策略及历史测量，撤销只能还原配置。',
+  'profile.patch':'仅更新目标订阅的策略并重新发布，原链接不变。',
+  'monitor.patch':'更改目标订阅的监控设置并重新发布，监控可能自动触发重筛。',
+  undo:'恢复变更前的配置。涉及策略时重新检测并发布，不恢复历史测量。'
+}
+const summary = ({id,name,pid,paused,updated_at})=>({id,name,pid,paused,updated_at})
+const safeProfile = ({id,name,sources,groups,interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms})=>
+  ({id,name,sources,groups:groups?.map(g=>g.name),interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms})
+
+export function management({run,services,mode='full',clock=Date.now,versions=fingerprints,dependencies=()=>scheduler().capabilities()}) {
+  const loaded = versions()
+  const plans = new Map()
+  return async function manage(tool,args,signal,notify) {
+    const invoke = async (command,data) => {
+      const reply=await run(command.split(' '),data?{data}:{},signal)
+      const value=reply.structuredContent?.result
+      if(command.startsWith('job status ') && ['failed','cancelled'].includes(value?.state)) return value
+      if (reply.isError || (value?.error && !value?.receipt) || value==null) {
+        const code=String(value?.error).match(/HTTP \d+ \(([a-z_]+)\)/)?.[1]
+        throw Error(code || 'unavailable')
+      }
+      return value
+    }
+    const service = async (action,input) => {
+      const handler=services.get('server_'+action)
+      if (!handler) throw Error('unsupported')
+      const result=await handler(input,signal,notify)
+      if (result.isError) throw Error('server_check_failed')
+      return result.structuredContent.result
+    }
+    try {
+      const auth=await invoke('auth status')
+      const current=versions()
+      const stale=loaded.version!==current.version || loaded.mcp!==current.mcp || loaded.skill!==current.skill || loaded.server!==current.server
+      const localOnly=args.local_only===true
+      const connected=auth.admin && !auth.v1 && !auth.migration_pending
+      if(tool==='discover') {
+        const host=dependencies()
+        const data={mode,protocol:1,loaded,installed:current,restart_required:stale,skills:skillState(),
+          dependencies:{...host.dependencies,browser:host.browser_found,mihomo:host.mihomo_found,user_service:host.user_service},
+          service:auth.url,permission:auth.admin?'admin':auth.operator?'operator':'none',migration_pending:auth.migration_pending,
+          server_check:localOnly?'skipped':!auth.url?'not_connected':!connected?'admin_required':'unavailable'}
+        const catalog=await invoke('capability catalog')
+        data.capabilities=catalog.capabilities.map(c=>c.id)
+        data.scenes=catalog.scenes.map(s=>s.id)
+        if (!localOnly && connected) {
+          try {
+            const health=await invoke('doctor')
+            data.server={version:health.server_version??null,api:health.api,task_protocol:health.task_protocol??null,
+              remote_clients:health.remote_clients===1,pending:health.pending,
+              digest:!health.server_digest?'unknown':health.server_digest===loaded.server?'matched':'different'}
+            data.server_check=health.task_protocol===1?'compatible':'upgrade_required'
+            data.subscriptions=(await invoke('subscription list')).map(summary)
+            if(health.router_metrics) data.routers=(await invoke('subscription router',{action:'status',service:auth.url}))
+              .map(({router_id,subscription_id,state,last_sample})=>({router_id,subscription_id,state,last_sample}))
+          } catch { data.inventory_incomplete=true }
+        }
+        data.recommendations=[]
+        if(stale) data.recommendations.push('restart_agent')
+        if(!Object.values(data.skills).includes('matched')) data.recommendations.push('check_skill_installation')
+        if(data.server_check==='upgrade_required') data.recommendations.push('preview_server_upgrade')
+        if(!auth.url) data.recommendations.push('connect_existing_service')
+        return done(data,stale?'运行中的插件与安装包不同，请重启 Agent。':
+          data.server_check==='upgrade_required'?'先预览服务端升级，保留现有连接。':'按当前权限和功能标记选择任务。版本指纹不同不代表版本更旧。')
+      }
+      const executing=tool==='execute'
+      const saved=executing?plans.get(args.revision):null
+      if(executing) {
+        plans.delete(args.revision)
+        if(args.confirm!==true || !saved || saved.expires<=clock() || saved.origin!==auth.url)
+          return stop('expired','目标已变化或预览已失效，请重新预览。')
+      }
+      const task=saved?.task ?? (args.task && structuredClone(args.task))
+      if (!task) return stop('task_required','需要指定任务。')
+      if(stale && !['status','diagnose'].includes(tool)) return stop('restart_required','插件已更新，重启 Agent 后重新预览。')
+      const {action}=task
+      const [area,verb]=action.split('.')
+      const report=(data)=>{
+        if(tool!=='diagnose') return done(data)
+        const issues=[]
+        if(data.subscription?.paused) issues.push('paused')
+        if(data.subscription && !data.subscription.pid) issues.push('unbound')
+        if(data.subscription?.summary?.passed===0) issues.push('no_available_nodes')
+        if(data.subscription?.summary?.sources?.some(s=>s.state!=='online')) issues.push('source_degraded')
+        if(data.local?.last?.failed_at) issues.push('device_probe_failed')
+        if(data.local && !data.local.configured) issues.push('timer_disabled')
+        if(data.task_protocol!==undefined && data.task_protocol!==1) issues.push('upgrade_required')
+        if(data.ai?.failures || data.auto?.failures) issues.push('monitor_failures')
+        return done({...data,issues},issues.length?'发现需要核对的状态，未执行变更。':'已完成现有数据检查，未主动测速。')
+      }
+      const request=(preview, effect, context={})=>{
+        if (preview.clears_device_history) effect+=' 将清除该订阅的设备测量记录。'
+        if (preview.router_enrollments_removed?.length)
+          effect+=' 将移除该订阅的软路由登记、家庭排序和上报历史，需重新接入。撤销不能恢复这些数据。'
+        for(const [k,p] of plans) if(p.expires<=clock()) plans.delete(k)
+        if(plans.size>=100) plans.delete(plans.keys().next().value)
+        const revision=randomBytes(12).toString('hex')
+        const expires=Math.min(clock()+300000,context.deadline??Infinity)
+        plans.set(revision,{origin:auth.url,task,expires,...context})
+        return {status:'ready',outcome:'ready',data:{service:auth.url,action,preview,expires:Math.floor(expires/1000)},
+          next:{kind:'confirm',message:effect+' 请核对目标及影响，明确同意后执行。',tool:'viawisp_execute',arguments:{goal:'manage',revision}}}
+      }
+      if(area==='server' && task.ssh && task.domain) {
+        const {domain,ssh,proxy,backup}=task
+        const target={domain,ssh}
+        const checking=verb==='deploy'||verb==='migrate'
+        const inspect=await service(checking?'plan':'inspect',checking?{...target,proxy}:target)
+        if(!verb) return done(inspect)
+        if(inspect.blockers.length || inspect.maintenance_busy || (checking?inspect.plan?.action!==verb:!inspect.managed)
+          || verb==='restore' && !inspect.snapshots.includes(backup))
+          return stop('server_not_ready','请核对主机、部署方式、维护锁和快照。',{inspect})
+        if(verb==='upgrade' && inspect.active_digest===loaded.server)
+          return done({inspect},'当前服务与本机包指纹一致，无需升级。')
+        const guard=sha(JSON.stringify(inspect))
+        if(!executing) return request({target,inspect,backup,version:loaded.version,target_digest:loaded.server},
+          verb==='backup'?'在服务主机保存私有快照。':verb==='repair'?'启动停用的服务组件。':
+          checking?'将在目标主机安装服务并启动计划，请核对反代、数据卷和证书协议。':
+          '先备份，升级或恢复将重启整个实例，所有订阅可能短暂中断。',{guard})
+        if(guard!==saved.guard) return stop('server_changed','部署状态有变化，请重新检查。')
+        await notify?.('已复核主机和预览，正在执行服务操作…')
+        const result=await service(verb,{...target,...(proxy?{proxy}:{}),...(backup?{backup}:{}),confirm:true})
+        await notify?.('正在核验运行版本、快照和服务状态…')
+        const verified=await service('inspect',target).catch(()=>null)
+        if(!verified?.managed || verified.maintenance_busy || verified.blockers.length || (checking || verb==='upgrade') && verified.active_digest!==loaded.server ||
+           verb==='upgrade' && !result.backup || result.backup && !verified.snapshots.includes(result.backup) ||
+           verb!=='backup' && !(await service('verify',target).catch(()=>null))?.verified)
+          return stop('unverified','服务变更尚未验证，请检查服务状态，保留快照编号。',{result})
+        return done({result,verified},'已复核目标主机与操作结果。')
+      }
+      if(!connected) return stop('admin_required','请先复用已有 v2 管理员连接，勿重复部署。')
+      if(area==='server' && (task.ssh||task.domain)) return stop('invalid_target','请同时提供主机和域名。')
+      const track=async receipt=>{
+        let r=await invoke('server receipt '+receipt)
+        for(let i=0;i<2 && ['queued','running'].includes(r.state);i++){
+          await delay(600,undefined,{signal})
+          r=await invoke('server receipt '+receipt)
+        }
+        if(r.receipt!==receipt) throw Error('unverified')
+        return receiptResult(r)
+      }
+      if(action==='receipt') return await track(task.id)
+      if(action==='job') {
+        const job=await invoke('job status '+task.id)
+        return job.state==='done'?done(job,'任务已完成。'):receiptResult(job,task)
+      }
+      const health=await invoke('doctor')
+      if(action==='server') return report({...health,task_protocol:health.task_protocol??null})
+      if(action==='client') return done({clients:await invoke('server clients'),legacy:await invoke('server remote_mcp_status')})
+      if(area==='client') {
+        if(health.remote_clients!==1) return stop('upgrade_required','当前服务未提供独立客户端授权。')
+        const clients=await invoke('server clients')
+        const old=clients.find(c=>c.id===task.id)
+        if(Boolean(old)===(verb==='enable') || executing && old?.revision!==saved.previous)
+          return stop('client_changed','客户端已改变，请查询后明确选择启用、轮换或撤销。')
+        const endpoint=auth.url+'/api/v2/mcp'
+        if(!executing) return request({endpoint,client:task.id,before:old,role:task.role,days:task.days},
+          verb==='revoke'?'仅撤销该客户端。':'覆盖本机剪贴板，旧凭证失效。可查看全部订阅的设备报告。'+
+          (task.role==='manage'?'还可更改采集和排序。':'仅限查看。'),{previous:old?.revision})
+        return done(await invoke('server clients',{client:task.id,action:verb,role:task.role,days:task.days,
+          revision:old?.revision,endpoint,confirm:true}),'已回读客户端授权。若已复制请粘贴到可信客户端后清空剪贴板，勿在对话中发送。')
+      }
+      if(action==='source') return done({sources:(await invoke('source list')).filter(r=>!task.id||r.id===task.id)})
+      if(action==='profile') return done({profiles:(await invoke('profile list')).filter(r=>!task.id||r.id===task.id).map(safeProfile)})
+      const subscriptionTarget=['profile.patch','monitor.patch','monitor','history','device','subscription'].includes(action)
+        || area==='device' || area==='subscription' && verb!=='create'
+      let entry
+      if(subscriptionTarget) {
+        const list=await invoke('subscription list')
+        if(action==='subscription' && !task.id && !task.subscription_name) return done({subscriptions:list.map(summary)})
+        const matches=list.filter(r=>task.id?r.id===task.id:r.name===task.subscription_name)
+        if(matches.length!==1 || task.id && task.subscription_name && matches[0].name!==task.subscription_name)
+          return {status:'input',outcome:'target_required',reason:'ambiguous',data:{},
+            next:{kind:'ask',field:'id',choices:(matches.length?matches:list).map(summary),message:'请指定唯一的订阅 ID。'}}
+        entry=matches[0]
+        if(!executing) {task.id=entry.id; delete task.subscription_name}
+        if(action==='subscription') return report({subscription:entry})
+        if(action==='history') return done({versions:await invoke('history list '+entry.id)})
+        if(action==='monitor') return report({subscription:summary(entry),profile:entry.pid?safeProfile(await invoke('profile get '+entry.pid)):null,
+          ai:entry.ai_monitor,auto:entry.auto_monitor})
+        if(area==='device') {
+          const device=(action,options={})=>invoke('subscription device',{id:entry.id,origin:auth.url,action,...options})
+          const local=await device('status')
+          if(!verb) return report({local,devices:await device('list')})
+          if(verb!=='disable' && (!entry.pid||entry.paused||!health.device_metrics||!dependencies().mihomo_found))
+            return stop('device_unavailable','请检查订阅绑定、暂停状态、Mihomo 和服务端采集支持。')
+          const guard=sha(JSON.stringify([summary(entry),local]))
+          if(!executing) return request({subscription:summary(entry),local,network:task.network,minutes:task.minutes},
+            verb==='disable'?'停用本机定时任务。':'对全部节点测速并上传设备和网络代号、节点序号与样本，会消耗流量。',{guard})
+          if(guard!==saved.guard) return stop('device_changed','当前设备或订阅已变化。')
+          const result=await device(verb,{network:task.network,minutes:task.minutes,confirm:true})
+          const checked=await device('status')
+          if(verb==='run'?JSON.stringify(result)!==JSON.stringify(checked.last):checked.configured!==(verb==='enable'))
+            return stop('unverified','请复查本机任务状态。')
+          return done({result,checked},'已核验本机任务结果。')
+        }
+      }
+      if(health.task_protocol!==1) return stop('upgrade_required','服务端不支持带版本保护的任务，请先预览升级。')
+      if(executing) {
+        const receipt=saved.ticket.split('.')[1]
+        try {
+          const r=await invoke('server task_execute',{origin:auth.url,body:{change:task,ticket:saved.ticket,confirm:true}})
+          if(r.receipt!==receipt) throw Error('unverified')
+          return await track(receipt)
+        } catch(e) {
+          return stop(/^[a-z_]{1,48}$/.test(e.message)?e.message:'unverified','执行结果未确认。先查回执或当前配置，不自动重试。',{receipt})
+        }
+      }
+      const plan=await invoke('server task_plan',{origin:auth.url,body:task})
+      if(plan.preview?.action!==action || plan.preview?.id!==task.id ||
+        !/^[0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}$/.test(plan.ticket) ||
+        !Number.isSafeInteger(plan.expires) || Number(plan.ticket.split('.')[0])!==plan.expires)
+        return stop('invalid_preview','服务端预览与目标不匹配，未执行。')
+      return request(plan.preview,impact[action]+(plan.preview.clone?' 共享策略将复制并仅重绑当前订阅，关联设备历史可能重置。':''),
+        {ticket:plan.ticket,deadline:plan.expires*1000})
+    } catch(e) {
+      return stop(/^[a-z_]{1,48}$/.test(e.message)?e.message:'unavailable','请核对权限、版本和目标状态，重新预览。未验证时勿重复执行。')
+    }
+  }
+}

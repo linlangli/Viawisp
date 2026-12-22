@@ -1,0 +1,24 @@
+# 统一管理任务
+
+仅限本机完整 MCP 和 `viawisp mcp --tasks`。先检查 viawisp_discover 的 schema 是否有 environment，viawisp_plan 是否有 task。若本地 Skill 已更新但工具仍未出现，先重启 Agent 并核对安装来源。远程入口按 [远程任务协议](tasks.md) 操作，guided 保持原软路由范围。
+
+## 从环境开始
+
+1. `viawisp_discover({"environment":true})` 检查 loaded、installed、restart_required、skills、dependencies、permission、service、server_check、server、subscriptions 和 routers。只查本机增加 local_only=true。skills 比对已安装文件，不证明当前对话加载了最新指引。指纹不同不能推断版本新旧。采集目录仅声明支持。
+2. 已有连接优先复用。未连接用原有 goal=connect。未授权、数据不完整、版本缺失时给出具体下一步。禁止因为连接失败而重新部署。server_check=upgrade_required 时先预览升级，不绕过版本检查直接写旧 API。
+3. 查询使用 `viawisp_status({"task":{"action":"subscription"}})`。只读检查用 viawisp_diagnose 的相同 task。支持 source、profile、subscription、history、monitor、device、server、client、job、receipt。查询 history、monitor、device 使用订阅 ID 或唯一 subscription_name。job 和 receipt 用各自 id。server 可另传 domain 和 ssh 检查受信主机。只读检查不测速。
+4. 普通修改用 viawisp_plan 传 goal=manage 和 task。一次预览一项，说明目标、当前与拟改值、受影响订阅、是否重新发布、是否可撤销，以及 next.message 的其他影响。涉及重绑时必须说明设备样本、软路由登记、上报历史和家庭排序会被清除，需重新接入。不得自行切换为修改共用策略。
+5. 只有 status=ready 且用户同意本次具体计划，才复制 next.arguments，仅增加 confirm=true 调用 viawisp_execute。不得拼装 revision。当前 MCP 进程中有效五分钟且只能用一次。环境、目标或配置变更后需重新预览。blocked 后不要自动改用分项工具或重试。
+6. outcome=pending 说明已入队，按 next.tool/arguments 稍后继续查询，不问用户重新授权，不重复发起。只在 done 且回读成功后报告完成。发布成功仍需终端刷新。失败先查 receipt，区分保存配置与发布内容。涉及部署遵循 Skill 主文档的配对、端口、备份、证书协议和单独授权要求。
+
+## 常见任务
+
+- **私密导入**　先让用户本人在可信本机执行 `viawisp import-source`，核对目标后粘贴原始 HTTPS 链接。不要代跑或读取输入。只接收返回的 32 位导入编号。编号在服务进程中有效 10 分钟，成功使用一次后失效。预览 `{"goal":"manage","task":{"action":"source.import","id":"primary","values":{"name":"主线路","handle":"用户返回的编号"}}}`。同 ID 会替换来源，检查 profiles 和 affected。添加来源后单独预览 profile.patch 的完整 sources 列表。移除仅限未使用来源，用 source.remove 和来源 id。
+- **新建策略**　profile.create 使用新策略 id，values 至少含 name 和 sources。默认基础模式。移除未使用策略用 profile.remove。创建固定链接用 subscription.create，id 是已保存策略 ID，values.name 按主文档取名。
+- **修改一条订阅**　例如 `{"goal":"manage","task":{"action":"profile.patch","subscription_name":"日常","values":{"ranking":{"countries":["JP"]}}}}`。也可用订阅 id。顶层字段按需替换，ranking 和 weights 支持部分更新，数组整体替换。未指定分组、来源和定时周期会保留。先核对目标，重名用 choices 中的 ID。共享策略会自动复制再重绑。此操作已安排发布，不要再次刷新。
+- **监控**　monitor.patch 使用订阅 id，values 只传 ai_monitor、auto_monitor、auto_monitor_ms 中需要修改的字段。自动切换监控仅适用于符合条件的 fallback 组。不能为了打开监控擅自改分组类型。
+- **订阅维护**　subscription.edit 用 values.name 或 values.paused，subscription.refresh 重新拉取并发布，subscription.bind 用 values.profile，subscription.unbind 解除绑定，subscription.remove 永久删除链接和历史。绑定后如需立即发布另行预览 refresh。
+- **本机采集**　device.run、device.enable、device.disable 使用目标订阅 id。run 和 enable 可传 network，enable 可传 minutes。告知用户测速流量、上传字段及运行设备，限目标设备执行。
+- **远程授权**　先用 client 查现有独立客户端和旧共享授权。新建 `{"goal":"manage","task":{"action":"client.enable","id":"tablet","role":"read","days":30}}`，权限可选 read 或 manage，期限 1–365 天。两种权限均可查看全实例设备报告，manage 还可修改采集和排序。轮换用 client.rotate，明确指定新的权限与期限。撤销用 client.revoke。启用、轮换将覆盖本机剪贴板，提醒关闭剪贴板同步、粘贴至可信客户端 Bearer 栏后清空。勿读取或索取凭证。旧共享凭证需另行撤销。
+- **服务**　server.deploy、server.migrate、server.upgrade、server.backup、server.repair 必须填 ssh 和 domain。deploy 可传 proxy。先核对已有部署、反代与权限，保留旧实例数据。安装依赖、配对、配置站点等准备工作通过完整版原有专用工具另行完成。完成后检查连接与原订阅，报告快照编号。
+- **恢复**　使用 viawisp_recover，传 goal=manage。配置撤销用 task.action=undo 和回执 id，仅限 can_undo=true、24 小时内且配置未变化。策略撤销会重新检测。恢复历史发布用 subscription.rollback、订阅 id 和 values.version，会撤回家庭排序。恢复服务器快照用 server.restore、domain、ssh 和 backup。三者均要先预览确认。撤销配置不恢复设备登记、历史测量或被删除的订阅。

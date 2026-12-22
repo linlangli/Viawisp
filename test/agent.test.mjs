@@ -342,4 +342,14 @@ test('full local MCP manages instance access without disclosing the bearer', asy
   assert.deepEqual((await change('revoke')).structuredContent.result,
     { endpoint, enabled: false, copied: false, action: 'revoke' })
   assert.deepEqual((await status()).structuredContent.result, { endpoint, enabled: false })
+  rmSync(unavailable)
+  const plan = (await client.callTool({ name: 'viawisp_plan', arguments: {
+    goal: 'manage', task: { action: 'client.enable', id: 'phone' }
+  } })).structuredContent.result
+  assert.equal(plan.status, 'ready')
+  assert.equal(plan.data.preview.role, 'read')
+  const result = await client.callTool({name: 'viawisp_execute', arguments: {...plan.next.arguments, confirm: true}})
+  assert.equal(result.structuredContent.result.status, 'done')
+  assert.equal(result.structuredContent.result.data.copied, true)
+  assert.ok(!JSON.stringify(result).includes(readFileSync(clipboard, 'utf8')))
 })

@@ -15,8 +15,9 @@ const request_id = id.optional().describe('同一创建或更新请求重试时�
 const profile = z.object({ id, name, sources: z.array(id).min(1) }).passthrough()
 const read = { readOnlyHint: true }
 const guided = process.argv[3] === '--guided'
+const tasksOnly = process.argv[3] === '--tasks'
 function tool(command, description, fields = {}, options = () => ({}), annotations = {}) {
-  if (guided) return
+  if (guided || tasksOnly) return
   const parts = command.split(' ')
   server.registerTool(parts.join('_'), {
     description, inputSchema: z.strictObject(fields), annotations
@@ -27,8 +28,9 @@ function tool(command, description, fields = {}, options = () => ({}), annotatio
   })
 }
 
-registerTasks(server, run)
-if (!guided) registerServers(server, run)
+const services = new Map()
+if (!guided) registerServers(tasksOnly ? null : server, run, services)
+registerTasks(server, run, {services,mode:guided?'guided':tasksOnly?'tasks':'full'})
 tool('auth migrate', '验证旧版密钥并迁入本机凭证存储，保留已有地址')
 tool('profile remove', '删除未绑定且无活动任务的策略', { id, confirm: z.literal(true) })
 tool('subscription edit', '改名或暂停、恢复订阅，保留链接', {
@@ -38,15 +40,15 @@ tool('subscription remove', '永久删除指定订阅及历史，原链接立即
   id, confirm: z.literal(true)
 }, undefined, { destructiveHint: true })
 tool('auth status', '查看本机服务器地址和两种密钥的配置状态，不联网、不显示密钥', {}, undefined, read)
-tool('server remote_mcp_status', '通过本机 HTTPS 管理员连接查询当前实例的远程 MCP 地址与授权状态，不读取远程凭证', {}, undefined, read)
-tool('server remote_mcp_configure', '管理整个实例的远程 MCP 授权。启用或轮换会覆盖本机剪贴板，轮换和撤销会使所有旧客户端失效。先核对地址并取得明确同意。', {
+tool('server remote_mcp_status', '通过本机 HTTPS 管理员连接查询旧版共享凭证状态和远程 MCP 地址。独立客户端用 viawisp_status 的 client 任务', {}, undefined, read)
+tool('server remote_mcp_configure', '仅管理旧版共享凭证，优先使用 client.enable 独立授权。启用或轮换会覆盖本机剪贴板，轮换和撤销会使使用旧共享凭证的客户端失效。先核对地址并取得明确同意。', {
   endpoint: z.string().url().startsWith('https://').describe('原样使用 server_remote_mcp_status 返回的 endpoint'),
   action: z.enum(['enable', 'rotate', 'revoke']),
   confirm: z.literal(true)
 }, data => ({ data }), { destructiveHint: true })
 tool('doctor', '检查 v2 管理 API 连通性', {}, undefined, read)
 tool('source list', '列出来源 ID 和名称', {}, undefined, read)
-tool('source apply', '新建或替换机场来源。注意工具参数可能被记录。',
+tool('source apply', '兼容接口，仅用于明确授权的旧客户端。优先使用 viawisp import-source 后用 source.import，避免地址进入工具记录。',
   { id, name, url: z.string().url().startsWith('https://') }, data => ({ data }))
 tool('source remove', '删除未被使用的机场来源', { id })
 const origin = z.enum(['local', 'server']).default('local')

@@ -1,6 +1,7 @@
 // One protocol for the Skill, lightweight MCP clients and the terminal.
 // Only execute crosses a write boundary. All plans go back through the same
 // typed handlers for a fresh target, revision and permission check.
+import { management, changes as managementChanges, recoveries, queries } from './management.mjs'
 import { sceneKinds } from './catalog.mjs'
 import { z } from 'zod'
 import { homedir, hostname } from 'node:os'
@@ -311,17 +312,48 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
   }
 }
 
-export function registerTasks(server,run) {
+const managementInputs = {
+  discover:{environment:z.literal(true),local_only:z.boolean().optional()},
+  status:{task:queries}, diagnose:{task:queries},
+  plan:{goal:z.literal('manage'),task:managementChanges},
+  recover:{goal:z.literal('manage'),task:recoveries},
+  execute:{goal:z.literal('manage'),revision:connectionKey,confirm:z.literal(true)}
+}
+const managementHelp = {
+  discover:'传 environment=true 检查本机版本、Skill、依赖、权限、服务兼容和订阅。local_only=true 禁止联网。',
+  status:'传 task.action 查看 server/source/profile/subscription/monitor/device/history/job/receipt/client。可用订阅 ID 或 subscription_name。',
+  diagnose:'传 task 做只读检查，支持订阅、监控、设备、服务和任务回执，不触发测速。',
+  plan:'管理任务用 goal=manage 和 task。profile.patch 与 monitor.patch 按订阅 ID 或 subscription_name 定位，只传变化的 values。source.import 仅接受本机私密输入的编号。client.enable 默认只读。',
+  recover:'传 goal=manage 和 task，undo 按回执撤销配置，subscription.rollback 恢复内容，server.restore 恢复快照。',
+  execute:'管理任务仅传原 goal=manage、revision 和 confirm=true。回执 pending 时继续用 status 查询。'
+}
+
+export function registerTasks(server,run,{services=new Map(),mode='full'}={}) {
   const task=taskManager({run})
-  for (const [name,schema] of Object.entries(inputs)) {
+  const manage=mode==='guided'?null:management({run,services,mode})
+  for (const [name,original] of Object.entries(inputs)) {
+    const extra=managementInputs[name]
+    const schema=manage?{...original,...extra}:original
+    if (manage && original.goal) schema.goal=z.enum([...original.goal.options,'manage'])
+    if (manage && extra.task) schema.task=extra.task.optional()
+    if (manage && extra.environment) schema.environment=extra.environment.optional()
     server.registerTool('viawisp_'+name,{
-      description:descriptions[name],inputSchema:z.strictObject(schema),outputSchema:output,
+      description:(manage?managementHelp[name]+' ':'')+descriptions[name],inputSchema:z.strictObject(schema),outputSchema:output,
       annotations:{readOnlyHint:name!=='execute',destructiveHint:name==='execute'}
     },async (args,{signal,_meta,sendNotification})=>{
       let progress=0
       const notify=message=>_meta?.progressToken===undefined?undefined:
         sendNotification({method:'notifications/progress',params:{progressToken:_meta.progressToken,progress:++progress,message}}).catch(()=>{})
-      const result=await task(name,args,signal,notify)
+      let result
+      if (mode==='tasks' && name==='discover' && !Object.keys(args).length) args={environment:true}
+      if (manage && (args.task || args.environment || args.goal==='manage')) {
+        const input=z.strictObject(extra).safeParse(args)
+        if(!input.success) result=invalid(name)
+        else {
+          const value=await manage(name,input.data,signal,notify)
+          result=response(args.task?.action??name,value.outcome,value.reason,value.next,value.data)
+        }
+      } else result=await task(name,args,signal,notify)
       return {structuredContent:{result},content:[{type:'text',text:JSON.stringify(result)}],isError:result.status==='blocked'}
     })
   }

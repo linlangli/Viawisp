@@ -99,6 +99,28 @@ proxy-groups:
             self.assertEqual(rpc("discover")["data"]["subscriptions"][0]["id"],self.sid)
             op = dict(router_id=self.rid,goal="collection",mode="standard",video_probe=True)
             ticket = rpc("plan",operation=op)["data"]["ticket"]
+            other = secrets.token_urlsafe(32)
+            client = dict(action="enable",role="read",days=1,confirm=True,token_hash=digest(other))
+            registered = self.call("PUT","/remote-clients/tablet",client)
+            self.assertNotIn("token_hash", registered)
+            self.assertEqual(self.call("GET","/remote-clients"), [registered])
+            self.call("PUT","/remote-clients/tablet",client,409)
+            headers["Authorization"]="Bearer "+other
+            self.assertEqual(rpc("discover")["data"]["role"],"read")
+            self.assertEqual(rpc("plan",operation=op)["reason"],"read_only")
+            self.assertEqual(rpc("execute",operation=op,ticket=ticket,confirm=True)["reason"],"read_only")
+            with patch("remote_mcp.time.time",return_value=registered["expires"]+1):
+                self.assertEqual(api.post(path,headers=headers).status_code,401)
+            managed=secrets.token_urlsafe(32)
+            rotated=self.call("PUT","/remote-clients/tablet",dict(client,action="rotate",
+                       role="manage",revision=registered["revision"],token_hash=digest(managed)))
+            self.assertEqual(api.post(path,headers=headers).status_code,401)
+            headers["Authorization"]="Bearer "+managed
+            self.assertEqual(rpc("execute",operation=op,ticket=ticket,confirm=True)["status"],"blocked")
+            self.assertEqual(rpc("plan",operation=op)["status"],"ready")
+            self.call("PUT","/remote-clients/tablet",dict(action="revoke",revision=rotated["revision"],confirm=True))
+            self.assertEqual(api.post(path,headers=headers).status_code,401)
+            headers["Authorization"]="Bearer "+token
             def apply(operation,confirm=True):
                 return rpc("execute",operation=operation,ticket=ticket,confirm=confirm)["status"]
             self.assertEqual(apply(op,False),"blocked")

@@ -101,6 +101,12 @@ Agent 通过完整本机 MCP 管理实例，也可通过可选的远程 MCP 查�
 
 使用安装了 server/requirements.txt 的 Python 运行 test/proxy_migration.py，可验证旧数据库导入、回环端口、历史与绑定。测试使用临时 Docker 项目和模拟的 systemd 状态，不接触现有实例。
 
+## 管理任务
+
+管理员通过 `/api/v2/tasks/plan` 预览配置变更。签名绑定目标、配置版本、操作和五分钟期限。执行时在同一 SQLite 写事务内重新检查，冲突则拒绝。通过 `/api/v2/tasks/receipts/{id}` 查询状态。涉及发布的任务会复用已有队列和节点筛选引擎。可逆配置的旧值使用实例密钥加密，24 小时后禁止撤销。私密导入编号绑定当前服务进程，最多暂存 64 项。请勿记录请求体。
+
+管理员通过 `/api/v2/remote-clients` 查看和管理独立客户端。凭证只存摘要，read 可查全实例报告，manage 还可调整采集和排序。默认只读 30 天，最长 365 天。变更预览票据绑定客户端，轮换后旧票据失效。恢复快照保留当前客户端授权。
+
 ## 远程 Agent
 
 同一 ASGI 进程通过 `POST /api/v2/mcp` 提供无会话 Streamable HTTP，使用现有 TLS 反向代理。转发 Authorization、Accept 和 MCP 协议头，禁止记录凭证及正文。拒绝带 Origin 的请求，限制请求体 32 KiB。默认拒绝访问。管理员通过本机完整 MCP 的 `server_remote_mcp_status` 和 `server_remote_mcp_configure` 管理 `/api/v2/remote-access`，云端只存独立随机令牌的 SHA-256。撤销后新请求立即失效，快照恢复保留当前授权。操作票据绑定目标、参数、版本，在单个进程中最多有效五分钟。服务重启或状态变化需要重新预览。不要将该端点作为 SSH、控制器代理或订阅下载入口。
