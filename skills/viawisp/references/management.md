@@ -33,6 +33,8 @@
 
 ## 服务任务与验收
 
+软路由升级（router.upgrade）可在同一台管理电脑重启 MCP 后按原 workflow_id 查回，缺失编号用空参数 status 查看 pending。只在原有效期内复用授权。重新预检时核对设备、程序、旧观察标记与配置，变化时停止。过期编号不能批准，其他软路由操作不继承这项能力。
+
 - 预览后保留 workflow_id。部署、迁移、依赖安装、升级、备份、修复和快照恢复通过本机独立进程执行。客户端断开后可以在同一台电脑上继续查询，执行期间需保持电脑运行和网络可达。不同设备不能消费此授权。
 - MCP 重启后先查 `viawisp_status({"workflow_id":"原编号"})`。编号丢失时查 `viawisp_status({})` 的 pending 和 workflows。授权仅限原来的目标、构建和预览，过期或状态变化需要重新预览。用户已在终端授权且 authorized=true 时直接按 next 继续原计划。
 - running 每隔 5 至 10 秒按 next 查询，说明 stage、backup 和验收进度。超时也只查询原编号。execution_state 为 not_started 表示未执行，running 表示处理中，partial 表示部分步骤已验证，unknown 表示结果仍待核实，failed 表示失败，verified 表示当前步骤已核验。不要把已入队当成升级成功。

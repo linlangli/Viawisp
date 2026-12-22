@@ -242,7 +242,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       })
       const pending=store.pending().filter(p=>p.origin===origin).slice(0,30).map(({workflow_id,intent,expires})=>
         ({workflow_id,intent,expires:Math.floor(expires/1000),status:'needs_confirmation'}))
-      return done({workflows:rows,pending},'本机最近 24 小时的执行记录及有效服务预览。使用原编号查询。')
+      return done({workflows:rows,pending},'本机最近 24 小时的执行记录及有效服务和采集器升级预览。使用原编号查询。')
     }
     if(id&&['execute','status'].includes(tool)&&!(tool==='status'&&questions.has(id))){
       if(args.input||args.intent)return block('invalid_request','按编号查询时不要传意图或参数。')
@@ -397,8 +397,11 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         if(args.goal!==goal||!args.revision)throw Error('unverified')
         const resolved=Object.fromEntries(['connection_id','router_id','mode','seconds','video_probe','download_probe','report_choices']
           .filter(k=>args[k]!==undefined).map(k=>[k,args[k]]))
-        return stage(value.next.message,{...value.data,resolved},async(s,n)=>normalized(
+        const step=stage(value.next.message,{...value.data,resolved},async(s,n)=>normalized(
           await router('execute',{...args,confirm:true},s,n)))
+        // The router revision covers the prior binary, target artifact, owner and marker.
+        if(goal==='upgrade')step.guard=digest([args.revision,installed?.router])
+        return step
       }}
     const result=await entry.handler(ctx,input)
     if(!result.apply){
@@ -426,7 +429,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     }
     if(!write)throw Error('unverified')
     if(digestAuth(await call('auth status'))!==origin)return block('context_changed','当前实例已变化，请重新预览。')
-    const persistent=Boolean(result.background||['server.site','server.pair'].includes(intent))
+    const persistent=Boolean(result.background||['server.site','server.pair','router.upgrade'].includes(intent))
     const cached=!resume&&existing(scope)
     if(cached)return cached
     if(persistent&&!resume){

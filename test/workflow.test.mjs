@@ -82,9 +82,9 @@ function fixture(t){
     return reply({backup:'c'.repeat(24)})
   })
   state.store=journal(state.home,clock)
-  state.start=(terminal=false,launch)=>{
+  state.start=(terminal=false,launch,router)=>{
     const manager=management({run,services,clock,dependencies:()=>({}),versions:()=>({server:'target',router:{},version:'v'})})
-    return workflows({run,services,clock,store:state.store,manager,launch,authorize:terminal?undefined:async()=>state.approve})
+    return workflows({run,services,clock,store:state.store,manager,launch,router,authorize:terminal?undefined:async()=>state.approve})
   }
   state.flow=state.start()
   state.execute=plan=>state.flow('execute',plan.next.arguments)
@@ -451,4 +451,41 @@ DATA
   assert.equal(value.next.arguments.input.onboard,true)
   assert.ok(existsSync(join(dir,'installed')))
   assert.equal(readFileSync(join(dir,'installed'),'utf8'),'prepared\n')
+})
+
+test('router upgrade survives process changes only for the approved revision, target and lifetime',async t=>{
+  const s=fixture(t)
+  const input={connection_id:'a'.repeat(24)}
+  let revision='b'.repeat(24), free=60000, writes=0
+  const router=async(tool,args)=>{
+    if(tool==='execute'){
+      assert.equal(args.revision,revision)
+      writes++
+      return {status:'done',data:{},next:{message:'verified'}}
+    }
+    return {status:'ready',data:{...input,router_id:'f'.repeat(32),free_kib:free},
+      next:{message:'upgrade',arguments:{...input,goal:'upgrade',revision}}}
+  }
+  const call=(tool,args)=>s.start(true,undefined,router)(tool,args)
+  const preview=()=>call('plan',{intent:'router.upgrade',input})
+  const p=await preview(), id=p.workflow_id
+  assert.equal(p.status,'needs_confirmation')
+  assert.equal((await call('execute',p.next.arguments)).status,'needs_confirmation')
+  assert.equal((await call('status',{})).data.pending[0].workflow_id,id)
+  s.store.accept(id,s.store.request(id))
+  free-=100
+  assert.equal((await call('status',{workflow_id:id})).authorized,true)
+  assert.equal((await preview()).workflow_id,id)
+  revision='c'.repeat(24)
+  assert.equal((await call('execute',p.next.arguments)).reason,'plan_changed')
+  assert.equal(writes,0)
+  revision='b'.repeat(24)
+  assert.equal((await call('execute',p.next.arguments)).status,'succeeded')
+  await call('execute',p.next.arguments)
+  assert.equal(writes,1)
+  const expired=await preview()
+  s.store.accept(expired.workflow_id,s.store.request(expired.workflow_id))
+  s.now+=301000
+  assert.equal((await call('execute',expired.next.arguments)).reason,'expired')
+  assert.equal(writes,1)
 })

@@ -15,6 +15,7 @@ export function launchJob(id){
 // Expiration is pinned to the original plan. Free memory/disk drift is expected.
 export function serverBinding(id,scope,result,expires,terminal,installed){
   const {expires:ignored,...data}=structuredClone(result.data)
+  if(result.guard && data.resolved?.connection_id)delete data.free_kib
   const env=data.preview?.inspect?.environment
   if(env){delete env.memory_kib;delete env.disk_kib}
   return digest([id,scope,expires,terminal,installed?.mcp,installed?.server,result.message,

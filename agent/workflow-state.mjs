@@ -1,4 +1,4 @@
-// Only allowlisted server targets and non-secret checks survive restart.
+// Only allowlisted deployment targets and non-secret checks survive restart.
 // No private import handles, closures, execution tickets or credentials.
 // Terminal approval prompts include the visible target and expire separately.
 import {randomBytes,createHash} from 'node:crypto'
@@ -19,10 +19,14 @@ const onboard=z.literal(true).optional()
 const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const serverInput=z.strictObject({domain:domain.optional(),ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),onboard,
   backup:snapshot.optional(),service:z.enum(['nginx','caddy']).optional(),accept_acme_terms:z.boolean().optional()})
-const pending=z.strictObject({
+const serverPlan=z.strictObject({
   intent:z.enum(['server.upgrade','server.restore','server.backup','server.repair','server.setup','server.site','server.pair']),
   origin:hash,input:serverInput,expires:z.number().int(),binding:hash,terminal:z.boolean()
 })
+const pending=z.discriminatedUnion('intent',[serverPlan,serverPlan.extend({
+  intent:z.literal('router.upgrade'),
+  input:z.strictObject({connection_id:z.string().regex(/^[a-f0-9]{24}$/).optional()})
+})])
 const counts=z.strictObject({identity:z.boolean(),build:z.boolean(),inventory:z.boolean(),
   total:z.int().nonnegative(),downloads:z.int().nonnegative(),failed:z.int().nonnegative(),skipped:z.int().nonnegative()})
 const check=z.strictObject({target:z.strictObject({domain,ssh}),instance:hash,binding:hash,build:z.string().max(64).optional(),
@@ -34,7 +38,7 @@ const record=z.strictObject({
   step:z.enum(['source.import','profile.create','subscription.create']).optional(),
   stage:z.enum(['queued','checking','executing','build','backup','restart','rollback','verify','accept','downloads']).optional(),
   heartbeat:z.number().int().optional(),reason:z.string().regex(/^[a-z_]{1,64}$/).optional(),
-  job:pending.optional(),check:check.optional(),verification:counts.optional(),applied:z.boolean().optional(),
+  job:serverPlan.optional(),check:check.optional(),verification:counts.optional(),applied:z.boolean().optional(),
   follow:z.union([
     z.strictObject({intent:z.enum(['server.setup','server.connect']),input:z.strictObject({
       domain,onboard,ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),service_ssh:ssh.optional(),
