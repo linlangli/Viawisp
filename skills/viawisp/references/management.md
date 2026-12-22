@@ -1,5 +1,26 @@
 # 统一管理任务
 
+## 意图工作流
+
+默认本机协议为 2。六个工具只接收一个意图、该项 input 或 workflow_id。不要传旧版 goal、task、revision。先用 discover 指定 intent 取该项输入格式，避免把所有工具定义加载进上下文。示例均使用虚构目标。
+
+| 目的 | 工具与参数 |
+|---|---|
+| 从已有配置开始 | viawisp_plan `{"intent":"server.setup"}` |
+| 检查新主机 | viawisp_plan `{"intent":"server.setup","input":{"domain":"sub.example.com","ssh":{"host":"my-host"}}}` |
+| 预览已有实例升级 | viawisp_plan `{"intent":"server.upgrade"}` |
+| 检查软路由本机关联 | viawisp_status `{"intent":"router.discover","input":{"local_only":true}}` |
+| 预览关联及后续安装 | viawisp_plan `{"intent":"router.setup","input":{"ssh":{"host":"my-router"},"subscription_name":"日常"}}` |
+| 导入并追加 | viawisp_plan `{"intent":"source.add","input":{"subscription_name":"日常","values":{"source_id":"extra","name":"副线路","handle":"替换为私密导入编号"}}}` |
+| 追加库中已有来源 | 同上，values 只传 source_id。source.detach 只解绑该来源，source.remove 只删除库中未引用来源 |
+| 修改策略 | viawisp_plan `{"intent":"profile.patch","input":{"subscription_name":"日常","values":{"ranking":{"countries":["JP"]}}}}` |
+| 检查最近配置任务 | viawisp_status `{"intent":"receipts"}`，按 receipt 字段用 `{"intent":"receipt","input":{"id":"回执编号"}}` 回读 |
+| 预览撤销配置 | viawisp_recover `{"intent":"undo","input":{"id":"回执编号"}}` |
+
+多步任务每一步独立预览。首次配对使用 server.pair，只有用户可运行配对命令。只在确认是全新主机时安装依赖，外部反代新增独立站点使用 server.site。涉及签发证书先说明并确认订户协议。连接失败不触发部署。原订阅和其他订阅共用策略时，修改可能引起复制及重绑，说明软路由登记和测量历史会被清除。私密来源的导入与追加、策略保存、发布入队在同一事务，发布结果需另外核验。旧服务不支持时先单独预览升级。不要拆成兼容写操作。
+
+## 兼容任务协议 1
+
 仅限本机完整 MCP 和 `viawisp mcp --tasks`。先检查 viawisp_discover 的 schema 是否有 environment，viawisp_plan 是否有 task。若本地 Skill 已更新但工具仍未出现，先重启 Agent 并核对安装来源。远程入口按 [远程任务协议](tasks.md) 操作，guided 保持原软路由范围。
 
 ## 从环境开始

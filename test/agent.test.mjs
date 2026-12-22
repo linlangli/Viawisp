@@ -141,7 +141,7 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   await new Promise(resolve => api.listen(0, '127.0.0.1', resolve))
   t.after(() => api.close())
   const client = new Client({ name: 'test', version: '1' })
-  await client.connect(new StdioClientTransport({ command: cli, args: ['mcp'], env, stderr: 'ignore' }))
+  await client.connect(new StdioClientTransport({ command: cli, args: ['mcp', '--full'], env, stderr: 'ignore' }))
   t.after(() => client.close())
   const call = (name, args = {}) => client.callTool({ name, arguments: args })
   const { tools } = await client.listTools()
@@ -282,7 +282,7 @@ test('MCP uses a fixed SSH operation, bundles only server files and redacts erro
       process.exit(2)
     }`, { mode: 0o700 })
   const client = new Client({ name: 'fixture', version: '1' })
-  await client.connect(new StdioClientTransport({ command: cli, args: ['mcp'], env, stderr: 'ignore' }))
+  await client.connect(new StdioClientTransport({ command: cli, args: ['mcp', '--full'], env, stderr: 'ignore' }))
   t.after(() => client.close())
   const target = { ssh: { host: 'example' }, domain: 'sub.example.org' }
   const call = (name, fields = {}) => client.callTool({ name, arguments: { ...target, ...fields } })
@@ -310,7 +310,7 @@ test('full local MCP manages instance access without disclosing the bearer', asy
   const clipboard = join(env.HOME, 'clipboard')
   const unavailable = join(env.HOME, 'no-clipboard')
   const client = new Client({ name: 'test', version: '1' })
-  await client.connect(new StdioClientTransport({ command: cli, args: ['mcp'], env, stderr: 'ignore' }))
+  await client.connect(new StdioClientTransport({ command: cli, args: ['mcp', '--full'], env, stderr: 'ignore' }))
   t.after(() => client.close())
   const status = () => client.callTool({ name: 'server_remote_mcp_status', arguments: {} })
   const change = (action, extra = {}) => client.callTool({

@@ -37,7 +37,7 @@ cat >/dev/null
 printf '%s\\n' os=ubuntu arch=x86_64 root=$ready python=$ready docker=$ready daemon=$ready compose=$ready nginx=false caddy=false ufw=true memory_kib=1000000 disk_kib=10000000
 `, { mode: 0o700 })
   const client = new Client({name:'fixture',version:'1'})
-  await client.connect(new StdioClientTransport({command:cli,args:['mcp'],env,stderr:'ignore'}))
+  await client.connect(new StdioClientTransport({command:cli,args:['mcp','--full'],env,stderr:'ignore'}))
   t.after(() => client.close())
   const ssh = {host:'8.8.8.8', user:'demo'}
   const call = (name, fields = {}) => client.callTool({name, arguments:{ssh, ...fields}})

@@ -129,6 +129,54 @@ class Migration(unittest.TestCase):
         self.call("POST", "/tasks/execute", rollback)
         self.assertEqual(self.download(),self.original)
 
+    def test_atomic_source_workflow(self):
+        second = self.store.create("other", self.original)["id"]
+        self.call("PUT", "/subscriptions/"+second+"/binding", {"profile":"personal"})
+        old = self.call("GET", "/profiles/personal")
+        def staged(url):
+            return dict(source_id="extra", name="Extra", handle=self.call("POST", "/tasks/import", dict(url=url))["handle"])
+        def rejected(action, fields, reason):
+            result = self.call("POST", "/tasks/plan", dict(action=action, id=self.id, values=fields), 409)
+            self.assertEqual(result["detail"], reason)
+        rejected("source.detach", {"source_id":"nice"}, "last_source")
+        rejected("source.add", {"source_id":"nice"}, "already_attached")
+        rejected("source.add", staged(self.source["url"]), "duplicate_source")
+        fields = staged("https://example.org/private-key-2")
+        preview, approval = self.task_plan("source.add", self.id, fields)
+        self.assertNotIn(fields["handle"], json.dumps(preview))
+        self.assertEqual(preview["after"]["sources"], ["nice", "extra"])
+        self.assertEqual(preview["shared_with"], [second])
+        self.assertEqual(len(self.call("GET","/sources")), 1)
+        receipt = self.call("POST","/tasks/execute",approval)
+        self.call("POST","/tasks/execute",approval,409)
+        self.run_job(receipt)
+        self.assertEqual(self.call("GET","/profiles/personal"),old)
+        self.assertEqual(self.call("GET","/profiles/"+preview["clone"])["sources"], ["nice","extra"])
+        self.call("GET","/tasks/receipts",status=403,headers=self.operator)
+        recent = self.call("GET","/tasks/receipts")
+        self.assertEqual(recent[0]["receipt"], receipt["receipt"])
+        self.assertNotIn("private-key", json.dumps(recent))
+        self.assertNotIn("undo", json.dumps(recent))
+        _, undo = self.task_plan("undo",receipt["receipt"])
+        self.run_job(self.call("POST","/tasks/execute",undo))
+        self.assertEqual(self.call("GET","/profiles"),[old])
+        self.assertEqual(len(self.call("GET","/sources")),1)
+        rejected("source.add", fields, "private_input_expired")
+
+    def test_detach_keeps_library_and_rolls_back_on_conflict(self):
+        extra = dict(id="extra",name="Extra",url="https://example.org/extra")
+        self.call("PUT","/sources/extra",extra)
+        _, approval = self.task_plan("source.add", self.id, dict(source_id="extra"))
+        self.run_job(self.call("POST","/tasks/execute",approval))
+        _, detach = self.task_plan("source.detach",self.id,dict(source_id="extra"))
+        self.call("PUT","/sources/extra",dict(extra,name="renamed"))
+        self.call("POST","/tasks/execute",detach,409)
+        self.assertEqual(self.call("GET","/profiles/personal")["sources"],["nice","extra"])
+        _, detach = self.task_plan("source.detach",self.id,dict(source_id="extra"))
+        self.run_job(self.call("POST","/tasks/execute",detach))
+        self.assertEqual(self.call("GET","/profiles/personal")["sources"],["nice"])
+        self.assertEqual(len(self.call("GET","/sources")),2)
+
     def test_private_import(self):
         data = {"url": self.source["url"]}
         self.call("POST", "/tasks/import", data, 403, self.operator)

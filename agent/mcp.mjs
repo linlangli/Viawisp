@@ -1,3 +1,4 @@
+import { registerWorkflows } from './workflow.mjs'
 import { registerServers } from './servers.mjs'
 import { registerTasks } from './tasks.mjs'
 import { run } from './client.mjs'
@@ -14,10 +15,11 @@ const name = z.string().trim().min(1).max(80).regex(/^[^\x00-\x1f\x7f]+$/)
 const request_id = id.optional().describe('同一创建或更新请求重试时复用，其他请求不可共用')
 const profile = z.object({ id, name, sources: z.array(id).min(1) }).passthrough()
 const read = { readOnlyHint: true }
+const workflow = !process.argv[3]
 const guided = process.argv[3] === '--guided'
 const tasksOnly = process.argv[3] === '--tasks'
 function tool(command, description, fields = {}, options = () => ({}), annotations = {}) {
-  if (guided || tasksOnly) return
+  if (workflow || guided || tasksOnly) return
   const parts = command.split(' ')
   server.registerTool(parts.join('_'), {
     description, inputSchema: z.strictObject(fields), annotations
@@ -29,8 +31,9 @@ function tool(command, description, fields = {}, options = () => ({}), annotatio
 }
 
 const services = new Map()
-if (!guided) registerServers(tasksOnly ? null : server, run, services)
-registerTasks(server, run, {services,mode:guided?'guided':tasksOnly?'tasks':'full'})
+if (!guided) registerServers(workflow || tasksOnly ? null : server, run, services)
+if (workflow) registerWorkflows(server,run,services)
+else registerTasks(server, run, {services,mode:guided?'guided':tasksOnly?'tasks':'full'})
 tool('auth migrate', '验证旧版密钥并迁入本机凭证存储，保留已有地址')
 tool('profile remove', '删除未绑定且无活动任务的策略', { id, confirm: z.literal(true) })
 tool('subscription edit', '改名或暂停、恢复订阅，保留链接', {

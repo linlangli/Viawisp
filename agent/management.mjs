@@ -27,6 +27,8 @@ export const changes = z.discriminatedUnion('action', [
     node:z.string().min(1).max(512).optional(),video:z.string().regex(/^[a-zA-Z0-9_-]{11}$/).optional()}),
   operation('source.import',{id,values:z.strictObject({name,handle})}),
   operation('source.remove',{id}),
+  operation('source.add',{...bySubscription,values:z.union([z.strictObject({source_id:id}),z.strictObject({source_id:id,name,handle})])}),
+  operation('source.detach',{...bySubscription,values:z.strictObject({source_id:id})}),
   operation('profile.create',{id,values:patch}),
   operation('profile.patch',{...bySubscription,values:patch}),
   operation('profile.remove',{id}),
@@ -118,6 +120,8 @@ const impact = {
   'subscription.create':'将新建独立链接并启动检测任务。',
   'subscription.edit':'改名或暂停、恢复会影响该链接的使用者。',
   'source.import':'保存或替换来源，关联策略下次检测时使用。',
+  'source.add':'仅向当前订阅追加来源，保留其他来源并重新发布。新导入与策略修改同时保存。',
+  'source.detach':'仅从当前订阅移除来源并重新发布，保留来源库和其他订阅。',
   'source.remove':'移除未引用的来源。',
   'profile.create':'保存新策略，不创建订阅。',
   'profile.remove':'移除未绑定的策略及历史测量，撤销只能还原配置。',
@@ -141,7 +145,7 @@ const safeProfile = ({id,name,sources,groups,interval_hours,ranking,ai_monitor,a
 export function management({run,services,mode='full',clock=Date.now,versions=fingerprints,dependencies=()=>scheduler().capabilities()}) {
   const loaded = versions()
   const plans = new Map()
-  return async function manage(tool,args,signal,notify) {
+  async function manage(tool,args,signal,notify) {
     const invoke = async (command,data) => {
       const reply=await run(command.split(' '),data?{data}:{},signal)
       const value=reply.structuredContent?.result
@@ -183,7 +187,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
           try {
             const health=await invoke('doctor')
             data.server={version:health.server_version??null,api:health.api,task_protocol:health.task_protocol??null,
-              remote_clients:health.remote_clients===1,pending:health.pending,
+              source_workflows:health.source_workflows===1,remote_clients:health.remote_clients===1,pending:health.pending,
               digest:!health.server_digest?'unknown':health.server_digest===current.server?'matched':'different'}
             data.components.server={version:data.server.version,state:data.server.digest,
               running:health.server_digest?.slice(0,12),target:current.server.slice(0,12),
@@ -257,12 +261,14 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         const checking=verb==='deploy'||verb==='migrate'
         const inspect=await service(checking?'plan':'inspect',checking?{...target,proxy}:target)
         if(!verb) return done(inspect)
-        if(inspect.blockers.length || inspect.maintenance_busy || (checking?inspect.plan?.action!==verb:!inspect.managed)
+        if(inspect.blockers.length || inspect.maintenance_busy || inspect.plan?.maintenance_busy || (checking?inspect.plan?.action!==verb:!inspect.managed)
           || verb==='restore' && !inspect.snapshots.includes(backup))
           return stop('server_not_ready','请核对主机、部署方式、维护锁和快照。',{inspect})
         if(verb==='upgrade' && inspect.active_digest===loaded.server)
           return done({inspect},'当前服务与本机包指纹一致，无需升级。')
-        const guard=sha(JSON.stringify(inspect))
+        // Free memory and disk vary between preflight and execution.
+        const {memory_kib,disk_kib,...environment}=inspect.environment??{}
+        const guard=sha(JSON.stringify({...inspect,environment}))
         if(!executing) return request({target,inspect,backup,version:loaded.version,target_digest:loaded.server},
           verb==='backup'?'在服务主机保存私有快照。':verb==='repair'?'启动停用的服务组件。':
           checking?'将在目标主机安装服务并启动计划，请核对反代、数据卷和证书协议。':
@@ -312,7 +318,9 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       }
       if(action==='source') return done({sources:(await invoke('source list')).filter(r=>!task.id||r.id===task.id)})
       if(action==='profile') return done({profiles:(await invoke('profile list')).filter(r=>!task.id||r.id===task.id).map(safeProfile)})
-      const subscriptionTarget=['profile.patch','monitor.patch','monitor','history','device','network','subscription'].includes(action)
+      if (['source.add','source.detach'].includes(action) && health.source_workflows!==1)
+        return stop('upgrade_required','服务端尚不支持原子变更来源，请预览升级，不要拆分执行。')
+      const subscriptionTarget=['source.add','source.detach','profile.patch','monitor.patch','monitor','history','device','network','subscription'].includes(action)
         || area==='device' || area==='subscription' && verb!=='create'
       let entry
       if(subscriptionTarget) {
@@ -406,4 +414,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       return stop(/^[a-z_]{1,48}$/.test(e.message)?e.message:'unavailable','请核对权限、版本和目标状态，重新预览。未验证时勿重复执行。')
     }
   }
+  // Expose only the read-only receipt identifier to the workflow journal.
+  manage.receipt = revision => plans.get(revision)?.ticket?.split('.')[1]
+  return manage
 }

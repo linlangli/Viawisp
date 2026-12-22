@@ -52,11 +52,18 @@ viawisp setup
 
 | 本机入口 | 适用范围 |
 |---|---|
-| `viawisp mcp` | 完整插件，含六个任务入口和分项工具 |
+| `viawisp mcp` | 默认六个工作流工具，按意图获取参数，协议 2 |
+| `viawisp mcp --full` | 兼容旧客户端及开发调试，含分项工具和协议 1 |
 | `viawisp mcp --tasks` | 只暴露六个统一任务，支持管理员操作 |
 | `viawisp mcp --guided` | 原有软路由任务及已有服务接入 |
 
-完整插件使用 [统一管理任务](skills/viawisp/references/management.md) 检查本机版本、Skill 文件、服务端兼容性、依赖、订阅和软路由。首次配对和安装主机依赖仍使用完整插件。远程 HTTPS 入口仅开放云端任务。日常终端菜单不提供策略或授权设置。
+更新默认安装后请重启 Agent。自己编写的旧 MCP 客户端如仍传 goal、task 或直接调用 server_upgrade 等分项工具，请显式使用 `--full`。兼容入口保留原有权限和确认机制，不要在默认工作流受阻后切换入口执行。
+
+默认模式用 `viawisp_discover({})` 查看权限与意图列表，传 intent 查看单项输入格式。例如用 `viawisp_plan({"intent":"server.upgrade"})` 预览当前实例升级。插件核对部署关联、SSH 主机与 HTTPS 实例，备份并复查版本。不会同时升级软路由。高风险操作优先通过 MCP 客户端弹窗确认，客户端不支持时本人在终端按提示执行 `viawisp approve 编号`。单次预览最长五分钟，过期、重启或切换实例后须重新预览。请勿代批或向 Agent 发送私钥。
+
+执行超时可让 Agent 按原 workflow_id 查询。执行摘要在本机私有目录保留 24 小时，重启不会恢复旧授权。换机可通过 receipts 查询当前服务最近 24 小时的配置回执。服务部署、软路由安装等没有云端配置回执的操作若中途失联，需重新只读核验目标，不自动重放。新增来源支持 source.add 原子追加和 source.detach 单独解绑，需新版服务。详见[工作流示例](skills/viawisp/references/management.md#意图工作流)。
+
+兼容完整插件使用 [统一管理任务](skills/viawisp/references/management.md) 检查本机版本、Skill 文件、服务端兼容性、依赖、订阅和软路由。默认工作流支持配对、依赖准备和站点配置的单独确认。远程 HTTPS 入口仅开放云端任务。日常终端菜单不提供策略或授权设置。
 
 ### 更新本机和已有服务
 
@@ -72,7 +79,7 @@ npm 包内含服务代码，无需下载仓库。安装 npm 包本身不会修�
 
 向导会比对本地服务代码、共享引擎和部署配置的 SHA-256 指纹与线上运行版本。仅更新 Skill、MCP 或本地菜单时，指纹相同就跳过服务端。旧服务没有指纹时，首次升级需要确认。指纹只表示内容是否一致，切换旧分支也会产生差异。
 
-- 管理员通过 Agent 的 `server_connect` 以 SSH 连接后，向导会记住已核验的主机和实例。已连接但尚未关联 SSH 的设备可运行 `viawisp setup --ssh 用户@主机`，也支持 SSH 别名。没有 SSH 关联时只提示，不新建服务。
+- 管理员通过 Agent 的 `server.connect` 以 SSH 连接后，向导会记住已核验的主机和实例。已连接但尚未关联 SSH 的设备可运行 `viawisp setup --ssh 用户@主机`，也支持 SSH 别名。没有 SSH 关联时只提示，不新建服务。
 - 选择「同步升级服务端」只升级本次。选择自动同步后，仅当本机记录的主机、实例和上次同步的版本仍然匹配时才会自动升级。其他设备改过服务时重新询问。选择「稍后处理」保留线上版本。
 - `viawisp setup --local-only` 本次仅配置本机。`viawisp setup --ask` 关闭当前实例在本机的自动同步，恢复逐次询问。源码安装时可将这些参数直接传给 `bash install.sh`。
 
@@ -128,7 +135,7 @@ npm 包内含服务代码，无需下载仓库。安装 npm 包本身不会修�
 
 ## 用 Agent 接入 OpenClash 软路由
 
-默认的 `viawisp mcp` 保留原有工具。仅需软路由管理的 Agent 可使用命令 `viawisp` 和参数 `["mcp", "--guided"]` 启动精简 stdio 服务。六个任务工具与完整版共用执行逻辑。精简模式减少可选工具，仍需妥善管理服务凭证和 SSH 权限。
+以下为兼容协议 1。`viawisp mcp --full` 保留原有工具。仅需软路由管理的 Agent 可使用命令 `viawisp` 和参数 `["mcp", "--guided"]` 启动精简 stdio 服务。六个任务工具与完整版共用执行逻辑。精简模式减少可选工具，仍需妥善管理服务凭证和 SSH 权限。
 
 | 任务工具 | 用途 |
 |---|---|
@@ -425,7 +432,7 @@ puts latency.value if latency.status == :ok
 
 ## 从旧版 systemd 服务升级
 
-已有服务继续沿用原域名、数据目录、密钥和 `/subscriptions/<token>.yaml`。保留旧客户端配置目录和钥匙串条目，运行 Viawisp 安装向导后让 Agent 检查连接。旧版集成不会被自动卸载。新设备可让 Agent 使用 Viawisp MCP 的 `server_connect` 连接已部署的 Viawisp，或使用已有服务的私有接入文件。不要为了改名重新创建订阅。
+已有服务继续沿用原域名、数据目录、密钥和 `/subscriptions/<token>.yaml`。保留旧客户端配置目录和钥匙串条目，运行 Viawisp 安装向导后让 Agent 检查连接。旧版集成不会被自动卸载。新设备可让 Agent 使用 Viawisp MCP 的 `server.connect` 连接已部署的 Viawisp，或使用已有服务的私有接入文件。不要为了改名重新创建订阅。
 
 如果希望把已停用的旧 systemd v2 服务迁移到 Docker，可以告诉 Agent：
 

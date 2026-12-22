@@ -56,7 +56,7 @@ end
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 const c = new Client({name:'device-test', version:'1'})
-await c.connect(new StdioClientTransport({command:process.argv[1], args:['mcp'], env:process.env}))
+await c.connect(new StdioClientTransport({command:process.argv[1], args:['mcp','--full'], env:process.env}))
 try {
   const args=JSON.parse(process.argv[2])
   if (args.action === 'enable') {

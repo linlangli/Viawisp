@@ -1,0 +1,351 @@
+// Protocol 2 is a small front door to the same typed managers as protocol 1.
+// Resolve one intent at a time. Never execute arguments supplied at confirmation.
+import {z} from 'zod'
+import {changes,queries,recoveries,management} from './management.mjs'
+import {taskManager,routerSchemas,routerQueries} from './tasks.mjs'
+import {journal,nonce,key,digest} from './workflow-state.mjs'
+import {serverInputs,serverStep} from './workflow-server.mjs'
+
+const catalog=new Map()
+function add(tool,intent,schema,handler) {
+  catalog.set(intent,{tool,schema,handler})
+}
+for(const [tool,union] of [['status',queries],['plan',changes],['recover',recoveries]]){
+  for(const option of union.options){
+    const action=option.shape.action.value
+    if(action.startsWith('server.'))continue
+    let schema=option.omit({action:true})
+    if(action==='subscription.create')schema=schema.partial({values:true})
+    add(tool,action,schema,async(ctx,input)=>{
+      if(action==='subscription.create'&&!input.values){
+        const profiles=await ctx.call('profile list')
+        const profile=profiles.find(p=>p.id===input.id)
+        if(!profile)return ctx.block('missing_profile','请先核对策略。')
+        const names=new Set((await ctx.call('subscription list')).map(s=>s.name))
+        const label=profile.name.replace(/[^\p{L}\p{N}]/gu,'').slice(0,7)||'日常'
+        const base=label+'·'+profile.sources.length+'机场'
+        let name=base
+        for(let i=2;names.has(name);i++)name=base+'-'+i
+        input={...input,values:{name}}
+      }
+      return ctx.manage({action,...input})
+    })
+  }
+}
+for(const [intent,schema] of Object.entries(serverInputs))
+  add(intent==='server.restore'?'recover':'plan',intent,schema,(ctx,input)=>serverStep(ctx,intent,input))
+for(const [goal,schema] of Object.entries(routerSchemas)){
+  if(goal==='connect')continue
+  add(['pause','rollback','remove'].includes(goal)?'recover':'plan','router.'+goal,schema,
+    (ctx,input)=>ctx.router(goal,input))
+}
+add('plan','router.setup',routerSchemas.link,async(ctx,input)=>{
+  const result=await ctx.router('link',input)
+  if(result.apply)result.follow=result=>({intent:'router.install',input:{connection_id:result.data.connection_id}})
+  else if(result.status==='succeeded'&&result.data.connection_id)
+    return ctx.router('install',{connection_id:result.data.connection_id})
+  return result
+})
+for(const [name,schema] of Object.entries(routerQueries))
+  add(name==='diagnose'?'diagnose':'status','router.'+name,schema,(ctx,input)=>ctx.readRouter(name,input))
+
+add('status','receipts',z.strictObject({}),async ctx=>{
+  if(!ctx.auth.admin || ctx.auth.migration_pending)return ctx.block('admin_required','需要当前实例的管理员连接。')
+  return ctx.done({receipts:await ctx.call('server receipts')},'当前实例最近 24 小时最多 50 条配置任务。请按 receipt 查询最终结果。')
+})
+add('plan','auth.migrate',z.strictObject({}),async ctx=>{
+  if(!ctx.auth.migration_pending)return ctx.done({},'无需迁移本机凭证。')
+  return ctx.stage('核实原服务并将旧凭证迁入本机凭证存储。',{service:ctx.auth.url},async signal=>{
+    const after=await ctx.call('auth migrate',signal)
+    if(after.migration_pending||after.url!==ctx.auth.url||!(after.admin||after.operator))
+      return ctx.block('unverified','未确认凭证迁移结果。')
+    return ctx.done({service:after.url},'原服务访问权限已核验。')
+  })
+})
+
+const list=tool=>[...catalog].filter(([,entry])=>entry.tool===tool).map(([intent])=>intent)
+const intent=z.string().regex(/^[a-z][a-z0-9_.]{0,63}$/)
+const input=z.record(z.string(),z.unknown()).optional().describe('只传此意图所需字段。discover 传 intent 获取单项格式。')
+const operation={intent:intent.optional(),input,workflow_id:key.optional()}
+const tools={
+  discover:[{intent:intent.optional(),local_only:z.boolean().optional()},'起点。空参数发现现有服务和意图列表。指定 intent 只返回该项的输入格式。'],
+  status:[operation,'只读。传 workflow_id 查执行进度。传 intent 查询 subscription、network、router.status 等。空参数列出本机近期任务。'],
+  diagnose:[{intent,input},'只读诊断。network 按 input.subscription_name 查询已有采集，不启动探测。'],
+  plan:[operation,'预览单个意图。server.setup 优先复用，server.upgrade 仅升级当前服务，router.upgrade 单独预览。按 next 补充字段。'],
+  recover:[operation,'预览恢复。undo 用回执，subscription.rollback 用版本，server.restore 用快照。'],
+  execute:[{workflow_id:key,confirm:z.literal(true)},'只执行当前已授权计划。不可修改参数。超时用 status 查原编号，禁止重发。']
+}
+const outputSchema=z.object({result:z.object({
+  protocol:z.literal(2),status:z.enum(['needs_input','needs_selection','needs_confirmation','running',
+    'succeeded','failed','blocked','recoverable']),message:z.string(),workflow_id:key.optional(),
+  next:z.object({tool:z.enum(Object.keys(tools).map(k=>'viawisp_'+k)),arguments:z.record(z.string(),z.unknown())}).optional()
+}).passthrough()})
+const schemas=Object.fromEntries(Object.entries(tools).map(([k,[fields]])=>[k,z.strictObject(fields)]))
+const next=(tool,args)=>({tool:'viawisp_'+tool,arguments:args})
+const done=(data,message)=>({status:'succeeded',message,data})
+const block=(reason,message,data={})=>({status:'blocked',reason,message,data})
+const ask=(field,message,choices,data={})=>({status:choices?.length?'needs_selection':'needs_input',field,message,choices,data})
+const stage=(message,data,apply,continuation)=>({message,data,apply,continuation})
+const describe=intent=>{
+  const entry=catalog.get(intent)
+  if(!entry)return block('unknown_intent','请使用 discover 列出的意图。')
+  return done({intent,tool:'viawisp_'+entry.tool,input:z.toJSONSchema(entry.schema,{io:'input',unrepresentable:'any'})},
+    '仅提供所列字段。写操作需要预览和授权。')
+}
+function normalized(value){
+  const {status,outcome,reason,data,next:step}=value
+  if(outcome==='pending')return {status:'running',message:step.message,data}
+  if(status==='done')return done(data,step.message)
+  if(status==='input')return ask(step.field,step.message,step.choices,data)
+  if(status==='ready')throw Error('unexpected_plan')
+  if(reason==='publication_unverified')return {status:data.can_undo?'recoverable':'failed',reason,message:step.message,data}
+  if(reason==='unverified'||data?.receipt)return {status:'recoverable',reason,message:step.message,data}
+  return block(reason??outcome,step.message,data)
+}
+function summary(intent,input,result){
+  const p=result.data?.preview??result.data??{}
+  const target=p.target??input
+  const ssh=target.ssh??target.service_ssh??p.service_ssh
+  const details=[result.data?.action,result.data?.service,target.domain,ssh&&[ssh.user,ssh.host,ssh.port,ssh.sudo?'sudo':''].filter(Boolean).join(' '),
+    p.id,p.client,input.id,input.subscription_name,input.subscription_id,input.connection_id,input.router_id,input.kind,input.mode,input.layout,input.method,input.values?.profile,input.values?.version,
+    p.backup,p.role,p.days,p.version,p.target_digest?.slice(0,12),p.inspect?.active_version,p.inspect?.active_digest?.slice(0,12),
+    p.source_name,p.source_id,p.changed?.join(','),p.affected_names?.join(',')].filter(Boolean)
+  if(input.seconds)details.push(input.seconds+' 秒')
+  for(const k of ['report_choices','download_probe','video_probe','verified'])
+    if(input[k]!==undefined)details.push(k+'='+input[k])
+  return [intent,...details,result.message].join(' · ').replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/https?:\/\/[^\s/]+\/\S+/g,'[地址已隐藏]')
+}
+function needsTrusted(intent,preview,input){
+  return /^(auth\.|server\.|client\.|router\.|.*\.remove$|subscription\.(rollback|unbind|bind)$|undo$)/.test(intent) ||
+    Boolean(preview?.clears_device_history||preview?.replaces||intent==='device.enable'||intent==='subscription.edit'&&input.values.paused!==undefined)
+}
+const errors={
+  host_key_changed:'主机密钥已变化，请先核对身份。禁止自动配对。',
+  instance_mismatch:'无法核实 SSH 与 HTTPS 是同一实例，未确认变更。',
+  binding_mismatch:'本机部署关联已变化，请先核对目标。',
+  authentication_failed:'请核实目标权限，未自动配对。',
+  unknown_host_key:'需要本人核对主机指纹，先预览 server.pair。'
+}
+const errorResult=e=>Object.hasOwn(errors,e?.message)?block(e.message,errors[e.message]):
+  block('unavailable','无法核实环境、权限或操作结果。请查询当前状态，不要重复执行。')
+
+export function workflows({run,services,clock=Date.now,store=journal(undefined,clock),
+  manager=management({run,services,mode:'workflow',clock}),router=taskManager({run}),authorize}){
+  const plans=new Map(), questions=new Map(), active=new Set()
+  function save(map,id,value){
+    for(const [k,v] of map)if(v.expires<=clock())map.delete(k)
+    if(map.size>=80)map.delete(map.keys().next().value)
+    map.set(id,value)
+  }
+  async function dispatch(tool,args,signal,notify){
+    const call=async (command,requestSignal=signal)=>{
+      const result=await run(command.split(' '),{},requestSignal)
+      if(result.isError||!result.structuredContent?.result)throw Error('unavailable')
+      return result.structuredContent.result
+    }
+    const service=async(name,input,requestSignal=signal)=>{
+      const reply=await services.get(name)(input,requestSignal,notify)
+      if(name==='identity')return key.parse(reply)
+      if(reply.isError||!reply.structuredContent?.result)throw Error('unverified')
+      return reply.structuredContent.result
+    }
+    if(tool==='discover'){
+      if(args.intent)return describe(args.intent)
+      const env=normalized(await manager('discover',{environment:true,local_only:args.local_only},signal))
+      env.data.protocol=2
+      env.data.intents=Object.fromEntries(['status','diagnose','plan','recover'].map(k=>[k,list(k)]))
+      env.data.confirmation=authorize?'client':'terminal_for_high_risk'
+      return env
+    }
+    const auth=await call('auth status')
+    const origin=digestAuth(auth)
+    const id=args.workflow_id
+    const poll=id=>next('status',{workflow_id:id})
+    function finish(row,result){
+      const backup=result.data?.result?.backup
+      const updated={...row,status:result.status,...(/^[a-f0-9]{24}$/.test(backup)?{backup}:{})}
+      if(!['succeeded','running','blocked','failed','recoverable'].includes(updated.status))updated.status='recoverable'
+      if(result.status==='recoverable'&&result.data?.can_undo&&row.receipt)
+        result.next=next('recover',{intent:'undo',input:{id:row.receipt}})
+      store.finish(updated)
+      return {...result,workflow_id:row.workflow_id,intent:row.intent,...(row.receipt&&{receipt:row.receipt}),
+        ...(result.status==='running'&&{next:poll(row.workflow_id)})}
+    }
+    if(tool==='status'&&Object.keys(args).length===0){
+      const rows=store.list().filter(r=>r.origin===origin).slice(0,30).map(({origin,...r})=>r)
+      return done({workflows:rows},'本机最近 24 小时的执行记录。使用原编号查询回执。')
+    }
+    if(id&&['execute','status'].includes(tool)&&!(tool==='status'&&questions.has(id))){
+      if(args.input||args.intent)return block('invalid_request','按编号查询时不要传意图或参数。')
+      if(active.has(id))return {status:'running',workflow_id:id,message:'正在处理原任务。',next:poll(id)}
+      const row=store.get(id)
+      if(row){
+        if(row.origin!==origin)return block('context_changed','请切回原实例并核对权限。')
+        if(row.receipt&&['running','recoverable'].includes(row.status)){
+          const value=await manager('status',{task:{action:'receipt',id:row.receipt}},signal)
+          if(value.status!=='blocked'||value.reason==='publication_unverified')return finish(row,normalized(value))
+        }
+        const status=row.status==='running'?'recoverable':row.status
+        return {status,workflow_id:id,intent:row.intent,receipt:row.receipt,backup:row.backup,
+          message:status==='succeeded'?'原任务已核验，未重复执行。':'已找到原执行记录，请核对回执或目标状态，禁止重放。'}
+      }
+      const plan=plans.get(id)
+      if(!plan||plan.expires<=clock()||plan.origin!==origin){
+        plans.delete(id)
+        return block('expired','预览已失效或实例已变化，请重新预览。')
+      }
+      if(tool==='status')return plan.public
+      active.add(id)
+      try{
+        if(plan.trusted){
+          if(authorize){
+            // A cancelled or broken client prompt must also consume this preview.
+            plans.delete(id)
+            if(!await authorize(plan.prompt,signal)){
+              return block('declined','未获批准，计划已取消。')
+            }
+          }else if(!store.consume(id,plan.binding))return plan.public
+        }
+        plans.delete(id)
+        const current=await manager('discover',{environment:true,local_only:true},signal)
+        if(current.status!=='done'||current.data.restart_required||plan.expires<=clock()||signal?.aborted||
+          digestAuth(await call('auth status'))!==origin)return block('expired','授权、实例或插件已变化，请重新预览。')
+        const row={workflow_id:id,intent:plan.intent,origin,at:clock(),status:'running',receipt:plan.receipt}
+        store.start(row)
+        try{
+          const value=await plan.apply(signal,notify)
+          if(value.status==='succeeded'){
+            // A verified connection changes the very scope used to look up its receipt.
+            if(['auth.migrate','server.connect','server.setup'].includes(plan.intent))
+              row.origin=digestAuth(await call('auth status'))
+            const follow=plan.follow?.(value)??plan.continuation
+            if(follow)value.next=next('plan',follow)
+          }
+          return finish(row,value)
+        }catch{
+          return finish(row,{status:'recoverable',reason:'interrupted',message:'执行结果未确认。请按编号查回执或核对实例，勿重复发起。'})
+        }
+      }finally{active.delete(id)}
+    }
+    let {intent,input={}}=args
+    if(id){
+      const prior=questions.get(id)
+      if(!prior||prior.origin!==origin||prior.tool!==tool||prior.expires<=clock()||intent)
+        return block('expired','补充信息请求已失效，请重新预览。')
+      intent=prior.intent
+      const changed=Object.keys(input).filter(k=>k!==prior.field && Object.hasOwn(prior.input,k) &&
+        digest(prior.input[k])!==digest(input[k]))
+      if(changed.length)return block('context_changed','补充信息不得覆盖其他参数，请重新预览。')
+      input={...prior.input,...input}
+      if(['id','subscription_id'].includes(prior.field)&&input[prior.field])delete input.subscription_name
+      questions.delete(id)
+    }
+    const entry=catalog.get(intent)
+    if(!entry||!(entry.tool===tool||tool==='diagnose'&&entry.tool==='status'&&!intent.startsWith('router.')))
+      return block('wrong_intent','请按 discover 列表选择对应工具和意图。')
+    const parsed=entry.schema.safeParse(input)
+    if(!parsed.success){
+      const fields=parsed.error.issues.map(i=>i.path.join('.')||'input')
+      return {status:'needs_input',message:'请按意图格式补充或更正字段，不要传入密钥或原始地址。',fields,
+        data:describe(intent).data,next:next('discover',{intent})}
+    }
+    input=parsed.data
+    if(auth.migration_pending && !['auth.migrate','server.pair'].includes(intent))
+      return block('migration_required','请单独预览 auth.migrate，先核实原服务。')
+    const write=tool==='plan'||tool==='recover'
+    const scope=digest([origin,intent,input])
+    if(write){
+      for(const plan of plans.values())if(plan.scope===scope&&plan.expires>clock())return plan.public
+      const local=await manager('discover',{environment:true,local_only:true},signal)
+      if(local.status!=='done'||local.data.restart_required)return block('restart_required','请检查本机插件并重启 Agent。')
+    }
+    const ctx={auth,call,service,block,ask,done,stage,
+      readRouter:async(name,data)=>normalized(await router(name,data,signal,notify)),
+      manage:async task=>{
+        const value=await manager(tool,{task},signal,notify)
+        if(value.status!=='ready')return normalized(value)
+        const {revision}=value.next.arguments
+        return {...stage(value.next.message,value.data,async(s,n)=>normalized(
+          await manager('execute',{revision,confirm:true},s,n))),receipt:manager.receipt(revision)}
+      },
+      router:async(goal,params)=>{
+        const value=await router(tool,{goal,...params},signal,notify)
+        if(value.status!=='ready')return normalized(value)
+        const args=value.next.arguments
+        if(args.goal!==goal||!args.revision)throw Error('unverified')
+        return stage(value.next.message,value.data,async(s,n)=>normalized(
+          await router('execute',{...args,confirm:true},s,n)))
+      }}
+    const result=await entry.handler(ctx,input)
+    if(!result.apply){
+      if(result.field==='domain'&&intent.startsWith('router.')){
+        result.next=next('plan',{intent:'server.connect',input:{}})
+        return result
+      }
+      if(result.status==='recoverable'&&result.data?.can_undo&&result.data.receipt)
+        result.next=next('recover',{intent:'undo',input:{id:result.data.receipt}})
+      if(result.status==='running'&&['receipt','job'].includes(intent))result.next=next('status',{intent,input})
+      if(result.reason==='link_required'||result.field==='ssh'&&intent.startsWith('router.')&&
+        !['router.setup','router.link','router.diagnose'].includes(intent)){
+        result.next=next('plan',{intent:'router.link',input:{}})
+        return result
+      }
+      if(result.field && tool==='diagnose')result.next=next('diagnose',{intent,input})
+      if(result.field&&tool!=='diagnose'){
+        const workflow_id=nonce()
+        save(questions,workflow_id,{intent,input,tool,origin,expires:clock()+300000,field:result.field})
+        result.workflow_id=workflow_id
+        result.next=next(tool,{workflow_id,input:{}})
+      }
+      return result
+    }
+    if(!write)throw Error('unverified')
+    if(digestAuth(await call('auth status'))!==origin)return block('context_changed','当前实例已变化，请重新预览。')
+    for(const plan of plans.values())if(plan.scope===scope&&plan.expires>clock())return plan.public
+    const workflow_id=nonce(),trusted=needsTrusted(intent,result.data.preview,input)
+    const expires=Math.min(clock()+300000,(result.data.expires??Infinity)*1000)
+    const prompt=summary(intent,input,result)
+    const binding=digest([workflow_id,scope,result.data,expires])
+    const view={status:'needs_confirmation',intent,workflow_id,expires:Math.floor(expires/1000),
+      message:result.message,data:result.data,next:next('execute',{workflow_id,confirm:true})}
+    if(trusted&&authorize)view.approval={message:'执行时由客户端向本人确认此计划。'}
+    if(trusted&&!authorize){
+      store.challenge(workflow_id,{prompt,binding,expires})
+      view.approval={command:'viawisp approve '+workflow_id,message:'请本人在本机终端核对本次计划。Agent 不得代为批准。'}
+    }
+    save(plans,workflow_id,{...result,scope,origin,intent,trusted,prompt,binding,expires,public:view})
+    return view
+  }
+  return async (tool,args,signal,notify)=>{
+    try{
+      const parsed=schemas[tool].safeParse(args)
+      const result=parsed.success?await dispatch(tool,parsed.data,signal,notify):block('invalid_request','参数不符合此工具的输入格式。')
+      return {protocol:2,...result}
+    }catch(error){return {protocol:2,...errorResult(error)}}
+  }
+}
+function digestAuth(auth){return digest([auth.url,auth.admin,auth.v1,auth.migration_pending])}
+
+export function registerWorkflows(server,run,services){
+  let dispatch
+  for(const [name,[,description]] of Object.entries(tools)){
+    server.registerTool('viawisp_'+name,{description,inputSchema:schemas[name],outputSchema,
+      annotations:{readOnlyHint:name!=='execute',destructiveHint:name==='execute'}},
+    async(args,{signal,_meta,sendNotification})=>{
+      if(!dispatch){
+        const cap=server.server.getClientCapabilities()?.elicitation
+        const authorize=cap&&(cap.form||!Object.keys(cap).length)?async(message,signal)=>{
+          const reply=await server.server.elicitInput({message,requestedSchema:{type:'object',
+            properties:{approve:{type:'boolean',title:'同意此计划',default:false}},required:['approve']}},{signal})
+          return reply.action==='accept'&&reply.content?.approve===true
+        }:undefined
+        dispatch=workflows({run,services,authorize})
+      }
+      let progress=0
+      const notify=message=>_meta?.progressToken===undefined?undefined:sendNotification({
+        method:'notifications/progress',params:{progressToken:_meta.progressToken,progress:++progress,message}}).catch(()=>{})
+      const result=await dispatch(name,args,signal,notify)
+      return {structuredContent:{result},content:[{type:'text',text:JSON.stringify(result)}],isError:['blocked','failed'].includes(result.status)}
+    })
+  }
+}

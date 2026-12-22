@@ -108,10 +108,19 @@ function normalize(goal,value,executing=false) {
   return stop(goal,'invalid_transition','未能验证任务状态，停止操作并复查原目标。')
 }
 
-function validParameters(goal,args) {
-  const allow=goal==='collection'?['router_id','mode','seconds','report_choices','video_probe','download_probe']:goal==='link' ? Object.keys(link) : goal==='connect'?Object.keys(service):priorityGoals.includes(goal)?['router_id','kind',...(goal==='prioritize'?['verified','layout']:[])]:
+function allowed(goal) {
+  return goal==='collection'?['router_id','mode','seconds','report_choices','video_probe','download_probe']:goal==='link' ? Object.keys(link) : goal==='connect'?Object.keys(service):priorityGoals.includes(goal)?['router_id','kind',...(goal==='prioritize'?['verified','layout']:[])]:
     ['connection_id',...({prepare:['options'], test:['kind','videos'], enable:['kind','verified'],
       pause:['kind'],rollback:['kind']}[goal]??[])]
+}
+export const routerSchemas = Object.fromEntries([...changes,...select,...undo].map(goal=>{
+  const schema=undo.includes(goal)?inputs.recover:inputs.plan
+  return [goal,z.strictObject(Object.fromEntries(allowed(goal).map(k=>[k,schema[k]])))]
+}))
+export const routerQueries={status:z.strictObject(inputs.status),diagnose:z.strictObject(inputs.diagnose),
+  discover:z.strictObject(inputs.discover)}
+function validParameters(goal,args) {
+  const allow=allowed(goal)
   return Object.keys(args).every(k=>args[k]===undefined || allow.includes(k)) &&
     (!args.layout || !args.kind && !args.verified) && (!args.verified || args.kind==='ps5') && (!args.videos || args.kind==='youtube')
 }

@@ -17,7 +17,7 @@ CREATE TABLE IF NOT EXISTS task_receipts(
 
 
 class Change(Model):
-    action: Literal["source.import", "source.remove", "profile.create", "profile.patch",
+    action: Literal["source.add", "source.detach", "source.import", "source.remove", "profile.create", "profile.patch",
                     "profile.remove", "monitor.patch", "subscription.create", "subscription.edit",
                     "subscription.refresh", "subscription.bind", "subscription.unbind",
                     "subscription.remove", "subscription.rollback", "undo"]
@@ -120,11 +120,13 @@ def prepare(store, db, change, imports, now):
                         db.execute(f"DELETE FROM {kind}_checks WHERE sid IN (SELECT sid FROM bindings WHERE pid=?)", (pid,))
                 else:
                     api["remove_profile"](pid)
+                if saved.get("added_source"):
+                    api["remove"](saved["added_source"])
             elif "edit" in saved:
                 api["edit"](saved["id"], Edit(**saved["edit"]))
             db.execute("UPDATE task_receipts SET undo=NULL WHERE id=?", (target,))
             return enqueue(db, "refresh", saved["id"], sid) if sid else {}
-    elif action.startswith("source."):
+    elif action in ("source.import", "source.remove"):
         previous = sources.get(target)
         using = [p for p, spec in profiles.items() if target in spec["sources"]]
         view.update(before=previous and previous[0], profiles=using,
@@ -145,9 +147,9 @@ def prepare(store, db, change, imports, now):
             check(not fields and previous and not using, "missing_or_in_use")
             def perform(api):
                 return api["remove"](target)
-    elif action.startswith(("profile.", "monitor.")):
+    elif action.startswith(("profile.", "monitor.")) or action in ("source.add", "source.detach"):
         create = action == "profile.create"
-        if action in ("profile.patch", "monitor.patch"):
+        if action in ("profile.patch", "monitor.patch", "source.add", "source.detach"):
             sid = target
             check(sid in subs and subs[sid]["pid"], "binding_required")
             pid = subs[sid]["pid"]
@@ -168,6 +170,34 @@ def prepare(store, db, change, imports, now):
             check(fields and "id" not in fields)
             if action == "monitor.patch":
                 check(fields.keys() <= {"ai_monitor", "auto_monitor", "auto_monitor_ms"})
+            # Bind the import, fork (if shared), refresh and inverse to one approval.
+            addition = None
+            if action in ("source.add", "source.detach"):
+                source_id = fields.get("source_id")
+                check(isinstance(source_id, str))
+                members = list(old["sources"])
+                if action == "source.detach":
+                    check(fields.keys() == {"source_id"} and source_id in members, "unknown_source")
+                    check(len(members) > 1, "last_source")
+                    members.remove(source_id)
+                else:
+                    check(source_id not in members, "already_attached")
+                    if "handle" in fields:
+                        check(fields.keys() == {"source_id", "name", "handle"} and isinstance(fields["handle"], str))
+                        check(source_id not in sources, "source_conflict")
+                        item = imports.get(fields["handle"])
+                        check(item and now < item[0], "private_input_expired")
+                        addition = Source(id=source_id, name=fields["name"], url=store.cipher.decrypt(item[1]).decode())
+                        check(not any(row[0] == addition.name for row in sources.values()), "name_conflict")
+                        check(not any(store.cipher.decrypt(row[0]).decode() == addition.url
+                                      for row in db.execute("SELECT secret FROM sources")), "duplicate_source")
+                        undo["added_source"] = source_id
+                    else:
+                        check(fields.keys() == {"source_id"} and source_id in sources, "unknown_source")
+                    members.append(source_id)
+                view.update(source_id=source_id, source_name=addition.name if addition else sources[source_id][0],
+                            importing=bool(addition))
+                fields = dict(sources=members)
             spec = {**(old or {}), **fields, "id": pid}
             if old and isinstance(fields.get("ranking"), dict):
                 spec["ranking"] = {**old.get("ranking", {}), **fields["ranking"]}
@@ -182,12 +212,14 @@ def prepare(store, db, change, imports, now):
                 spec["id"] = undo["clone"] = clone
             profile = Profile.model_validate(spec)
             spec = profile.model_dump(exclude_none=True)
-            check(all(i in sources for i in spec["sources"]), "unknown_source")
+            check(all(i in sources or (addition and i == addition.id) for i in spec["sources"]), "unknown_source")
             validate(spec)
             changed = [k for k in sorted(set(old or {}) | set(spec)) if (old or {}).get(k) != spec.get(k)]
             view.update(after=visible(spec), changed=changed, clone=undo.get("clone"), refresh=bool(sid),
                         groups=[g["name"] for g in spec.get("groups", [])])
             def perform(api):
+                if addition:
+                    api["source"](addition.id, addition)
                 next_due = due if old and old["interval_hours"] == profile.interval_hours else now + profile.interval_hours * 3600
                 db.execute("""INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
                               spec=excluded.spec,due=excluded.due""", (profile.id, json.dumps(spec), next_due))
@@ -268,7 +300,9 @@ def verify(db, change, view, after, result):
         valid = target not in sources
     elif action == "profile.remove":
         valid = target not in profiles
-    elif action in ("profile.create", "profile.patch", "monitor.patch"):
+    elif action in ("profile.create", "profile.patch", "monitor.patch", "source.add", "source.detach"):
+        if action in ("source.add", "source.detach"):
+            check(view["source_id"] in sources, "unverified")
         pid = view["after"]["id"]
         valid = visible(profiles[pid]) == view["after"] and (
             action == "profile.create" or subs[target]["pid"] == pid)
@@ -334,7 +368,7 @@ def install(app, base, private, store, api):
             db.execute("BEGIN")
             view, guard, _, _ = build(db, change, now)
         expires = now + 300
-        if change.action == "source.import":
+        if change.action in ("source.import", "source.add") and "handle" in change.values:
             with lock:
                 item = imports.get(change.values["handle"])
                 check(item and item[0] > time.time(), "private_input_expired")
@@ -362,10 +396,20 @@ def install(app, base, private, store, api):
             job = result.get("job")
             db.execute("DELETE FROM task_receipts WHERE created<=?", (now - 86400,))
             db.execute("INSERT INTO task_receipts VALUES(?,?,?,?,?)", (nonce, now, data.change.action, job, inverse))
-        if data.change.action == "source.import":
+        if data.change.action in ("source.import", "source.add") and "handle" in data.change.values:
             with lock:
                 imports.pop(data.change.values["handle"], None)
         return receipt(nonce)
+
+    @app.get(base + "/tasks/receipts", dependencies=private)
+    def recent_receipts():
+        # Never return the inverse, configuration or private import handle.
+        with store.transaction(False) as db:
+            return [dict(row) for row in db.execute("""
+                SELECT r.id AS receipt,r.action,r.created,r.job,
+                       CASE WHEN r.job IS NULL THEN 'done' ELSE COALESCE(j.state,'unknown') END AS state
+                FROM task_receipts r LEFT JOIN jobs j ON j.id=r.job
+                WHERE r.created>? ORDER BY r.created DESC,r.rowid DESC LIMIT 50""", (int(time.time())-86400,))]
 
     @app.get(base + "/tasks/receipts/{identifier}", dependencies=private)
     def receipt(identifier: Id):

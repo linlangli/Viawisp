@@ -12,7 +12,7 @@ try {
     throw Error()
   }
   await client.connect(new StdioClientTransport({
-    command:process.execPath, args:[fileURLToPath(new URL('./mcp.mjs',import.meta.url))], stderr:'ignore',
+    command:process.execPath, args:[fileURLToPath(new URL('../bin/viawisp',import.meta.url)),'mcp','--full'], stderr:'ignore',
     env:process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK:process.env.SSH_AUTH_SOCK } : {}
   }))
   const reply = await client.callTool({ name, arguments:args }, undefined, {

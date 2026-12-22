@@ -198,6 +198,9 @@ module PilotSetup
     puts
     puts style('  下一步 · 用 Agent 管理 Viawisp', '1')
     puts '  重启已接入的 Codex 或 Claude Code，打开新会话。'
+    puts '  默认使用六个工作流工具。让 Agent 先检查环境、预览影响，再按提示授权。'
+    puts '  高风险操作请本人核对客户端弹窗，或按提示在本机运行 viawisp approve 编号。'
+    puts '  中途断开可说「查 Viawisp 最近任务和回执，不要重新执行」。'
     case action
     when :router
       return router_guide
@@ -348,7 +351,7 @@ module PilotSetup
     notice = current ? '发现版本差异，可将服务端同步到本机包版本。' : '旧服务未提供版本指纹，无法判断版本新旧。'
     puts "  #{notice}" unless current == digest
     unless ssh
-      return puts '  尚未关联部署主机，未执行更新。请让 Agent 通过 Viawisp MCP 的 server_connect 关联已有实例。'
+      return puts '  尚未关联部署主机，未执行更新。请让 Agent 通过 Viawisp MCP 的 server.connect 关联已有实例。'
     end
     puts "  正在核对 #{origin.host} 的 SSH 主机和 HTTPS 实例…"
     target = {domain: origin.host, ssh: ssh}

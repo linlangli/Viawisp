@@ -894,6 +894,11 @@ class PilotRemote < PilotMenu
            end
     return stage_private_source if [resource, action] == ['source', 'stage']
     result = case [resource, action]
+             when ['server', 'binding']
+               origin = publishing_origin(publishing_settings.fetch('url'))
+               path = deployment_path(origin)
+               saved = File.file?(path) ? JSON.parse(File.read(path)).slice('ssh', 'instance') : {}
+               saved.merge('domain' => origin.host)
              when ['server', 'clients'] then remote_mcp(action, data)
              when ['server', 'task_plan'], ['server', 'task_execute']
                settings = publishing_settings
@@ -901,6 +906,7 @@ class PilotRemote < PilotMenu
                raise '目标已变更。' unless data['origin'] == origin.to_s
                route = "tasks/#{action.delete_prefix('task_')}"
                server_request(origin, client_token(origin, settings, route), 'POST', route: route, payload: data.fetch('body'))
+             when ['server', 'receipts'] then v2('GET', 'tasks/receipts')
              when ['server', 'receipt'] then v2('GET', "tasks/receipts/#{identifier(id)}")
              when ['capability', 'catalog'], ['capability', 'scenes'], ['capability', 'scene'],
                   ['capability', 'list'], ['capability', 'describe']

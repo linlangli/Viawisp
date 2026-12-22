@@ -123,7 +123,7 @@ import assert from 'node:assert/strict'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 const client=new Client({name:'router-test',version:'1'})
-await client.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp'],env:process.env,stderr:'ignore'}))
+await client.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp','--full'],env:process.env,stderr:'ignore'}))
 const steps=[]
 async function call(name,args={}) {
   const r=await client.callTool({name,arguments:args},undefined,{onprogress:p=>steps.push(p.message)})
@@ -135,6 +135,30 @@ async function call(name,args={}) {
 const confirm=plan=>call(plan.next.tool,{...plan.next.arguments,confirm:true})
 try {
   assert.ok((await call('auth_migrate')).admin)
+  const workflow=new Client({name:'workflow-test',version:'1'})
+  await workflow.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp'],env:process.env,stderr:'ignore'}))
+  try {
+    assert.equal((await workflow.listTools()).tools.length,6)
+    const invoke=async(name,args={})=>{
+      const r=await workflow.callTool({name:'viawisp_'+name,arguments:args})
+      const result=r.structuredContent?.result
+      assert.ok(result && !r.isError,name+' '+(result?.reason??'error'))
+      assert.equal(result.protocol,2)
+      return result
+    }
+    const inventory=await invoke('discover')
+    assert.equal(inventory.data.server.source_workflows,true)
+    const item=inventory.data.subscriptions[0]
+    for(const name of ['workflow-rename',item.name]){
+      const preview=await invoke('plan',{intent:'subscription.edit',input:{id:item.id,values:{name}}})
+      assert.equal(preview.status,'needs_confirmation')
+      const executed=await invoke('execute',preview.next.arguments)
+      assert.equal(executed.status,'succeeded')
+      assert.equal((await invoke('status',{workflow_id:executed.workflow_id})).status,'succeeded')
+      assert.equal((await invoke('status',{intent:'receipts'})).data.receipts[0].receipt,executed.receipt)
+      assert.equal((await invoke('status',{intent:'subscription',input:{id:item.id}})).data.subscription.name,name)
+    }
+  } finally {await workflow.close()}
   const environment=(await call('viawisp_discover',{environment:true})).data
   assert.equal(environment.server_check,'compatible')
   assert.equal(environment.restart_required,false)
@@ -193,7 +217,7 @@ try {
   assert.equal(scenes.scenes[0].suggested,2)
   assert.equal(scenes.scenes[0].ranking[0].packets,300)
   const second=new Client({name:'fresh-controller',version:'1'})
-  await second.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp'],
+  await second.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp','--full'],
     env:{...process.env, HOME:process.env.HOME+'/second'},stderr:'ignore'}))
   try {
     const other=async(name,args={})=>(await second.callTool({name,arguments:args})).structuredContent.result
@@ -387,6 +411,8 @@ def check(folder):
     assert (package / "skills/viawisp/references/router.md").exists()
     assert (package / "skills/viawisp/references/routing.md").exists()
     assert (package / "skills/viawisp/references/tasks.md").exists()
+    for file in ("workflow.mjs", "workflow-server.mjs", "workflow-state.mjs"):
+        assert (package / "agent" / file).exists()
     assert (package / "agent/tasks.mjs").exists()
     assert (package / "agent/management.mjs").exists()
     assert (package / "server/changes.py").exists()

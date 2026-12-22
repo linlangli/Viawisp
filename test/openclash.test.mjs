@@ -291,7 +291,7 @@ test('fresh Agent can onboard from next.arguments alone, recheck after restart, 
   async function start() {
     const client = new Client({name:'fixture', version:'1'})
     await client.connect(new StdioClientTransport({
-      command: fileURLToPath(new URL('../bin/viawisp', import.meta.url)), args:['mcp'], stderr:'ignore',
+      command: fileURLToPath(new URL('../bin/viawisp', import.meta.url)), args:['mcp','--full'], stderr:'ignore',
       env:{ HOME:home, PATH:home + ':' + process.env.PATH, RUBYOPT:'-r./test/keychain_stub' }
     }))
     t.after(() => client.close())

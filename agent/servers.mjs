@@ -59,9 +59,9 @@ function response(value, isError = false) {
 
 export function registerServers(server, run, services = new Map()) {
   function register(action, description, fields, handler, prefix = 'server') {
-    if (prefix === 'server') {
+    if (['server','ssh','dns','proxy'].includes(prefix)) {
       const schema = z.strictObject(fields)
-      services.set('server_' + action, (args, signal, notify) => handler(schema.parse(args), signal, notify))
+      services.set(prefix + '_' + action, (args, signal, notify) => handler(schema.parse(args), signal, notify))
     }
     if (!server) return
     server.registerTool(prefix + '_' + action, {
@@ -112,6 +112,15 @@ export function registerServers(server, run, services = new Map()) {
   registerCollector({ register, response, run })
   registerRouter({ register, response, run })
 
+  // Internal only. Bind upgrades to the same authenticated SSH and HTTPS instance.
+  services.set('identity',async (args,signal)=>{
+    const input=z.strictObject(target).parse(args)
+    const state=await remote('verify',input,signal)
+    const instance=z.string().regex(/^[a-f0-9]{32}$/).parse(state.instance)
+    if (state.missing?.length!==0 || !(await checkGateway(input.domain,instance,signal)).verified)
+      throw Error('instance_mismatch')
+    return instance
+  })
   register('verify', '核对运行组件、HTTPS 证书、实例身份与管理接口', target, async (args, signal) => {
     const state = z.object({ instance: z.string().regex(/^[a-f0-9]{32}$/),
       missing: z.array(z.enum(['api','gateway','worker','scheduler'])) }).parse(await remote('verify', args, signal))
