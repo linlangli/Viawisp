@@ -6,7 +6,7 @@ import { mkdtempSync, rmSync, readFileSync, writeFileSync, statSync, existsSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openClashWorkflow } from '../agent/openclash-setup.mjs'
-import { routerManager } from '../agent/openclash-router.mjs'
+import { routerManager, routerScript } from '../agent/openclash-router.mjs'
 import { history } from '../agent/openclash-history.mjs'
 import { taskManager } from '../agent/tasks.mjs'
 
@@ -63,6 +63,10 @@ async function fixture(t) {
   }
   const remote=async (target,op,input)=>{
     if (op==='probe') return state.probe
+    if (op==='link-check') {
+      assert.equal(input,state.probe.substring(8)+'\n'+service+'\n')
+      return state.link
+    }
     if (op==='recover' && state.recover) {
       const [owner,prior,digest,body]=input.toString().split('\n',4)
       assert.ok(state.probe.endsWith(' '+owner))
@@ -282,6 +286,20 @@ esac
   assert.equal(statSync(join(home,'dir/config.json')).mode & 0o777,0o600)
   assert.deepEqual(readFileSync(join(home,'dir/collector')),artifact)
   assert.equal(invoke('probe').stdout.trim(),'running test-owner')
+  writeFileSync(join(home,'curl'),`#!/bin/sh
+case "$*" in
+  *"https://service.example/.well-known/viawisp") ;;
+  *) exit 2 ;;
+esac
+if [ "$2" = -4 ]; then echo '200 0.1 0.2 0.3 192.0.2.1'; exit 0; fi
+echo '000 0.002 0.004 0.000 198.18.0.1'
+exit 28
+`,{mode:0o700})
+  const link='test-owner\nhttps://service.example\n'
+  const checked=invoke('link-check',link)
+  assert.equal(checked.status,0,checked.stderr)
+  assert.equal(checked.stdout.trim(),'tls_timeout 000 benchmark\nok 200 ipv4')
+  assert.notEqual(invoke('link-check',link.replace('test-owner','other')).status,0)
   const recovery=Buffer.from('#!/bin/sh\n[ "$1" = recover ] || exit 1\ncat\n')
   const header='test-owner\n'+sha(artifact)+'\n'+sha(recovery)+'\n{"action":"status"}\n'
   assert.equal(invoke('recover',Buffer.concat([Buffer.from(header),recovery])).stdout.trim(),'{"action":"status"}')
@@ -392,4 +410,31 @@ test('upgrade binds legacy passive marker, rejects changes, preserves it on roll
   f.stale=false
   assert.equal((await apply()).status,'upgraded')
   assert.ok(f.probe.startsWith('running '))
+})
+
+test('router HTTPS diagnosis uses only the installed service and rejects raw output', async t=>{
+  const f=await fixture(t)
+  const input={...f.idArgs,check_service:true}
+  const check=()=>f.task('diagnose',input)
+  assert.equal((await check()).reason,'collector_required')
+  const plan=await f.manager.request('plan',f.idArgs)
+  await f.manager.request('apply',{...plan.next.arguments,confirm:true})
+  f.link='connect_timeout 000 unknown\nok 200 ipv4'
+  const result=await check()
+  assert.equal(result.data.stage,'connect_timeout')
+  assert.equal(result.data.ipv4.stage,'ok')
+  f.link='ok 200 ipv4'
+  assert.equal((await check()).data.verified,true)
+  f.link='raw key material'
+  assert.equal((await check()).reason,'unverified')
+})
+
+test('router commands fit small SSH servers and contain valid shell syntax',()=>{
+  for (const op of ['probe','resources','link-check','install','remove','policy','recover','upgrade','commit-upgrade','undo-upgrade']) {
+    const cmd=routerScript(op)
+    assert.ok(Buffer.byteLength(cmd)<8192)
+    const syntax=spawnSync('sh',['-c',cmd.replace(/^sh -c /,'sh -n -c ')])
+    assert.equal(syntax.status,0,op)
+  }
+  assert.throws(()=>routerScript('other'))
 })

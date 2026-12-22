@@ -61,7 +61,7 @@
 | `profile` | `id? string` |
 | `receipt` | `id string` |
 | `receipts` | `{}` |
-| `router.diagnose` | `connection_id? string, ssh? {host string, user? string, port? integer, host_key_alias? string}, router_id? string` |
+| `router.diagnose` | `connection_id? string, ssh? {host string, user? string, port? integer, host_key_alias? string}, router_id? string, check_service? boolean` |
 | `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string` |

@@ -15,6 +15,8 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 用户要求观察或恢复纯观察时，先用 `viawisp_status` 的 `router.status` 查询 view=collection 和 view=scenes。标准采集且无临时分流时无需写操作。云端 phase=passive 且 observation.windows 大于零表示已取得完整业务窗口。仅延迟或暂停时说明当前模式，改回 standard 须单独预览 router.collection 并说明既有专项任务可能恢复。若有固定出口、实测或自动切换，先报告状态，不能代为移除。旧设备不支持时先核实采集器版本，升级需另行授权。
 
+心跳离线时可用 viawisp_diagnose 的 router.diagnose，传已有 connection_id 和 check_service=true。仅从软路由访问已绑定实例的公开 HTTPS 入口，不传令牌。区分 DNS、连接、超时、TLS、HTTP 失败和缺少 curl。默认连接失败时会单独复测 IPv4。benchmark 表示连接地址属于 198.18.0.0/15，可能使用 Fake-IP，不能据此断言故障原因。入口可达不能证明上报成功。
+
 ## 本机工作流
 
 1. 支持 request 时，先用 `viawisp_discover({"request":"验证订阅下载"})` 传简短目标，保留用户排除项，去掉链接、凭证和私密编号。按 candidates 和原话核对范围。推荐不会授权操作。无匹配或需要完整环境时用 `viawisp_discover({})`。只查格式时传 `{"intent":"server.upgrade"}`。按需查[自动生成的参数表](references/intents.md)和[示例](references/management.md#意图工作流)。指定名称或 ID 必须原样传入。未指定时可省略唯一目标，有歧义请用户选择。

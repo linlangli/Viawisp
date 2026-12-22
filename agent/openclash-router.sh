@@ -163,6 +163,36 @@ resources)
     done
     exit 1
     ;;
+link-check)
+    IFS= read -r owner
+    IFS= read -r origin
+    owned && [ "$(cat "$dir/owner")" = "$owner" ] && running || exit 1
+    command -v curl >/dev/null || { echo "unsupported 000 unknown"; exit 0; }
+    check() {
+        rc=0
+        report=$(curl -q "$@" --noproxy '*' --proto '=https' --connect-timeout 5 --max-time 8 -s -o /dev/null -w '%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{remote_ip}' "$origin/.well-known/viawisp" 2>/dev/null) || rc=$?
+        set -f
+        set -- $report
+        code=${1:-000}
+        case "$rc" in
+            0) if [ "$code" = 200 ]; then stage=ok; else stage=http; fi ;;
+            6) stage=dns ;;
+            7) stage=connect ;;
+            28) stage=$(echo "${2:-0} ${3:-0} ${4:-0}" | awk '{print ($1==0?"dns_timeout":$2==0?"connect_timeout":$3==0?"tls_timeout":"http_timeout")}') ;;
+            35|51|60|77|90) stage=tls ;;
+            *) stage=transport ;;
+        esac
+        case "${5:-}" in
+            198.18.*|198.19.*) addr=benchmark ;;
+            *:*) addr=ipv6 ;;
+            *.*) addr=ipv4 ;;
+            *) addr=unknown ;;
+        esac
+        echo "$stage $code $addr"
+    }
+    check
+    if [ "$stage" != ok ]; then check -4; fi
+    ;;
 probe)
     supported || { echo unsupported; exit 0; }
     if clean; then

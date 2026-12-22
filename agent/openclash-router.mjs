@@ -15,7 +15,14 @@ const sha = value => createHash('sha256').update(value).digest('hex')
 const init = readFileSync(new URL('../router/viawisp.init',import.meta.url),'utf8').trimEnd() + '\n'
 const shell = readFileSync(new URL('./openclash-router.sh',import.meta.url),'utf8')
   .replace('__INIT_HASH__',sha(init)).replace('__INIT_SCRIPT__',init.trimEnd())
-const script = "sh -c '" + shell.replaceAll("'", "'\\''") + "' viawisp "
+// Send only the requested case arm to fit small SSH servers' command limits.
+export function routerScript(action) {
+  const [prefix,cases]=shell.split('case "$1" in\n')
+  const arm=cases.split('    ;;\n').find(part=>part.split(')')[0].split('|').includes(action))
+  if (!arm || !/^[a-z-]+$/.test(action)) throw Error()
+  const body=prefix+'case "$1" in\n'+arm+'    ;;\nesac'
+  return "sh -c '" + body.replaceAll("'", "'\\''") + "' viawisp " + action
+}
 const binary = arch => readFileSync(new URL('../router/bin/linux-' + arch,import.meta.url))
 const done = (status,message,fields={}) => ({status,...fields,next:{kind:'done',message}})
 const fail = (reason,message,fields={}) => ({status:'blocked',reason,...fields,next:{kind:'stop',message}})
@@ -114,9 +121,9 @@ const priorityHints={
 }
 
 async function routerCommand(target,action,input,signal) {
-  if (!['probe','resources','install','remove','policy','recover','upgrade','commit-upgrade','undo-upgrade'].includes(action)) throw Error()
+  if (!['probe','resources','link-check','install','remove','policy','recover','upgrade','commit-upgrade','undo-upgrade'].includes(action)) throw Error()
   const timeout = AbortSignal.timeout(['install','upgrade','recover'].includes(action) ? 90000 : 25000)
-  return (await execute(target,script + action,input,signal ? AbortSignal.any([signal,timeout]) : timeout)).trim()
+  return (await execute(target,routerScript(action),input,signal ? AbortSignal.any([signal,timeout]) : timeout)).trim()
 }
 
 export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remote=routerCommand,artifact=binary,wait=sleep}) {
@@ -473,6 +480,24 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
             const reply=await remote(result.ssh,compat ? 'recover':'policy',payload,signal)
             return JSON.parse(reply)
           }})
+      }
+      if (operation==='link_check') {
+        const {result}=await plan(service,{connection_id:args.connection_id,recovery:true},signal)
+        if (result.status!=='configured') return fail('collector_required','请核对已关联的采集服务。')
+        const url=new URL(service)
+        if (url.protocol!=='https:' || url.origin!==service) return fail('https_required','请核对服务地址。')
+        const owner=result.router_id+':'+hash(service)+':'+result.subscription_id
+        const response=await remote(result.ssh,'link-check',owner+'\n'+service+'\n',signal)
+        const readings=response.split('\n').map(line=>{
+          const match=/^(ok|dns|connect|(?:dns|connect|tls|http)_timeout|tls|http|unsupported|transport) ([0-9]{3}) (benchmark|ipv4|ipv6|unknown)$/.exec(line)
+          return match && {stage:match[1],http_status:Number(match[2]),address_family:match[3]}
+        })
+        if (readings.length>2 || readings.some(v=>!v)) return fail('unverified','无法核对软路由访问结果。')
+        const [primary,ipv4]=readings
+        const verified=primary.stage==='ok' && primary.http_status===200
+        return done('diagnosed',verified?'软路由可通过 HTTPS 访问已关联服务的公开入口。仍需核对采集器心跳。':
+          '软路由到公开入口的 HTTPS 检查未通过，请核对返回阶段。',{
+          router_id:result.router_id,connection_id:args.connection_id,service,...primary,verified,ipv4})
       }
       if (operation==='plan') return (await plan(service,args,signal)).result
       if (operation==='apply') return await apply(service,args,signal,notify)
