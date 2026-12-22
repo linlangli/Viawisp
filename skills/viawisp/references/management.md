@@ -2,10 +2,15 @@
 
 ## 意图工作流
 
-默认本机协议为 2。六个工具只接收一个意图、该项 input 或 workflow_id。不要传旧版 goal、task、revision。先用 discover 指定 intent 取该项输入格式，避免把所有工具定义加载进上下文。示例均使用虚构目标。
+默认本机协议为 2。六个工具按单步意图工作。不要传旧版 goal、task、revision。先用 discover 指定 intent 取该项输入格式，避免把所有工具定义加载进上下文。示例均使用虚构目标。
+
+支持 request 时，先把用户目标简化为不含地址、凭证、私密编号的短句。例如 `viawisp_discover({"request":"升级服务端，软路由不用升级"})`。插件按关键词、权限和已知服务能力筛出最多三项 candidates。只有一个匹配时，next 只指向参数说明。request 和 intent 分开传。local_only 跳过云端检查，不能据此判定云端功能缺失。多项或没有匹配时按原需求核对，不擅自扩大操作范围。
+
+结果中的 summary 提供 title、outcome、impact 和 next_step，供向用户说明进度。流程控制使用 status、reason、approval 和 next。授权前仍须展示实际预览的目标、差异与风险。遇到中断或未核实的结果禁止重发。
 
 | 目的 | 工具与参数 |
 |---|---|
+| 接入并创建订阅 | viawisp_plan `{"intent":"subscription.setup"}` |
 | 从已有配置开始 | viawisp_plan `{"intent":"server.setup"}` |
 | 检查新主机 | viawisp_plan `{"intent":"server.setup","input":{"domain":"sub.example.com","ssh":{"host":"my-host"}}}` |
 | 预览已有实例升级 | viawisp_plan `{"intent":"server.upgrade"}` |
@@ -18,6 +23,13 @@
 | 预览撤销配置 | viawisp_recover `{"intent":"undo","input":{"id":"回执编号"}}` |
 
 多步任务每一步独立预览。首次配对使用 server.pair，只有用户可运行配对命令。只在确认是全新主机时安装依赖，外部反代新增独立站点使用 server.site。涉及签发证书先说明并确认订户协议。连接失败不触发部署。原订阅和其他订阅共用策略时，修改可能引起复制及重绑，说明软路由登记和测量历史会被清除。私密来源的导入与追加、策略保存、发布入队在同一事务，发布结果需另外核验。旧服务不支持时先单独预览升级。不要拆成兼容写操作。
+
+### 自动补全与新建订阅
+
+- 只省略用户没有指定的字段。唯一订阅可省略 id，subscription 空参数仍列出全部。subscription.create 省略 id 时只复用唯一策略。server.connect 可复用当前域名。软路由按操作分别识别云端登记 router_id 和本机关联 connection_id，云端在线不能替代管理关联。router.collection 只传修改项，省略的 mode 和 seconds 从当前配置读取。授权前核对 data.preview 或 data.resolved。多项、重名或目标不匹配时停止并确认。
+- 用 subscription.setup 从现有环境开始。未连接时按 next 检查部署或接入已有实例。已有实例可直接用 server.connect 并传 onboard=true。单独部署或接入时省略该字段。安装依赖、部署、接入依次确认。接入后再提供来源，不跨实例转交导入编号。
+- 首次使用按 field 提供 source_name 和本人执行 `viawisp import-source` 获得的 handle。也可传 source_id 选择已有机场，或指定已有的单来源策略 profile_id。未指定时复用唯一机场，创建新机场需显式提供新简称。新建向导不替换已有机场。给现有订阅追加机场始终用 source.add。
+- 新来源、基础策略、新订阅分别预览和授权。沿用服务默认分组和计划。向导发现该策略已有一条订阅时直接引导验证，多个链接请用户指定。确需同一策略再发布独立链接时单独用 subscription.create。发布排队时查询原 workflow_id，成功后按 next 执行 subscription.verify，下载通过才可报告验证完成。私密导入编号不写入工作流记录。
 
 ## 服务任务与验收
 

@@ -230,7 +230,7 @@ test('fresh service deployment withstands volatile host counters and only offers
   const s=fixture(t)
   s.auth={admin:false}
   let checks=0
-  const request={intent:'server.setup',input:{domain:'new.test',ssh:{host:'new'}}}
+  const request={intent:'server.setup',input:{domain:'new.test',ssh:{host:'new'},onboard:true}}
   s.services.set('server_plan',async()=>({structuredContent:{result:{
     environment:{os:'debian',memory_kib:++checks,disk_kib:200-checks},dns:{addresses:['192.0.2.1']},
     plan:{managed:false,action:'deploy'},blockers:[],https:'automatic'
@@ -247,6 +247,7 @@ test('fresh service deployment withstands volatile host counters and only offers
   assert.equal(result.status,'succeeded')
   assert.equal(result.next.arguments.intent,'server.connect')
   assert.equal(result.next.arguments.input.domain,'new.test')
+  assert.equal(result.next.arguments.input.onboard,true)
   assert.equal(s.writes.length,1)
 })
 test('publication failure offers a recovery preview without issuing another job',async t=>{
@@ -431,7 +432,7 @@ DATA
   }
   const invoke=async(c,tool,args)=>(await c.callTool({name:'viawisp_'+tool,arguments:args})).structuredContent.result
   const first=await connect()
-  const plan=await invoke(first,'plan',{intent:'server.setup',input:{domain:'8.8.8.8',ssh:{host:'simulator'}}})
+  const plan=await invoke(first,'plan',{intent:'server.setup',input:{domain:'8.8.8.8',ssh:{host:'simulator'},onboard:true}})
   assert.equal(plan.status,'needs_confirmation',JSON.stringify(plan))
   await first.close()
   const second=await connect()
@@ -447,6 +448,7 @@ DATA
   }
   assert.equal(value.status,'succeeded',JSON.stringify(value))
   assert.equal(value.next.arguments.intent,'server.setup')
+  assert.equal(value.next.arguments.input.onboard,true)
   assert.ok(existsSync(join(dir,'installed')))
   assert.equal(readFileSync(join(dir,'installed'),'utf8'),'prepared\n')
 })

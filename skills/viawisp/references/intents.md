@@ -12,9 +12,9 @@
 
 ## viawisp_discover
 
-起点。空参数发现现有服务和意图列表。指定 intent 只返回该项的输入格式。
+起点。request 传简短目标推荐意图，勿传地址或凭证。空参数发现服务和全部意图。传 intent 只查该项格式。
 
-参数 `intent? string, local_only? boolean`
+参数 `intent? string, local_only? boolean, request? string`
 
 ## viawisp_status
 
@@ -69,7 +69,7 @@
 
 ## viawisp_plan
 
-预览单个意图。server.setup 优先复用，server.upgrade 仅升级当前服务，router.upgrade 单独预览。按 next 补充字段。
+预览单个意图。subscription.setup 引导接入、导入、建策略、发布和验证。server.setup 优先复用，server.upgrade 仅升级当前服务，router.upgrade 单独预览。按 next 补充字段。
 
 参数 `intent? string, input? object, workflow_id? string`
 
@@ -107,10 +107,10 @@
 | `router.unsync` | `connection_id? string` |
 | `router.upgrade` | `connection_id? string` |
 | `server.backup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
-| `server.connect` | `domain string, method? saved / file / service_ssh, service_ssh? {host string, user? string, port? integer, sudo? boolean}` |
+| `server.connect` | `domain? string, onboard? true, method? saved / file / service_ssh, service_ssh? {host string, user? string, port? integer, sudo? boolean}` |
 | `server.pair` | `ssh {host string, user? string, port? integer, sudo? boolean}` |
 | `server.repair` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
-| `server.setup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, proxy? external / caddy` |
+| `server.setup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, proxy? external / caddy, onboard? true` |
 | `server.site` | `domain string, ssh {host string, user? string, port? integer, sudo? boolean}, service nginx / caddy, accept_acme_terms boolean` |
 | `server.upgrade` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
 | `source.add` | `id? string, subscription_name? string, values {source_id string} 或 {source_id string, name string, handle string}` |
@@ -118,10 +118,11 @@
 | `source.import` | `id string, values {name string, handle string}` |
 | `source.remove` | `id string` |
 | `subscription.bind` | `id? string, subscription_name? string, values {profile string}` |
-| `subscription.create` | `id string, values? {name string}` |
+| `subscription.create` | `id? string, values? {name string}` |
 | `subscription.edit` | `id? string, subscription_name? string, values {name? string, paused? boolean}` |
 | `subscription.refresh` | `id? string, subscription_name? string` |
 | `subscription.remove` | `id? string, subscription_name? string` |
+| `subscription.setup` | `domain? string, source_id? string, source_name? string, handle? string, profile_id? string` |
 | `subscription.unbind` | `id? string, subscription_name? string` |
 
 ## viawisp_recover

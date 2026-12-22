@@ -15,7 +15,9 @@ export const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('he
 const hash=z.string().regex(/^[a-f0-9]{64}$/)
 const domain=z.string().max(253).regex(/^[a-zA-Z0-9.-]+$/)
 const snapshot=z.string().regex(/^[a-f0-9]{24}$/)
-const serverInput=z.strictObject({domain:domain.optional(),ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),
+const onboard=z.literal(true).optional()
+const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
+const serverInput=z.strictObject({domain:domain.optional(),ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),onboard,
   backup:snapshot.optional(),service:z.enum(['nginx','caddy']).optional(),accept_acme_terms:z.boolean().optional()})
 const pending=z.strictObject({
   intent:z.enum(['server.upgrade','server.restore','server.backup','server.repair','server.setup','server.site','server.pair']),
@@ -29,12 +31,18 @@ const record=z.strictObject({
   workflow_id:key, intent:z.string().regex(/^[a-z_.0-9]{1,64}$/),
   status:z.enum(['running','recoverable','succeeded','failed','blocked']),
   origin:hash, at:z.number().int(), receipt:key.optional(), backup:snapshot.optional(),
+  step:z.enum(['source.import','profile.create','subscription.create']).optional(),
   stage:z.enum(['queued','checking','executing','build','backup','restart','rollback','verify','accept','downloads']).optional(),
   heartbeat:z.number().int().optional(),reason:z.string().regex(/^[a-z_]{1,64}$/).optional(),
   job:pending.optional(),check:check.optional(),verification:counts.optional(),applied:z.boolean().optional(),
-  follow:z.strictObject({intent:z.enum(['server.setup','server.connect']),input:z.strictObject({
-    domain,ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),service_ssh:ssh.optional(),
-    method:z.literal('service_ssh').optional()})}).optional()
+  follow:z.union([
+    z.strictObject({intent:z.enum(['server.setup','server.connect']),input:z.strictObject({
+      domain,onboard,ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),service_ssh:ssh.optional(),
+      method:z.literal('service_ssh').optional()})}),
+    z.strictObject({intent:z.literal('subscription.setup'),input:z.strictObject({
+      domain,source_id:resource.optional(),profile_id:resource.optional()})}),
+    z.strictObject({intent:z.literal('subscription.verify'),input:z.strictObject({id:resource})})
+  ]).optional()
 })
 const challenge=z.strictObject({expires:z.number().int(),prompt:z.string().max(1600),binding:hash})
 const ttl=86400000

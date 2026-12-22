@@ -56,16 +56,17 @@ export function executionState(result){
   return 'unknown'
 }
 
+export const followStep=follow=>({tool:follow.intent==='subscription.verify'?'viawisp_status':'viawisp_plan',arguments:follow})
 export function outcome(row){
   const status=row.status==='running'?'recoverable':row.status
   const result={status,workflow_id:row.workflow_id,intent:row.intent,receipt:row.receipt,backup:row.backup,
-    reason:row.reason,stage:row.stage,data:{verification:row.verification},
+    reason:row.reason,stage:row.stage,data:{verification:row.verification,...(row.step&&{action:row.step})},
     message:{succeeded:'原任务已核验，未重复执行。',blocked:'执行前检查未通过，请核对目标并重新预览。',
       failed:'任务失败，请核对失败原因和备份。',recoverable:'任务结果待核实，请检查目标状态和备份，禁止重放。'}[status]}
   if(row.verification){
     const v=row.verification
     result.message+=' 共 '+v.total+' 条订阅，下载验证通过 '+v.downloads+' 条，失败 '+v.failed+' 条，跳过暂停 '+v.skipped+' 条。'
   }
-  if(status==='succeeded'&&row.follow)result.next={tool:'viawisp_plan',arguments:row.follow}
+  if(status==='succeeded'&&row.follow)result.next=followStep(row.follow)
   return result
 }

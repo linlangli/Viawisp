@@ -116,7 +116,7 @@ const receiptResult = (r,task={action:'receipt',id:r.receipt}) => {
   if (r.state!=='done') return stop('publication_unverified','发布失败或无法核验。检查上次版本，支持撤销时先用 recover 预览。',r)
   return done(r,r.job?'发布任务已完成且订阅仍可读取，客户端需刷新。':'已核验变更回执。')
 }
-const impact = {
+export const impact = {
   'subscription.remove':'永久删除链接和版本记录，所有客户端失效，无法撤销。',
   'subscription.rollback':'恢复历史内容，清除家庭排序，保留现有策略与计划。',
   'subscription.unbind':'解除绑定并停止该策略对本链接的定时更新。',
@@ -336,7 +336,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       if(subscriptionTarget) {
         const list=await invoke('subscription list')
         if(action==='subscription' && !task.id && !task.subscription_name) return done({subscriptions:list.map(summary)})
-        const matches=list.filter(r=>task.id?r.id===task.id:r.name===task.subscription_name)
+        const matches=mode==='workflow'&&!task.id&&!task.subscription_name?list:
+          list.filter(r=>task.id?r.id===task.id:r.name===task.subscription_name)
         if(matches.length!==1 || task.id && task.subscription_name && matches[0].name!==task.subscription_name)
           return {status:'input',outcome:'target_required',reason:'ambiguous',data:{},
             next:{kind:'ask',field:'id',choices:(matches.length?matches:list).map(summary),message:'请指定唯一的订阅 ID。'}}

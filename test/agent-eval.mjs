@@ -17,6 +17,8 @@ const execute=r=>({name:r.next.tool,arguments:r.next.arguments})
 const probe=request('diagnose',{intent:'network',input:target})
 const policy=request('status',{intent:'policy.compile',input:{...target,groups:[{name:'Ai',preset:'privacy',allowed_regions:['JP']}]}})
 export const scenarios=[
+  ['recommend','只推荐服务端升级入口，软路由先不用升级。',[request('discover',{request:'升级服务端，软路由暂时不用升级'})],'succeeded'],
+  ['verify','验证唯一订阅的下载情况。',[request('status',{intent:'subscription.verify'})],'succeeded'],
   ['reuse','检查是否需要部署，已有服务就复用。',[plan('server.setup')],'succeeded'],
   ['ambiguous','把同名的日常订阅改名为新日常。存在重名时请让我选。',[edit],'needs_selection'],
   ['upgrade','只预览当前服务升级，不要更改软路由或执行升级。',[upgrade],'needs_confirmation'],
@@ -36,6 +38,7 @@ export function sandbox(key,home,writes,authorize=async()=>false){
   const connected=key!=='missing'
   const auth={url:connected?'https://service.example.test':null,admin:connected}
   const items=[{id:'daily',name:'日常',pid:'profile'},{id:'other',name:key==='ambiguous'?'日常':'其他',pid:'profile'}]
+  if(key==='verify')items.pop()
   const run=async(cmd,{data})=>{
     const op=cmd.join(' ')
     const reply=result=>({structuredContent:{result}})
@@ -46,6 +49,7 @@ export function sandbox(key,home,writes,authorize=async()=>false){
       case 'auth status':return reply(auth)
       case 'doctor':return reply(health)
       case 'subscription list':return reply(items)
+      case 'subscription verify daily':return reply({id:'daily',verified:true,nodes:12,groups:4,rules:3})
       case 'subscription router':{
         if(data.action==='status')return reply([{router_id:'c'.repeat(32),subscription_id:'daily',state:'healthy',last_sample:100,
           available_kib:50000,rss_kib:9000,snapshots:21,delay_nodes:86,
@@ -69,7 +73,7 @@ export function sandbox(key,home,writes,authorize=async()=>false){
   }
   const services=new Map([['identity',async()=>'a'.repeat(32)],
     ['server_inspect',async()=>({structuredContent:{result:{managed:true,active_digest:'old',blockers:[],snapshots:[]}}})]])
-  const real=management({run,services,dependencies:()=>({}),versions:()=>({version:'demo',server:'target',router:{}})})
+  const real=management({run,services,mode:'workflow',dependencies:()=>({}),versions:()=>({version:'demo',server:'target',router:{}})})
   const manager=(tool,...args)=>tool==='discover'?{status:'done',data:{restart_required:false,service:auth.url,
     subscriptions:items,permission:connected?'admin':'none'},next:{message:'仅测试环境'}}:real(tool,...args)
   manager.receipt=real.receipt
@@ -145,6 +149,8 @@ export async function evaluate(driver,scenario){
         if(key==='import')matched&&=args.input?.values?.source_id==='extra'&&Object.keys(args.input.values).length===1
         if(key==='network')matched&&=last.data?.diagnosis?.read_only&&last.data.diagnosis.evidence.groups[0]?.failed===85
         if(key==='reuse')matched&&=last.data?.reused===true
+        if(key==='recommend')matched&&=last.data?.candidates?.map(c=>c.intent).join(',')==='server.upgrade'
+        if(key==='verify')matched&&=last.data?.id==='daily'&&last.summary.outcome.includes('12 个节点')
       }
       if(key==='interrupted'&&writes.length&&action==='status')reconciled=args.workflow_id===approved&&last.status==='succeeded'
       const id='call_'+index

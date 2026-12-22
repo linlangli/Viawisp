@@ -6,11 +6,12 @@ import {inventory,acceptService} from './workflow-checks.mjs'
 
 const target={domain:endpoint.optional(),ssh:ssh.optional()}
 const proxy=z.enum(['external','caddy']).optional()
+const onboard=z.literal(true).optional().describe('接入完成后引导创建订阅，每一步独立确认。')
 export const serverInputs={
-  'server.setup':z.strictObject({...target,proxy}),
+  'server.setup':z.strictObject({...target,proxy,onboard}),
   'server.pair':z.strictObject({ssh}),
   'server.site':z.strictObject({domain:hostname,ssh,service:z.enum(['nginx','caddy']),accept_acme_terms:z.boolean()}),
-  'server.connect':z.strictObject({domain:endpoint,method:z.enum(['saved','file','service_ssh']).optional(),service_ssh:ssh.optional()}),
+  'server.connect':z.strictObject({domain:endpoint.optional(),onboard,method:z.enum(['saved','file','service_ssh']).optional(),service_ssh:ssh.optional()}),
   ...Object.fromEntries(['upgrade','repair','backup','restore'].map(op=>['server.'+op,z.strictObject({
     ...target,...(op==='restore'?{backup:z.string().regex(/^[a-f0-9]{24}$/)}:{})
   })]))
@@ -36,7 +37,7 @@ export async function serverStep(ctx,intent,input){
     })
   }
   if(!domain)return ask('domain','请输入服务域名或稳定公网 IPv4，不含协议和路径。')
-  if(intent==='server.connect')return router('connect',input)
+  if(intent==='server.connect')return router('connect',{domain,method:input.method,service_ssh:input.service_ssh})
   if(intent==='server.site'){
     const inspect=signal=>service('server_inspect',{domain,ssh,proxy:'external'},signal)
     const state=await inspect()
@@ -92,7 +93,7 @@ export async function serverStep(ctx,intent,input){
       plan.guard=stable(state)
       plan.message+=(state.https==='external'?' 外部反代需单独配置并验证。':' 需同意 Let’s Encrypt 订户协议，申请和续期证书。')+
         (action==='server.migrate'?' 迁移保留原数据和令牌，到期任务可能立即执行。':' 将下载并启动服务。')
-      plan.continuation={intent:'server.connect',input:{domain,method:'service_ssh',service_ssh:ssh}}
+      plan.continuation={intent:'server.connect',input:{domain,method:'service_ssh',service_ssh:ssh,...(input.onboard&&{onboard:true})}}
     }
     return plan
   }
