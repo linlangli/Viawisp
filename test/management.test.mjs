@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,rmSync,cpSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {resolve,join} from 'node:path'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
@@ -10,6 +10,8 @@ import {management} from '../agent/management.mjs'
 test('tasks only: environment and strict management inputs, no privileged legacy tools',async t=>{
   const home=mkdtempSync(join(tmpdir(),'viawisp-tasks-'))
   t.after(()=>rmSync(home,{recursive:true,force:true}))
+  const skills=join(home,'.agents/skills/viawisp')
+  cpSync(resolve('skills/viawisp'),skills,{recursive:true})
   const client=new Client({name:'test',version:'1'})
   await client.connect(new StdioClientTransport({command:resolve('bin/viawisp'),args:['mcp','--tasks'],env:{HOME:home},stderr:'ignore'}))
   t.after(()=>client.close())
@@ -20,6 +22,12 @@ test('tasks only: environment and strict management inputs, no privileged legacy
   const env=(await call('discover')).structuredContent.result.data
   assert.equal(env.server_check,'not_connected')
   assert.equal(env.restart_required,false)
+  assert.equal(env.components.skills.agents,'matched')
+  writeFileSync(join(skills,'references/tasks.md'),'stale reference')
+  const check=(await call('discover',{environment:true,local_only:true})).structuredContent.result.data
+  assert.equal(check.components.skills.agents,'different')
+  assert.equal(check.server_check,'skipped')
+  assert.ok(check.recommendations.includes('check_skill_installation'))
   assert.ok(env.capabilities.includes('download'))
   assert.ok(env.scenes.includes('ps5'))
   for(const task of [
@@ -40,11 +48,11 @@ function fixture() {
   const run=async(cmd,{data})=>{
     switch(cmd.join(' ')){
     case 'auth status':return reply({url:state.origin,admin:true})
-    case 'doctor':return reply({api:2,task_protocol:state.revision,remote_clients:1,device_metrics:1,router_metrics:1})
+    case 'doctor':return reply({api:2,task_protocol:state.revision,remote_clients:1,device_metrics:1,router_metrics:1,...state.health})
     case 'subscription router':
       if(state.broken)throw Error('unavailable')
       if(data.action==='status')return reply(state.routers??[])
-      if(data.action==='rank')return reply({status:'stale',groups:[],activity:[],quality:{downloads:[],youtube:[],playback_verified:false}})
+      if(data.action==='rank')return reply(state.rank??{status:'stale',groups:[],activity:[],quality:{downloads:[],youtube:[],playback_verified:false}})
       throw Error('unexpected')
     case 'capability catalog':return reply({capabilities:[],scenes:[]})
     case 'subscription probe':
@@ -71,7 +79,7 @@ function fixture() {
     }
   }
   state.services=new Map()
-  const manager=management({run,clock:()=>state.time,versions:()=>({version:state.version,server:'package'}),
+  const manager=management({run,clock:()=>state.time,versions:()=>({version:state.version,server:'package',router:{amd64:'f'.repeat(64)},mcp:state.mcp}),
     dependencies:()=>({mihomo_found:true}),services:state.services})
   state.manage=manager
   state.plan=task=>manager('plan',{goal:'manage',task})
@@ -168,4 +176,43 @@ test('single device probe needs a unique node, matching publication and explicit
   assert.equal(s.writes.length,1)
   assert.equal(s.writes[0].confirm,true)
   assert.equal(s.writes[0].upload,undefined)
+})
+
+test('same-version builds, missing heartbeat metadata and network failures remain separate',async()=>{
+  const s=fixture()
+  const build={arch:'amd64',version:'0.1.0-beta.7',digest:'a'.repeat(64)}
+  s.health={server_version:s.version,server_digest:'other',router_diagnostics:1,router_download:1,extension_catalog:1}
+  const health={build,protocol:1,applied:0,queued:0,dropped:0,recovered:0,failures:0,error:'none',last_error:0,last_ack:100}
+  s.routers=[{router_id:'c'.repeat(32),subscription_id:'one',state:'healthy',last_sample:100,
+    available_kib:50000,rss_kib:9000,snapshots:21,delay_nodes:86,
+    collection:{link:'online',heartbeat:100,applied:true,health,desired:{generation:0,mode:'standard',seconds:300,report_choices:false}}}]
+  const check=async()=>(await s.manage('discover',{environment:true})).data
+  const env=await check()
+  assert.equal(env.components.server.state,'different')
+  assert.equal(env.components.collectors[0].state,'different')
+  assert.deepEqual(env.components.collectors[0].missing,['home_download'])
+  assert.equal(env.restart_required,false)
+  health.download_supported=true
+  build.digest='f'.repeat(64)
+  assert.equal((await check()).components.collectors[0].state,'matched')
+  delete health.build
+  assert.equal((await check()).components.collectors[0].state,'unknown')
+  const codes=['mass_failure','single_candidate']
+  s.rank={status:'available',groups:[],activity:[],publication_current:false,
+    network_health:{level:'critical',issues:codes,windows:5,excluded:2,
+      groups:[{group:2,expected:86,tested:86,failed:85,eligible:1,success_pct:1.16,coverage_pct:100,issues:codes}]},
+    sync:{state:'derived',observed:'c'.repeat(12),base:'b'.repeat(12),delivered:'a'.repeat(12),
+      archived:null,published_at:'2026-12-22T10:00:00Z',last_match_at:null,changes:null}}
+  const diagnose=()=>s.manage('diagnose',{task:{action:'network',id:'one'}})
+  const result=await diagnose()
+  assert.deepEqual(result.data.issues,codes)
+  assert.match(result.next.message,/大量测速失败/)
+  assert.equal(result.data.capabilities.home_download.supported,true)
+  assert.equal(result.data.capabilities.home_download.enabled,false)
+  s.rank.sync.state='older_base'
+  assert.ok((await diagnose()).data.issues.includes('sync_older_base'))
+  s.mcp='replacement'
+  assert.deepEqual((await check()).components.mcp.changed,['mcp'])
+  assert.ok((await check()).restart_required)
+  assert.equal(s.writes.length,0)
 })

@@ -408,7 +408,7 @@ class PilotRemote < PilotMenu
     return unless selected
     row = routers.fetch(selected)
     id = row.fetch('router_id')
-    puts '路由器使用已核验的旧发布版本。数据只适用于该运行配置。' if row['publication_current'] == false
+    puts '路由器与当前下发内容不同，请在网页延迟报告中核对版本关系。' if row['publication_current'] == false
     puts "#{labels[selected]} · 采集器常驻内存 #{row['rss_kib'] || '未知'} KiB"
     if (policy = row['collection'])
       puts "云端采集  #{policy['link']} · #{policy.dig('desired','mode')} · #{policy['applied'] ? '已回执' : '待确认'}"
@@ -424,6 +424,7 @@ class PilotRemote < PilotMenu
     rank = router_task('status', router_id: id, view: 'rank')
     puts rank.dig('next', 'message')
     return unless rank['activity']
+    show_network_diagnostics(rank)
     puts "状态 #{rank['status']} · 覆盖 #{rank['covered_seconds'] || 0} 秒 · 不完整窗口 #{rank['partial'] || 0}"
     rank['groups'].each do |group|
       group['best'].each do |node|
@@ -436,6 +437,22 @@ class PilotRemote < PilotMenu
     puts "另有 #{rank['omitted']} 条未展示" if rank['omitted'].to_i.positive?
   rescue StandardError
     puts '无法核对云端数据，请检查 Viawisp 管理连接。'
+  end
+
+  def show_network_diagnostics(rank)
+    if (health = rank['network_health'])
+      labels = {'critical' => '严重异常', 'warning' => '需关注', 'normal' => '正常', 'unknown' => '待核实'}
+      puts "家庭网络  #{labels.fetch(health['level'], '待核实')} · 近 15 分钟"
+      health['groups'].each do |g|
+        success = g['success_pct'] ? "#{g['success_pct']}%" : '暂无'
+        puts "组 ##{g['group']}  已测 #{g['tested']}/#{g['expected'] || '?'} · 失败 #{g['failed']} · 成功率 #{success} · 网页排名合格 #{g['eligible']}"
+      end
+    end
+    return unless (sync = rank['sync'])
+    puts "基础 #{sync['base']} · 下发 #{sync['delivered']} · 路由 #{sync['observed']}"
+    puts "最近确认一致  #{local_update_time(Time.at(sync['last_match_at']).utc.iso8601)}" if sync['last_match_at']
+    return unless (diff = sync['changes'])
+    puts "相对路由器  新增 #{diff['added']} · 删除 #{diff['removed']} · 变更 #{diff['changed']}"
   end
 
   def video_cost_label(cost)
@@ -885,28 +902,32 @@ class PilotRemote < PilotMenu
                route = "tasks/#{action.delete_prefix('task_')}"
                server_request(origin, client_token(origin, settings, route), 'POST', route: route, payload: data.fetch('body'))
              when ['server', 'receipt'] then v2('GET', "tasks/receipts/#{identifier(id)}")
-             when ['capability', 'catalog'], ['capability', 'scenes'], ['capability', 'scene']
+             when ['capability', 'catalog'], ['capability', 'scenes'], ['capability', 'scene'],
+                  ['capability', 'list'], ['capability', 'describe']
                extension = if data && data['origin'] == 'server'
-                             v2('GET', 'extensions')
+                             begin
+                               v2('GET', 'extensions')
+                             rescue RuntimeError => error
+                               # Older servers expose only the engine subset. Never
+                               # substitute the local registry for a remote request.
+                               raise unless %w[list describe].include?(action) && error.message.start_with?('API v2 HTTP 404 ')
+                               {'capabilities' => v2('GET', 'capabilities')}
+                             end
                            else
                              JSON.parse(JSON.generate(ExtensionCatalog::BUILTIN.describe(capabilities)))
                            end
-               if action == 'catalog'
-                 extension
-               elsif action == 'scenes'
-                 extension.fetch('scenes')
-               else
+               catalog = extension.fetch('capabilities')
+               case action
+               when 'catalog' then extension
+               when 'list' then catalog
+               when 'describe'
+                 catalog.find { |entry| entry['id'] == identifier(data.fetch('id')) } || raise('未知采集能力')
+               when 'scenes' then extension.fetch('scenes')
+               when 'scene'
                  scene = extension.fetch('scenes').find { |row| row['id'] == identifier(data.fetch('id')) }
                  raise '未知业务场景' unless scene
                  ids = scene['requires'] + scene['optional']
-                 scene.merge('capabilities' => extension['capabilities'].select { |cap| ids.include?(cap['id']) })
-               end
-             when ['capability', 'list'], ['capability', 'describe']
-               catalog = data && data['origin'] == 'server' ? v2('GET', 'capabilities') : JSON.parse(JSON.generate(capabilities.catalog))
-               if action == 'describe'
-                 catalog.find { |entry| entry['id'] == identifier(data.fetch('id')) } || raise('未知采集能力')
-               else
-                 catalog
+                 scene.merge('capabilities' => catalog.select { |cap| ids.include?(cap['id']) })
                end
              when ['server', 'remote_mcp_status'], ['server', 'remote_mcp_configure']
                remote_mcp(action, data)

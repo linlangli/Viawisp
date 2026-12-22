@@ -51,9 +51,9 @@ class ExtensionCatalog
     bound = registry.catalog.to_h { |entry| [entry[:id].to_s, entry] }
     entries = @capabilities.map do |id, cap|
       if cap['adapter'] == 'engine'
-        bound.fetch(id).merge(adapter: 'engine')
+        bound.fetch(id).merge(adapter: 'engine', server_metric: cap['origins'].include?('server'))
       else
-        cap.merge('provides' => cap['types'].keys, 'on_demand' => false)
+        cap.merge('provides' => cap['types'].keys, 'on_demand' => false, 'server_metric' => false)
       end
     end
     {version: 1, capabilities: entries, scenes: @scenes.values}

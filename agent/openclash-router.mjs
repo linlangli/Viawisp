@@ -1,3 +1,4 @@
+import { buildInfo, diagnosticFields, networkIssues, networkNotice, measurements } from './diagnostics.mjs'
 import { business, sceneKinds } from './catalog.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -26,7 +27,7 @@ const versionInfo = {publication_current:z.boolean().nullable().optional(),sourc
 const collectionState=z.object({
   desired:z.object({generation:count,download_probe:z.boolean().default(false),video_probe:z.boolean().default(false),report_choices:z.boolean(),mode:z.enum(['standard','latency','paused']),seconds:z.union([z.literal(300),z.literal(360)])}),
   heartbeat:count.nullable(),link:z.enum(['unknown','online','offline']),applied:z.boolean(),
-  health:z.object({download_supported:z.boolean().optional(),protocol:z.literal(1),applied:count.nullable(),queued:count.max(12),dropped:count,recovered:count,
+  health:z.object({build:buildInfo.optional(),download_supported:z.boolean().optional(),protocol:z.literal(1),applied:count.nullable(),queued:count.max(12),dropped:count,recovered:count,
     failures:count,error:z.string().regex(/^[a-z_]{1,30}$/),last_error:count,last_ack:count}).nullable()
 })
 function collectionDiagnosis(row) {
@@ -58,6 +59,7 @@ const stats = z.object({
   median_ms:z.number().nonnegative().nullable(), p95_ms:count.nullable(), eligible:z.boolean()
 })
 export const analysis = z.object({
+  ...diagnosticFields,
   quality:z.object({
     playback_verified:z.literal(false),
     downloads:z.array(z.object({state:z.enum(['ok','unavailable','unverified','failed']),measured_at:count,
@@ -460,7 +462,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
       if (operation==='apply') return await apply(service,args,signal,notify)
       const routers=(await list(service,signal)).filter(item=>!args.subscription_id || item.subscription_id===args.subscription_id)
       if (operation==='status') return done('status','已读取云端最近上报。离线时无法据此确认本地进程状态。',{service,routers,
-        capabilities:{metrics:true,router_download:health.router_download===1,video_network:health.video_network===1,collection:health.router_collection===1,history:health.router_history===1,scenes:health.router_scenes===1,observe:health.router_observe===1,priority:health.home_priority===1,scene_priority:health.scene_priority===1,video_cost:health.video_cost===1,scene_layout:health.scene_layout===1}})
+        capabilities:{metrics:true,router_diagnostics:health.router_diagnostics===1,router_download:health.router_download===1,video_network:health.video_network===1,collection:health.router_collection===1,history:health.router_history===1,scenes:health.router_scenes===1,observe:health.router_observe===1,priority:health.home_priority===1,scene_priority:health.scene_priority===1,video_cost:health.video_cost===1,scene_layout:health.scene_layout===1}})
       const found=routers.find(item=>item.router_id===args.router_id)
       if (!found) return fail('unknown_router','此服务没有该设备，请用 openclash_router_status 重新选择。')
       if (operation==='selection') {
@@ -475,6 +477,13 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
         }
         return done('selection','仅为采集时的分组选中项。disabled 未开启或已暂停，missing 缺少匹配样本，stale 已过期。',
           {service,router_id,subscription_id:found.subscription_id,...value})
+      }
+      if(operation==='diagnose') {
+        const state=await collection(service,found,args,signal,health)
+        if(state.status!=='collection') return state
+        const {digest,activity,...report}=analysis.parse(await cloud(service,'rank',{router_id:found.router_id,hours:24,limit:5},signal))
+        return {...state,measurement:report,issues:networkIssues(report),capabilities:measurements(found,health,report),
+          next:{...state.next,message:state.next.message+networkNotice(report)}}
       }
       if (operation==='collection') {
         if (args.video_probe && health.video_network!==1) return fail('server_upgrade_required','当前服务缺少视频网络排名。')
@@ -506,7 +515,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
           for (const node of [...group.best,group.current].filter(Boolean)) node.name=safeName(pub.nodes[node.source_index-1])
         }
       }
-      const notice=result.publication_current===false ? '仅适用于路由器已核验的旧配置，不能套用到最新发布。' : ''
+      const notice=networkNotice(result)
       return done(result.status,notice+'仅表示路由器侧的网络测量。下载为当前出口样本，YouTube 探测仅代表连通性。无法推断视频卡顿或游戏对战延迟。',{...result,router_id,hours,method:'url-test'})
     } catch (err) {
       if (['unknown_host_key','host_key_changed','authentication_failed'].includes(err.message)) return fail(err.message,'请在本机核实 SSH 信任和权限，禁止跳过指纹校验。')

@@ -153,6 +153,15 @@ try {
   assert.equal((await call('viawisp_status',network)).data.collection.mode,'basic')
   const localCatalog=await call('capability_catalog')
   assert.deepEqual(await call('capability_catalog',{origin:'server'}),localCatalog)
+  for(const origin of ['local','server']){
+    assert.deepEqual(await call('capability_list',{origin}),localCatalog.capabilities)
+    for(const id of ['home_http','home_download','youtube_network']){
+      const entry=await call('capability_describe',{origin,id})
+      assert.deepEqual(entry,localCatalog.capabilities.find(x=>x.id===id))
+      assert.equal(entry.server_metric,false)
+      assert.ok(entry.fresh_seconds>0)
+    }
+  }
   assert.deepEqual(await call('capability_scenes',{origin:'server'}),localCatalog.scenes)
   const game=await call('capability_scene',{id:'ps5',origin:'server'})
   assert.deepEqual(game.capabilities.find(c=>c.id==='udp_echo').origins,['router'])
@@ -196,6 +205,13 @@ try {
     assert.equal(summary.data.collection.mode,'home')
     assert.equal(summary.data.router.router_id,router_id)
     assert.equal(summary.data.measurement.quality.playback_verified,false)
+    assert.equal(summary.data.measurement.sync.state,'older_base')
+    assert.equal(summary.data.measurement.network_health.windows,3)
+    assert.equal(summary.data.capabilities.home_download.enabled,false)
+    assert.equal((await other('viawisp_diagnose',{router_id})).data.measurement.sync.state,'older_base')
+    const fresh=(await other('viawisp_discover',{environment:true})).data
+    assert.equal(fresh.components.collectors[0].state,'unknown')
+    assert.equal(fresh.components.mcp.state,'matched')
     assert.equal(summary.data.measurement.groups[0].best[0].success,3)
     const report=await other('viawisp_status',{router_id})
     assert.equal(report.data.activity[0].download_bytes,75)

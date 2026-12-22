@@ -661,6 +661,28 @@ class Home(unittest.TestCase):
         self.assertNotIn("home_priority",self.api_call("GET","/subscriptions")[0])
         self.assertEqual(self.get(),self.base)
 
+    def test_publication_diff_ignores_renames_and_never_reorders(self):
+        self.seed()
+        def analysis():
+            return self.api_call("GET", "/routers/"+self.rid+"/analysis")
+        before = analysis()
+        self.assertEqual(before["sync"]["state"], "current")
+        self.assertEqual(before["sync"]["last_match_at"], self.now-600)
+        self.switch(True)
+        self.assertEqual(analysis()["sync"]["state"], "base_only")
+        revised = document(["A", "new-B", "D"], change=1)
+        with self.store.transaction() as db:
+            self.store.replace(db, self.sid, revised, "{}")
+        after = analysis()
+        self.assertEqual(after["sync"]["state"], "older_base")
+        self.assertEqual(after["sync"]["changes"], dict(added=1, removed=1, changed=1))
+        self.assertEqual(after["groups"], before["groups"])
+        self.assertNotIn(".invalid", json.dumps(after))
+        self.report(300, body=revised)
+        self.report(0, body=revised)
+        self.assertEqual(analysis()["sync"]["state"], "current")
+        self.assertEqual(analysis()["sync"]["last_match_at"], self.now)
+
     def test_old_map_and_new_release_are_joined_only_by_connection(self):
         self.seed()
         revised = document(["new-C","A","new-B","D"],change=1)
@@ -724,6 +746,9 @@ class Home(unittest.TestCase):
         schedule(self.store)
         self.assertNotEqual(self.get(),downloaded)
         self.report(0,body=downloaded,runtime="c"*64)
+        sync = self.api_call("GET", "/routers/"+self.rid+"/analysis")["sync"]
+        self.assertEqual(sync["state"], "derived")
+        self.assertEqual(sync["changes"], dict(added=0, removed=0, changed=0))
         schedule(self.store)
         self.assertEqual(self.view()["reason"],"insufficient")
         self.assertEqual(self.api_call("GET","/routers")[0]["state"],"healthy")

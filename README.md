@@ -107,6 +107,16 @@ npm 包内含服务代码，无需下载仓库。安装 npm 包本身不会修�
 
 可对 Agent 说「预览开启家庭路由器的下载探测，保留其他设置」。服务端和采集器需支持该能力。标准采集下单独确认开启。采集器启动满一小时且最近 3 分钟内收到云端确认后，按现有代理规则向 Cloudflare 请求 2 MiB，每小时最多一次。连续运行一天的样本正文最多约 48 MiB，实际计费受协议开销和节点倍率影响。忙碌、内存不足或出口不可核实时可能缺测。下载结果仅代表测试时的单个出口。YouTube 网络报告复用已有轻量探测，展示连通成功次数、延迟与抖动，无法推断实际播放画质。两种新增报告均不参与筛选。
 
+### 如何看懂诊断报告
+
+对 Agent 说「检查日常订阅的家庭测速和版本是否一致，先不改配置」。终端的「查看软路由云端分析 → 查看近 24 小时网页延迟和流量」也能查看摘要。
+
+- **采集器**显示心跳、最近上报和设置回执。在线时测速仍可能大量失败。
+- **家庭网络**按组统计最近 15 分钟每个节点的最后一次测速。覆盖率按有样本的节点占预期节点的比例计算，成功率按成功节点占已测节点的比例计算。至少测到 3 个节点且失败比例达到 80% 时显示严重异常。失败比例达到 20%、覆盖率低于 80%、无合格候选或多节点仅剩一个候选时提示关注。样本过期、最近窗口不完整或网络未知时保留不确定性。这些阈值只用于提示，不改变排名和下发。
+- **订阅同步**比较基础配置、实际下发内容与软路由上报的内容指纹。家庭排序与业务布局可能产生派生版。报告说明版本关系、节点增删和连接配置变更。仅改名或调整顺序不计作节点变化。无法核实身份时不估算数量。最近确认一致时间来自服务收到的匹配窗口，旧数据可能没有记录。
+
+对 Agent 说「检查 Viawisp 各组件是否一致」。安装包、运行中的 MCP、已安装 Skill 及其参考文件、服务端构建和软路由程序分别检查。构建不同只表示需要核对，无法判断先后。升级服务后即可分析旧采集器的已有窗口。软路由需运行带版本上报的采集器，才能通过心跳比较实际程序与本机包内同架构的二进制文件。旧采集器或缺少构建证据时显示未知。
+
 ## 测试节点的下载速度和 YouTube 播放
 
 重启 Agent 后可以说「测一下『日常』订阅里第一个日本节点的下载速度和 YouTube 播放流畅度」。Agent 先预览 `device.probe`，确认后通过 `subscription_probe` 在本机临时启动独立的 Mihomo 内核。可用 `VIAWISP_MIHOMO` 指定内核路径，视频实播需要本机 Chrome 或 Chromium，可用 `VIAWISP_CHROME` 指定浏览器路径。
@@ -304,7 +314,7 @@ phase=passive 为纯观察，fixed 为固定出口，testing 表示主动实测�
 
 ## 为分组绑定可复用策略
 
-管理员通过 MCP 的 `capability_list` 查看能力目录，`capability_describe` 按 id 查看指标类型、运行位置、成本及按需探测支持。默认 origin 为 local，读取本机包的注册信息。设为 server 可查询已连接服务实际提供的能力。目录查询不执行测速，也不代表某次采集一定能取得数据。修改服务端策略前请以 server 返回的目录为准。
+管理员通过 MCP 的 `capability_list` 查看能力目录，`capability_describe` 按 id 查看指标类型、运行位置、成本及按需探测支持。默认 origin 为 local，读取本机包的注册信息。设为 server 可查询已连接服务实际提供的能力。目录查询不执行测速，也不代表某次采集一定能取得数据。capability_catalog、capability_list 与 capability_describe 共用跨端目录。旧服务仅提供引擎列表时保留原查询能力。server_metric 表明服务器引擎可采集，外部观测不能直接写入服务器评分。具体开关、采集回执和时效请查对应订阅的网络报告。
 
 在 profile 的 strategies 中定义命名策略，给目标组添加 strategy 引用。下例是配置片段，合并时保留原有的其他分组、角色和规则。
 
@@ -346,7 +356,7 @@ groups:
 | youtube | playback | 专项实播，结合流量和倍率选择视频线路 |
 | ps5 | udp_echo | 同区 UDP 回显与游戏线路优选 |
 
-完整版 MCP 提供只读的 `capability_scenes`、`capability_scene` 和 `capability_catalog`。例如查询 `capability_scene` 时传 `{"id":"youtube","origin":"server"}`。返回的是该安装版本支持的场景和关联能力。启用情况、样本时效和当前选路仍用任务协议查询。原有 `capability_list` 和 `capability_describe` 保留原来的引擎能力范围。旧服务没有 `/extensions` 时可先查询本机包，升级后再核对服务端。
+完整版 MCP 提供只读的 `capability_scenes`、`capability_scene` 和 `capability_catalog`。例如查询 `capability_scene` 时传 `{"id":"youtube","origin":"server"}`。返回的是该安装版本支持的场景和关联能力。启用情况、样本时效和当前选路仍用任务协议查询。旧服务没有 `/extensions` 时，`capability_list` 和 `capability_describe` 仅查询该服务支持的引擎能力。请勿将本机支持范围当成服务端实际能力。
 
 1. **声明能力**。在 capabilities 中设置唯一 id、adapter、scope、origins、cost 和 types。优先复用已有指标。引擎能力使用 engine，在 [builtins.rb](lib/capabilities/builtins.rb) 中用 `catalog.bind(registry, :能力ID)` 绑定处理函数。新 Ruby 文件要加入 package.json 的 files。采集仍通过调度器执行。
 2. **声明场景**。在 scenes 中填写 id、name、execution、adapter、requires 和 optional。普通候选来源通过 source 引用已有列表。软路由场景还声明订阅组 group、优选组 preferred 和路由器临时组 router_group。仅组合现有服务端指标时也可以直接配置命名策略，无需增加内置场景。

@@ -201,6 +201,7 @@
     },
     {
       "id": "home_http",
+      "fresh_seconds": 900,
       "adapter": "http_history",
       "scope": "node",
       "origins": [
@@ -217,6 +218,7 @@
     },
     {
       "id": "home_download",
+      "fresh_seconds": 4200,
       "adapter": "router_download",
       "scope": "node",
       "origins": ["router"],
@@ -230,6 +232,7 @@
     },
     {
       "id": "youtube_network",
+      "fresh_seconds": 3600,
       "adapter": "video_checks",
       "scope": "node",
       "origins": ["router"],

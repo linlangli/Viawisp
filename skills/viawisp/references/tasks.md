@@ -49,6 +49,8 @@
 
 ## 云端采集管理
 
+先查 diagnose 或 view=rank 的 network_health 和 sync。按[诊断字段](management.md#解读诊断)分开说明心跳、节点测速和订阅版本。仅有 publication_current=false 时不能认定路由器订阅已过期。云端 HTTP MCP 返回的诊断字段直接位于 data，本地按订阅查询则在 data.measurement。
+
 只读查询先用 view=rank 查 quality。downloads 是当前规则选中的单一出口对 Cloudflare 的短时下载样本。仅 state=ok 且 fresh=true 才可描述近期吞吐量。youtube 汇总已授权轻量探测的尝试数、成功数、成功延迟中位数和相邻成功延迟差的中位数。缺测和过期要指出，playback_verified=false 表示本报告无法验证实播、卡顿或分辨率。不要将节点序号套到另一版订阅。
 
 download_probe 默认关闭。用户明确需要时核对服务 router_download 和设备 health.download_supported。预览 goal=collection、mode=standard、原 seconds、download_probe=true，说明采集器启动满一小时并保持心跳后，通过当前规则每小时最多一次 2 MiB，按套餐倍率计费。video_probe 是独立开关，沿用原有视频流程。离开标准模式会关闭两项主动探测。变更须确认，保存后再核对心跳与 applied。

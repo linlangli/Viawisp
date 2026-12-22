@@ -2,12 +2,35 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"runtime"
 	"sync"
 	"time"
 )
+
+// Read the running executable once, even when its path was replaced during an
+// upgrade. Unsupported builds omit this optional, backwards-compatible header.
+var packageVersion string
+var runningBuild = sync.OnceValue(func() string {
+	if packageVersion == "" {
+		return ""
+	}
+	file, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, file); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%s/%s/%x", runtime.GOARCH, packageVersion, h.Sum(nil))
+})
 
 // Heartbeats never carry endpoint names, raw errors, user traffic or commands.
 type heartbeat struct {
@@ -65,6 +88,9 @@ func (m *monitor) poll(cfg settings, cl *http.Client) {
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.Token)
 	req.Header.Set("X-Viawisp-Download", "1")
+	if build := runningBuild(); build != "" {
+		req.Header.Set("X-Viawisp-Build", build)
+	}
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := cl.Do(req)
 	if err != nil {

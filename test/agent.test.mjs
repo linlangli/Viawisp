@@ -65,7 +65,7 @@ test('server fingerprint tracks runtime changes independently of local setup and
   for (const path of ['lib/setup.rb', 'lib/menu.rb', 'package.json']) {
     assert.equal(serverDigest({ ...files, [path]: 'changed' }), digest)
   }
-  for (const path of ['server/control.py', 'lib/engine.rb', 'server/measurements.py', 'server/device_metrics.py', 'server/router_metrics.py', 'server/router_scenes.py', 'server/home_priority.py', 'server/scene_priority.py', 'server/video_cost.py',
+  for (const path of ['server/control.py', 'lib/engine.rb', 'server/measurements.py', 'server/device_metrics.py', 'server/router_metrics.py', 'server/router_diagnostics.py', 'server/router_scenes.py', 'server/home_priority.py', 'server/scene_priority.py', 'server/video_cost.py',
     'router/catalog.json', 'lib/core/extensions.rb', 'server/extensions.py', 'lib/core/probe_pipeline.rb', 'lib/core/metrics.rb', 'lib/capabilities/builtins.rb',
     'templates/base.yaml', 'server/compose/Dockerfile']) {
     assert.ok(files[path])
@@ -133,6 +133,8 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
       return res.end(JSON.stringify([{ id: 's', pid: 'p', paused: 0 }]))
     }
     if (req.url === '/api/v2/subscriptions/s' && req.method === 'GET') return res.end(JSON.stringify({token}))
+    if(req.url==='/api/v2/extensions') return res.writeHead(404).end('{"detail":"not_found"}')
+    if(req.url==='/api/v2/capabilities') return res.end('[{"id":"network"}]')
     if (req.url.endsWith('/missing')) res.writeHead(404)
     res.end(JSON.stringify(req.url.endsWith('/missing') ? { detail: 'not_found', key } : { job: 'abc' }))
   })
@@ -162,7 +164,6 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   const source = { id: 'a', name: '机场', url: 'https://example.org/secret' }
   for (const [tool, args, method, path, data = '', request] of [
     ['doctor', {}, 'GET', 'health'],
-    ['capability_list', {origin:'server'}, 'GET', 'capabilities'],
     ['subscription_device', {id:'s', action:'list'}, 'GET', 'subscriptions/s/devices'],
     ['subscription_device', {id:'s', action:'ranking', device:'phone', network:'wifi'}, 'GET', 'subscriptions/s/devices/phone/wifi'],
     ['source_apply', source, 'PUT', 'sources/a', source],
@@ -188,6 +189,9 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
     assert.deepEqual(response.structuredContent, { result: { job: 'abc' } })
     assert.deepEqual(calls.pop(), [method, '/api/v2/' + path, data, request])
   }
+  assert.deepEqual((await call('capability_list',{origin:'server'})).structuredContent.result,[{id:'network'}])
+  assert.equal(calls.pop()[1],'/api/v2/capabilities')
+  assert.equal(calls.pop()[1],'/api/v2/extensions')
   const youtube = (await call('capability_scene', {id:'youtube'})).structuredContent.result
   assert.deepEqual(youtube.requires, ['playback'])
   assert.equal(youtube.capabilities.find(c => c.id === 'playback').types['playback.quality_pct'], 'number')

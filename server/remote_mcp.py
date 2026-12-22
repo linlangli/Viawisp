@@ -143,7 +143,10 @@ def gateway(store):
         row = target(router_id)
         if not row:
             return blocked("router_missing")
-        return result(row, "先检查心跳和应用代次，再检查样本状态。离线时请在局域网检查采集服务。", goal="diagnose")
+        report = rm.analyze(store, router_id, 24, 5)
+        return result(dict(row, network_health=report.get("network_health"), sync=report.get("sync"),
+                           measurement_status=report["status"]),
+                      "心跳只代表采集器状态。按 network_health 检查测速覆盖及失败，按 sync 核对内容版本。", goal="diagnose")
 
     def change(op, ticket=None):
         identity = principal.get()

@@ -186,7 +186,7 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
     if (tool==='diagnose') {
       if (args.router_id) {
         if (args.ssh || args.connection_id) return invalid(tool)
-        return normalize(tool,await router('collection',args,signal))
+        return normalize(tool,await router('diagnose',args,signal))
       }
       if (args.ssh && args.connection_id) return invalid(tool)
       if (args.ssh) {
@@ -321,9 +321,9 @@ const managementInputs = {
   execute:{goal:z.literal('manage'),revision:connectionKey,confirm:z.literal(true)}
 }
 const managementHelp = {
-  discover:'传 environment=true 检查本机版本、Skill、依赖、权限、服务兼容和订阅。local_only=true 禁止联网。',
+  discover:'传 environment=true 核对插件、运行中 MCP、Skill、服务端及采集器的构建与能力差异。local_only=true 禁止联网。',
   status:'传 task.action 查看 server/source/profile/subscription/monitor/network/device/history/job/receipt/client。可用订阅 ID 或 subscription_name。',
-  diagnose:'优先用 task.action=network 按订阅查已有云端报告。传 task 做只读检查，支持订阅、监控、设备、服务和任务回执，不触发测速。',
+  diagnose:'用 task.action=network 按订阅查采集器、网络分级与订阅版本差异。传 task 做只读检查，支持订阅、监控、设备、服务和任务回执，不触发测速。',
   plan:'仅明确要求本机单次测速时用 device.probe。管理任务用 goal=manage 和 task。profile.patch 与 monitor.patch 按订阅 ID 或 subscription_name 定位，只传变化的 values。source.import 仅接受本机私密输入的编号。client.enable 默认只读。',
   recover:'传 goal=manage 和 task，undo 按回执撤销配置，subscription.rollback 恢复内容，server.restore 恢复快照。',
   execute:'管理任务仅传原 goal=manage、revision 和 confirm=true。回执 pending 时继续用 status 查询。'

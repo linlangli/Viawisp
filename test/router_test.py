@@ -163,6 +163,9 @@ proxy-groups:
             self.assertEqual(apply(op),"blocked")
             sample = self.window(0,generation=1,started=self.now-300,video_checks=[dict(node=1,ms=50)])
             self.assertIn("video_nodes",self.send(sample))
+            diagnosis = rpc("diagnose", router_id=self.rid)["data"]
+            self.assertEqual(diagnosis["sync"]["state"], "current")
+            self.assertIn("no_eligible", diagnosis["network_health"]["issues"])
             self.send(dict(sample, video_checks=sample["video_checks"]*2),422)
             self.assertEqual(rpc("recover",router_id=self.rid)["status"],"ready")
             self.assertTrue(rpc("status",router_id=self.rid)["data"]["collection"]["desired"]["video_probe"])
@@ -298,6 +301,55 @@ proxy-groups:
         self.assertEqual(rank["groups"][0]["current"]["latest_ms"], 34)
         self.assertEqual(rank["activity"][0]["download_bytes"], 25)
 
+    def test_healthy_heartbeat_does_not_mask_failed_nodes(self):
+        names = ["line"+str(n) for n in range(86)]
+        body = json.dumps({"proxies":[dict(name=n) for n in names],
+                           "proxy-groups":[dict(name="group",type="url-test",proxies=names)]})
+        with self.store.transaction() as db:
+            self.store.replace(db,self.sid,body,"{}")
+        for age in (600, 300, 0):
+            points = [dict(group=1,node=i+1,at=self.now-age-1,ms=0 if i else 250,selected=not i) for i in range(86)]
+            self.send(self.window(age, digest=digest(body), points=points))
+        rank = self.call("GET", self.route+"/analysis")
+        self.assertEqual(rank["status"], "available")
+        self.assertEqual(self.call("GET", "/routers")[0]["state"], "healthy")
+        health = rank["network_health"]
+        self.assertEqual(health["level"], "critical")
+        self.assertEqual(health["groups"][0], dict(group=1,expected=86,tested=86,failed=85,eligible=1,latest_at=self.now-1,
+                         coverage_pct=100,success_pct=1.16,issues=["mass_failure","single_candidate"]))
+        self.assertEqual([n["source_index"] for n in rank["groups"][0]["best"]], [1])
+
+    def test_legacy_no_pin_only_uses_exact_archive_and_late_window_cannot_rewind(self):
+        self.send(self.window(120))
+        self.send(self.window(300))
+        with self.store.transaction() as db:
+            self.store.replace(db,self.sid,self.body.replace("Private-A","Renamed"),"{}")
+        sync = self.call("GET",self.route+"/analysis")["sync"]
+        self.assertEqual(sync["state"],"older_base")
+        self.assertGreater(sync["archived"],0)
+        self.assertEqual(sync["last_match_at"], self.now-120)
+        self.assertIsNone(sync["changes"])
+        with self.store.transaction() as db:
+            db.execute("DELETE FROM versions")
+        self.assertEqual(self.call("GET",self.route+"/analysis")["sync"]["state"],"unknown")
+
+    def test_missing_samples_do_not_count_as_failures(self):
+        self.send(self.window(0,points=self.window(0)["points"][:1]))
+        health = self.call("GET", self.route+"/analysis")["network_health"]
+        self.assertIn("low_coverage", health["issues"])
+        self.assertEqual(health["groups"][0]["coverage_pct"],50)
+        self.assertEqual(health["groups"][0]["failed"],0)
+
+    def test_heartbeat_build_is_optional_and_validated(self):
+        pulse = dict(protocol=1, applied=0, queued=0, dropped=0, recovered=0, failures=0,
+                     error="none", last_error=0, last_ack=0)
+        for build in ["amd64/0.1.0-beta.7/"+("f"*64), "bad-build", ""]:
+            self.client.headers["X-Viawisp-Build"] = build
+            self.call("POST", "/router-heartbeat", pulse, 200, self.token)
+            metadata = self.call("GET","/routers")[0]["collection"]["health"].get("build")
+            self.assertEqual(metadata, dict(arch="amd64",version="0.1.0-beta.7",digest="f"*64)
+                             if build.startswith("amd64") else None)
+
     def test_ranking_and_scope(self):
         path = self.route+"/analysis"
         self.assertEqual(self.call("GET", path)["status"], "missing")
@@ -314,6 +366,11 @@ proxy-groups:
         self.send(latest)
         rank = self.call("GET", path)
         self.assertEqual(rank["status"], "available")
+        check = rank["network_health"]
+        self.assertEqual(check["level"], "warning")
+        self.assertEqual(check["groups"][0]["coverage_pct"], 100)
+        self.assertEqual(check["groups"][0]["success_pct"], 50)
+        self.assertEqual(check["excluded"], 2)
         self.assertEqual(rank["other_contexts"], 2)
         self.assertEqual(rank["activity"][0]["download_bytes"], 80)
         node, = rank["groups"][0]["best"]
@@ -321,6 +378,8 @@ proxy-groups:
         with patch("router_metrics.time.time", return_value=self.now+901):
             old = self.call("GET", path)
         self.assertEqual(old["status"], "stale")
+        self.assertEqual(old["network_health"]["level"], "unknown")
+        self.assertEqual(old["network_health"]["groups"][0]["tested"], 0)
         self.assertEqual(old["groups"][0]["best"], [])
         self.call("GET", path+"?hours=169", None, 422)
 

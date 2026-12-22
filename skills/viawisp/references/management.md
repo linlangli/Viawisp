@@ -11,6 +11,14 @@
 5. 只有 status=ready 且用户同意本次具体计划，才复制 next.arguments，仅增加 confirm=true 调用 viawisp_execute。不得拼装 revision。当前 MCP 进程中有效五分钟且只能用一次。环境、目标或配置变更后需重新预览。blocked 后不要自动改用分项工具或重试。
 6. outcome=pending 说明已入队，按 next.tool/arguments 稍后继续查询，不问用户重新授权，不重复发起。只在 done 且回读成功后报告完成。发布成功仍需终端刷新。失败先查 receipt，区分保存配置与发布内容。涉及部署遵循 Skill 主文档的配对、端口、备份、证书协议和单独授权要求。
 
+## 解读诊断
+
+- 环境检查先看 components.plugin、mcp、skills、server、collectors。mcp.changed 显示进程启动后变化的组件。restart_required 时先重启 Agent 再预览。Skill 同时核对主文件与随包发布的参考文件。仅安装一个平台的 Skill 即可。server.missing 是缺少的接口标记，版本号相同也要检查构建。采集器版本来自最近心跳，设备离线时注明时间。不同构建不能推断升级方向，unknown 代表无证据，不自动部署。
+- `viawisp_diagnose({"task":{"action":"network","subscription_name":"日常"}})` 同时检查采集、网络和同步。network_health.groups 分组返回 15 分钟内已测数量、预期节点数、覆盖率、失败数、成功率及网页排名合格数。说明合格数与实际家庭下发数的区别，下发用 view=priority。若服务仅提供旧统计，historical_failures 只能描述查询区间内各节点的最后一次结果。
+- critical 表示至少 3 个近期样本节点且失败比例达到 80%。warning 可能来自失败比例达 20%、覆盖率低于 80%、无候选或多节点只剩一个候选。unknown 需检查时效、窗口和网络。缺测不能等于失败。报告实际分子和分母，先检查测速目标、路由器状态和发布差异。禁止自动改策略或启动本机测试。
+- sync 比较 base 基础内容、delivered 当前下发和 observed 路由器上报。current 完全一致，derived 为同一基础版的不同派生内容，base_only 表示路由器用基础版。older_base 有历史版本证据。nodes_differ 只确认节点集合不同，same_nodes 只确认身份相同，unknown 暂不能归因。changes 从路由器到当前基础版统计新增、删除和变更，null 表示无法可靠比较。last_match_at 是最后一次观测到完全一致的窗口时间，无法据此推断客户端下载时间。不要用同一个序号跨版本关联节点。
+- 网络报告的 capabilities 显示家庭 HTTP、下载和 YouTube 轻量探测的支持、开关、回执和样本时效。区分开关与设备已应用，fresh 只说明样本时间。具体成功与否查对应质量报告。下载、轻量探测和实播需分别授权。
+
 ## 常见任务
 
 - **私密导入**　先让用户本人在可信本机执行 `viawisp import-source`，核对目标后粘贴原始 HTTPS 链接。不要代跑或读取输入。只接收返回的 32 位导入编号。编号在服务进程中有效 10 分钟，成功使用一次后失效。预览 `{"goal":"manage","task":{"action":"source.import","id":"primary","values":{"name":"主线路","handle":"用户返回的编号"}}}`。同 ID 会替换来源，检查 profiles 和 affected。添加来源后单独预览 profile.patch 的完整 sources 列表。移除仅限未使用来源，用 source.remove 和来源 id。

@@ -348,9 +348,16 @@ func TestCloud(t *testing.T) {
 }
 
 func TestPulseAndChoices(t *testing.T) {
+	oldBuild := runningBuild
+	t.Cleanup(func() { runningBuild = oldBuild })
+	build := "arm64/0.1.0-beta.7/" + strings.Repeat("a", 64)
+	runningBuild = func() string { return build }
 	body := `{"protocol":1,"generation":2,"seconds":360,"mode":"latency","report_choices":true}`
 	code := 200
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Viawisp-Build") != build || r.Header.Get("X-Viawisp-Download") != "1" {
+			t.Error("missing collector metadata")
+		}
 		if r.URL.Path != "/api/v2/router-heartbeat" || r.Header.Get("Authorization") != "Bearer test" {
 			t.Error("identity")
 		}

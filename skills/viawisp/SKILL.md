@@ -23,6 +23,8 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 机场原始地址通过用户本机 `viawisp import-source` 私密提交，Agent 只接收导入编号。禁止主动索要或复述原始链接。远程授权优先为每台客户端单独创建有期限的只读权限，需要变更采集或排序时才授权 manage。旧共享凭证仅通过完整本机插件的 server_remote_mcp_status 和 server_remote_mcp_configure 管理，轮换或撤销影响所有使用该共享凭证的客户端。变更前须明确确认，凭证仅经本机剪贴板交付，提醒用户粘贴后清空。
 
+检查版本时先看环境发现的 components 和 recommendations。若旧 MCP 没有 environment 参数，提示核对安装来源并重启 Agent。只读检查不会授权升级或刷新。网络诊断同时看采集器、measurement.network_health 与 measurement.sync。healthy 只描述采集状态，available 仅表示有合格候选。即使两者正常也要报告大量失败和唯一候选。按[诊断字段](references/management.md#解读诊断)分别说明证据。
+
 ## 软路由优先使用任务入口
 
 用户要求接入软路由、采集、查看 YouTube 或 PS5 表现、测试、切换或恢复时，先读 [任务协议](references/tasks.md)。有 `viawisp_discover` 时按此协议处理，使用 `viawisp_status` 查云端数据、`viawisp_diagnose` 单独检查、`viawisp_plan` 预检变更、`viawisp_recover` 预检本地恢复。仅在用户明确同意本次计划后使用 `viawisp_execute`。精简模式只有这六个工具，已有服务接入用 goal=connect。
@@ -59,7 +61,7 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 用户描述目标即可。由 Agent 通过插件完成服务接入、部署、配置、策略修改和验证，避免让用户编写 YAML 或自行执行部署脚本。用户本人只需提供缺少的信息、确认影响和执行必要的本机交互。首次连接成功后，先列出现有订阅和计划。没有订阅时说明如何接入机场和创建第一条订阅。已有订阅时给出使用实际订阅名称的修改、预演和测速示例。
 
-用户询问实际速度、延迟、抖动或视频体验时，使用目标设备、当前网络的本机探测，核对采样时间和订阅版本。没有匹配样本时说明缺测及如何在目标设备采集。服务器数据只描述服务器路径，不能用它回答客户端实际延迟。IP 信誉可由服务器查询，出口 IP 不同或会轮换时说明结果只对应已检测出口。先看实际分组类型。url-test 在各客户端独立选路，服务器看不到当前选择。Viawisp 设备排名只供诊断。
+用户询问实际速度、延迟、抖动或视频体验时，先按默认分工检查已有报告，核对采样时间、目标设备、网络和订阅版本。没有匹配样本时说明缺测及如何在目标设备采集。服务器数据只描述服务器路径，不能用它回答客户端实际延迟。IP 信誉可由服务器查询，出口 IP 不同或会轮换时说明结果只对应已检测出口。先看实际分组类型。url-test 在各客户端独立选路，服务器看不到当前选择。Viawisp 设备排名只供诊断。
 
 ## 先查已有服务
 
@@ -134,9 +136,9 @@ ranking:
 
 ## 能力发现和命名策略
 
-- 完整版 MCP 可用 capability_scenes 列出场景，capability_scene 传 id 查看必需、可选能力和各自的采集位置，capability_catalog 查看完整目录。origin=local 读取安装包，origin=server 读取服务端随包声明的跨端能力。doctor 返回 extension_catalog=1 时支持服务端查询。旧服务仍可用 capability_list 查看原有采集能力。不要把本机目录当作线上已支持的功能。
+- 完整版 MCP 可用 capability_scenes 列出场景，capability_scene 传 id 查看必需、可选能力和各自的采集位置，capability_catalog 查看完整目录。origin=local 读取安装包，origin=server 读取服务端随包声明的跨端能力。doctor 返回 extension_catalog=1 时支持服务端查询。capability_list 与 capability_describe 现在覆盖全部执行位置。旧服务缺少 extensions 接口时两者仅返回旧版服务端引擎能力。不要把本机目录当作线上已支持的功能。
 - 目录只说明实现支持。检查用户是否启用、实测是否新鲜、是否实际下发时，仍按任务协议查询对应状态。场景 youtube 依赖 playback，单节点能力 youtube 的测试不可替代专项实播。目录中外部采集项不直接用作 profile.strategies 的指标。单纯查询目录不会触发测量、修改配置或授权切换。
-- 编写服务端自定义策略前，用 capability_list 传 origin=server 确认实际能力，再用 capability_describe 传 origin=server 和 id 查询指标类型。local 为本机安装包目录。旧服务器返回 404 时说明升级需求，不推测支持情况。设备端下载、视频指标不能直接用于服务端评分。
+- 编写服务端自定义策略前，用 capability_list 传 origin=server 确认实际能力，再用 capability_describe 传 origin=server 和 id 查询指标类型。local 为本机安装包目录。旧服务器返回 404 时说明升级需求，不推测支持情况。server_metric=true 只说明引擎能在服务端采集，使用前仍需校验策略。设备端下载、视频和路由器外部指标不能直接用于服务端评分。
 - 在 profile.strategies 中以短 ID 定义命名策略，目标 groups 项增加 strategy 引用。同一策略可以跨组复用。保留已有 source 的候选范围、include 和其他组。未要求更改算法时不主动绑定。例子如下。
 
 ```yaml

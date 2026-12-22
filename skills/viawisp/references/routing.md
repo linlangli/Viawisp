@@ -17,7 +17,7 @@
 ## 先看结果
 
 1. 调 `openclash_router_status({})`。核对 service、subscription_id、router_id。多设备时由用户指定，不能默认第一台。缺登记时读 [常驻流程](router.md)。不要新建订阅。
-2. 调 `openclash_router_scenes`，传 router_id。需要名称才加 include_names=true。仅 state=healthy 可分析。publication_current=false 时指明使用的历史版本，禁止拿最新发布的序号替换。activity 仅是近一天的匿名活动。没有 scenes 就说明专用实测尚未就绪。若只有网页延迟，用 `openclash_router_rank` 选出待测候选，禁止称它为游戏或实播最佳。
+2. 调 `openclash_router_scenes`，传 router_id。需要名称才加 include_names=true。仅 state=healthy 可分析。publication_current=false 时用 view=rank 的 sync 核对基础版和派生版关系。仅在确认历史版本后说明版本号，禁止拿最新发布的序号替换。activity 仅是近一天的匿名活动。没有 scenes 就说明专用实测尚未就绪。若只有网页延迟，用 `openclash_router_rank` 选出待测候选，禁止称它为游戏或实播最佳。
 3. 按 kind 分开报告 current、measured_at、batches、ranking、best、suggested、guard、mode。best 为空表示没有达标节点。suggested 为空表示保持当前出口。有 suggested 只能说达到改善门槛。只有设备 status 回读 current 与 event=switched 或 rolled_back 一致才报告已切换。查询到此结束。
 4. reason=missing、need_second_run 表示缺测或缺第二轮，decoder_limited 表示掉帧过高，unstable、margin 表示改善不稳定或不足。current_ok 表示当前视频已达标。no_qualified_node 表示本轮没有达标候选。probe_failed 表示探测不完整，不能据此判断节点故障。
 

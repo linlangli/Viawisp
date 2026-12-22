@@ -1,11 +1,12 @@
 // Session-scoped plans. The API also checks a signed revision inside its write transaction.
 import { setTimeout as delay } from 'node:timers/promises'
 import { randomBytes, createHash } from 'node:crypto'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
+import { collectorVersion, measurements, networkIssues, networkNotice } from './diagnostics.mjs'
 import { analysis, routerRow } from './openclash-router.mjs'
 import { scheduler } from './openclash-scheduler.mjs'
 import { endpoint } from './onboarding.mjs'
@@ -58,25 +59,42 @@ export const queries = z.discriminatedUnion('action',[
 ])
 
 const sha = data => createHash('sha256').update(data).digest('hex')
+const packagedFiles=(dir,pattern)=>readdirSync(dir,{recursive:true,withFileTypes:true})
+  .filter(f=>f.isFile() && pattern.test(f.name))
+  .map(f=>join(f.parentPath??f.path,f.name).slice(dir.length+1)).sort()
+const fingerprint=(dir,files)=>sha(files.map(file=>file+'='+sha(readFileSync(join(dir,file)))).join('\n'))
+const skillPath=join(root,'skills/viawisp')
+const binaryCache=new Map()
+function binaryDigest(arch) {
+  try {
+    const path=join(root,'router/bin/linux-'+arch)
+    const {size,ino,mtimeMs,ctimeMs}=statSync(path)
+    const key=[size,ino,mtimeMs,ctimeMs].join('/')
+    if(binaryCache.get(arch)?.key!==key) binaryCache.set(arch,{key,value:sha(readFileSync(path))})
+    return binaryCache.get(arch).value
+  } catch { return null }
+}
 function fingerprints() {
-  const files = directory => readdirSync(join(root,directory),{recursive:true,withFileTypes:true})
-    .filter(f=>f.isFile() && /\.(md|mjs)$/.test(f.name))
-    .map(f=>join(f.parentPath ?? f.path,f.name)).sort()
-  const fingerprint = paths => sha(paths.map(file=>sha(readFileSync(file))).join(''))
+  const agent=packagedFiles(join(root,'agent'),/\.(mjs|sh|rb|py)$/).map(f=>'agent/'+f)
+  const local=['bin/viawisp','bin/viawisp.rb','lib/remote.rb','lib/device_probe.rb','lib/client_auth.rb',
+    'router/catalog.json','router/viawisp.init','server/compose/manage.py']
   return {
     version:JSON.parse(readFileSync(join(root,'package.json'))).version,
-    mcp:fingerprint([...files('agent'),join(root,'lib/remote.rb'),join(root,'bin/viawisp')]),
-    skill:fingerprint(files('skills/viawisp')),
+    mcp:fingerprint(root,[...agent,...local]),
+    skill:fingerprint(skillPath,packagedFiles(skillPath,/\.md$/)),
+    router:{amd64:binaryDigest('amd64'),arm64:binaryDigest('arm64')},
     server:JSON.parse(bundle()['package.json']).serverDigest
   }
 }
 function skillState() {
   const installed = {}
+  const files=packagedFiles(skillPath,/\.md$/)
+  const expected=fingerprint(skillPath,files)
   for (const [agent,path] of Object.entries({agents:join(homedir(),'.agents'),claude:process.env.CLAUDE_CONFIG_DIR||join(homedir(),'.claude')})) {
-    try {
-      const actual=readFileSync(join(path,'skills/viawisp/SKILL.md'))
-      installed[agent]=actual.equals(readFileSync(join(root,'skills/viawisp/SKILL.md')))?'matched':'different'
-    } catch { installed[agent]='missing' }
+    const dir=join(path,'skills/viawisp')
+    try { statSync(join(dir,'SKILL.md')) } catch { installed[agent]='missing'; continue }
+    try { installed[agent]=fingerprint(dir,files)===expected?'matched':'different' }
+    catch { installed[agent]='different' }
   }
   return installed
 }
@@ -146,7 +164,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
     try {
       const auth=await invoke('auth status')
       const current=versions()
-      const stale=loaded.version!==current.version || loaded.mcp!==current.mcp || loaded.skill!==current.skill || loaded.server!==current.server
+      const changed=['version','mcp','skill','server','router'].filter(key=>JSON.stringify(loaded[key])!==JSON.stringify(current[key]))
+      const stale=changed.length>0
       const localOnly=args.local_only===true
       const connected=auth.admin && !auth.v1 && !auth.migration_pending
       if(tool==='discover') {
@@ -155,6 +174,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
           dependencies:{...host.dependencies,browser:host.browser_found,mihomo:host.mihomo_found,user_service:host.user_service},
           service:auth.url,permission:auth.admin?'admin':auth.operator?'operator':'none',migration_pending:auth.migration_pending,
           server_check:localOnly?'skipped':!auth.url?'not_connected':!connected?'admin_required':'unavailable'}
+        data.components={plugin:{version:current.version},mcp:{version:loaded.version,state:stale?'restart_required':'matched',changed},
+          skills:data.skills,server:{state:data.server_check},collectors:[]}
         const catalog=await invoke('capability catalog')
         data.capabilities=catalog.capabilities.map(c=>c.id)
         data.scenes=catalog.scenes.map(s=>s.id)
@@ -163,18 +184,25 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             const health=await invoke('doctor')
             data.server={version:health.server_version??null,api:health.api,task_protocol:health.task_protocol??null,
               remote_clients:health.remote_clients===1,pending:health.pending,
-              digest:!health.server_digest?'unknown':health.server_digest===loaded.server?'matched':'different'}
+              digest:!health.server_digest?'unknown':health.server_digest===current.server?'matched':'different'}
+            data.components.server={version:data.server.version,state:data.server.digest,
+              running:health.server_digest?.slice(0,12),target:current.server.slice(0,12),
+              missing:['task_protocol','router_diagnostics','router_download','extension_catalog'].filter(k=>health[k]!==1)}
             data.server_check=health.task_protocol===1?'compatible':'upgrade_required'
             data.subscriptions=(await invoke('subscription list')).map(summary)
             const routers=await inventory(health,auth.url)
+            data.components.collectors=routers.filter(r=>r.state!=='revoked').map(row=>collectorVersion(row,health,current.router))
             data.routers=routers.map(({router_id,subscription_id,state,last_sample})=>({router_id,subscription_id,state,last_sample}))
             for(const entry of data.subscriptions) entry.collection=placement(entry,routers)
           } catch { data.inventory_incomplete=true }
         }
         data.recommendations=[]
         if(stale) data.recommendations.push('restart_agent')
-        if(!Object.values(data.skills).includes('matched')) data.recommendations.push('check_skill_installation')
+        if(!Object.values(data.skills).includes('matched') || Object.values(data.skills).includes('different')) data.recommendations.push('check_skill_installation')
         if(data.server_check==='upgrade_required') data.recommendations.push('preview_server_upgrade')
+        else if(data.components.server.state==='different'||data.components.server.missing?.length) data.recommendations.push('check_server_build')
+        if(data.components.collectors.some(c=>c.state!=='matched'||c.missing.length)) data.recommendations.push('check_collector_build')
+        if(data.inventory_incomplete) data.recommendations.push('check_inventory')
         if(!auth.url) data.recommendations.push('connect_existing_service')
         return done(data,stale?'运行中的插件与安装包不同，请重启 Agent。':
           data.server_check==='upgrade_required'?'先预览服务端升级，保留现有连接。':'按当前权限和功能标记选择任务。版本指纹不同不代表版本更旧。')
@@ -205,11 +233,11 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
           if(applied===false) issues.push('settings_pending')
           if(mode==='paused') issues.push('collection_paused')
           if(state!=='healthy') issues.push('router_'+state)
-          if(data.measurement.status!=='available') issues.push('measurement_'+data.measurement.status)
+          issues.push(...networkIssues(data.measurement))
         }
         if(data.task_protocol!==undefined && data.task_protocol!==1) issues.push('upgrade_required')
         if(data.ai?.failures || data.auto?.failures) issues.push('monitor_failures')
-        return done({...data,issues},issues.length?'发现需要核对的状态，未执行变更。':'已完成现有数据检查，未主动测速。')
+        return done({...data,issues},data.measurement?networkNotice(data.measurement):issues.length?'发现需要核对的状态，未执行变更。':'已完成现有数据检查，未主动测速。')
       }
       const request=(preview, effect, context={})=>{
         if (preview.clears_device_history) effect+=' 将清除该订阅的设备测量记录。'
@@ -301,7 +329,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         if(action==='monitor') return report({subscription:summary(entry),profile:entry.pid?safeProfile(await invoke('profile get '+entry.pid)):null,
           ai:entry.ai_monitor,auto:entry.auto_monitor})
         if(action==='network' || action==='device.enable') {
-          const collection=placement(entry,await inventory(health,auth.url))
+          const inventoryRows=await inventory(health,auth.url)
+          const collection=placement(entry,inventoryRows)
           const data={subscription:summary(entry),collection,
             server:{passed:entry.summary?.passed,candidates:entry.summary?.candidates}}
           const routers=collection.routers
@@ -311,10 +340,12 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             const router=task.router_id?routers.find(r=>r.router_id===task.router_id):routers.length===1?routers[0]:null
             if(!router) return {status:'input',outcome:'target_required',data,
               next:{kind:'ask',field:'router_id',choices:routers,message:'请指定本订阅下唯一有效的软路由。'}}
-            const {status,groups,quality,measured_at,publication_current,source_version}=analysis.parse(
+            const {digest,activity,...measurement}=analysis.parse(
               await invoke('subscription router',{action:'rank',service:auth.url,router_id:router.router_id,hours:24,limit:5}))
-            return report({...data,router,measurement:{status,groups,quality,measured_at,publication_current,source_version},
-              note:'最近 24 小时云端记录。检查心跳、样本时间和版本。下载只代表该出口，YouTube 连通性不能证明播放流畅。未启动测速。'})
+            const row=inventoryRows.find(r=>r.router_id===router.router_id)
+            return report({...data,router,measurement,capabilities:measurements(row,health,measurement),
+              collector:collectorVersion(row,health,current.router),
+              note:networkNotice(measurement)+'最近 24 小时云端记录。检查心跳、样本时间和版本。下载只代表该出口，YouTube 连通性不能证明播放流畅。未启动测速。'})
           }
           if(routers.length) return stop('router_registered','订阅已有软路由，请先查网络报告。如需比较当前电脑网络，可按需单次诊断。',data)
         }

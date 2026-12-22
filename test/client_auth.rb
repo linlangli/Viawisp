@@ -40,7 +40,8 @@ class ClientAuthTest < Minitest::Test
                                  serving: false, revision: 'a' * 64, windows: 6, eligible: 1, reason: 'ready', published: [],
                                  top: [{index: 2, latest_at: Time.now.to_i, success: 5, attempts: 5,
                                         median_ms: 51, p95_ms: 82, jitter_ms: 4}])
-                 when req.path.end_with?('/analysis') then '{"status":"missing","groups":[],"activity":[]}'
+                 when req.path.end_with?('/analysis')
+                   JSON.generate(@analysis || {status: 'missing', groups: [], activity: []})
                  when req.path == '/api/v2/sources' && role == :operator
                    res.status = 403
                    '{"detail":"admin_required"}'
@@ -288,7 +289,21 @@ class ClientAuthTest < Minitest::Test
     assert_equal [['/api/v2/subscriptions', :admin]], @calls.uniq
   end
 
+  def test_cloud_report_distinguishes_network_failure_and_sync
+    @analysis = {status: 'available', groups: [], activity: [], network_health: {
+      level: 'critical', windows: 4, excluded: 0, issues: ['mass_failure'],
+      groups: [{group: 2, expected: 86, tested: 86, failed: 85, eligible: 1, success_pct: 1.16,
+                coverage_pct: 100, issues: ['mass_failure']}]},
+      sync: {state: 'derived', base: 'a'*12, delivered: 'b'*12, observed: 'c'*12, archived: nil,
+             published_at: Time.now.utc.iso8601, last_match_at: Time.now.to_i, changes: {added: 0, removed: 0, changed: 0}}}
+    check_cloud_menu
+  end
+
   def test_cloud_menu_needs_no_local_router_record
+    check_cloud_menu
+  end
+
+  def check_cloud_menu
     # The SDK filters RUBYOPT for subprocesses. Keep the Keychain stand-in inside the test HOME.
     File.write(File.join(@home, 'ruby'), "#!/bin/sh\nexec /usr/bin/ruby -r./test/keychain_stub \"$@\"\n", perm: 0700)
     @env['PATH'] = "#{@home}:#{ENV.fetch('PATH')}"
@@ -303,7 +318,14 @@ class ClientAuthTest < Minitest::Test
       w.puts '5'
       assert r.expect('1. 查看近 24 小时网页延迟和流量', 8)
       w.puts '1'
-      assert r.expect('状态 missing', 8)
+      if @analysis
+        assert r.expect('家庭网络  严重异常', 8)
+        assert r.expect('已测 86/86 · 失败 85 · 成功率 1.16%', 5)
+        assert r.expect('最近确认一致', 5)
+        assert r.expect('新增 0 · 删除 0 · 变更 0', 5)
+      else
+        assert r.expect('状态 missing', 8)
+      end
       assert r.expect('按回车继续', 5)
       w.puts
       assert r.expect('查看软路由云端分析', 5)

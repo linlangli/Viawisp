@@ -143,7 +143,7 @@ def refresh_baseline(store, db, sid, body):
     try:
         baseline = base_groups(body, sp.choices(db, sid))
         if baseline:
-            encoded = store.cipher.encrypt(json.dumps(rm.mapping(baseline)).encode())
+            encoded = store.cipher.encrypt(json.dumps(dict(rm.mapping(baseline), base_digest=rm.digest(body))).encode())
             db.execute("INSERT OR REPLACE INTO home_editions VALUES(?,?,?,?)",
                        (sid, rm.digest(baseline), int(time.time()), encoded))
             db.execute("UPDATE flat_scenes SET baseline=? WHERE sid=?", (baseline, sid))
@@ -380,7 +380,7 @@ def evaluate(store, rid, change=None, *, scheduled=False, preview_only=False):
                 variants.clear()
         documents = [v[2] for v in variants] + [home_body, baseline]
         for body in dict.fromkeys(filter(None, documents)):
-            encrypted = store.cipher.encrypt(json.dumps(rm.mapping(body)).encode())
+            encrypted = store.cipher.encrypt(json.dumps(dict(rm.mapping(body), base_digest=rm.digest(row["profile"]))).encode())
             maps.append((sid, rm.digest(body), now, encrypted))
     with store.transaction() as db:
         if tuple(context(db, rid)) != tuple(row) or sp.choices(db, sid) != selected:

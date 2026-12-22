@@ -10,6 +10,7 @@ from collections import defaultdict
 from typing import Annotated, Literal
 
 import yaml
+import router_diagnostics as diagnostics
 import router_scenes
 import scene_priority
 import video_network
@@ -24,6 +25,10 @@ RETENTION = 7 * 86400
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS router_agents(
  id TEXT PRIMARY KEY, sid TEXT NOT NULL, token_hash TEXT UNIQUE, created INTEGER, revoked INTEGER);
+CREATE TABLE IF NOT EXISTS router_sync(
+ rid TEXT PRIMARY KEY, seen INTEGER NOT NULL, observed TEXT NOT NULL, base TEXT, last_match INTEGER);
+CREATE TRIGGER IF NOT EXISTS router_sync_cleanup AFTER DELETE ON router_agents
+ BEGIN DELETE FROM router_sync WHERE rid=OLD.id; END;
 CREATE TABLE IF NOT EXISTS router_windows(
  rid TEXT, finished INTEGER, payload BLOB, PRIMARY KEY(rid,finished));
 CREATE TABLE IF NOT EXISTS router_collection(
@@ -99,7 +104,7 @@ def collection(db, rid):
                              (not desired["download_probe"] or health.get("download_supported"))))
 
 
-def heartbeat(store, identity, data, download_supported=False):
+def heartbeat(store, identity, data, download_supported=False, build=""):
     rid, key = identity
     with store.transaction() as db:
         # Re-check the credential under the write lock. A paused subscription
@@ -108,6 +113,8 @@ def heartbeat(store, identity, data, download_supported=False):
                           (rid, key)).fetchone():
             raise HTTPException(401, "unauthorized")
         health = data.model_dump()
+        if metadata := diagnostics.collector_build(build):
+            health["build"] = metadata
         if download_supported:
             health["download_supported"] = True
         db.execute("""INSERT INTO router_collection(rid,seen,health) VALUES(?,?,?)
@@ -460,6 +467,15 @@ def ingest(store, identity, data):
                 save_map(store, db, rid, data.digest, None, config)
             db.execute("INSERT INTO router_windows VALUES(?,?,?)",
                        (rid, data.finished, store.cipher.encrypt(encoded)))
+            # Record positive evidence only. Upload time cannot establish when a
+            # client downloaded its profile. Never let offline retries rewind it.
+            exact = digest(body) == data.digest
+            base = digest(db.execute("SELECT profile FROM subscriptions WHERE id=?", (sid,)).fetchone()[0]) if exact else None
+            db.execute("""INSERT INTO router_sync VALUES(?,?,?,?,?) ON CONFLICT(rid) DO UPDATE SET
+                          seen=excluded.seen,observed=excluded.observed,
+                          base=CASE WHEN observed=excluded.observed THEN coalesce(excluded.base,base) ELSE excluded.base END,
+                          last_match=coalesce(excluded.last_match,last_match) WHERE excluded.seen>seen""",
+                       (rid, data.finished, data.digest, base, data.finished if exact else None))
             # Do not serve a ranking from a different home network during
             # the interval before the next scheduler tick. Ignore late retries.
             db.execute("""UPDATE home_priority SET body=NULL,report=NULL,expires=NULL
@@ -541,6 +557,44 @@ def quality_report(downloads, video, now, reason):
     return dict(downloads=downloads, youtube=checks[:40], playback_verified=False)
 
 
+def publication(store, binding, observed):
+    """Resolve only exact content from this subscription, never names or order."""
+    base, delivered = digest(binding["base"]), digest(binding["profile"])
+    current = mapping(binding["base"])
+    archived = None
+    if observed == base:
+        source = current
+    elif observed == delivered:
+        source = mapping(binding["profile"])
+    elif observed == binding["digest"] and binding["mapping"]:
+        source = json.loads(store.cipher.decrypt(binding["mapping"]))
+        archived = binding["version"]
+    else:
+        source = None
+    if not binding["revoked"] and (not source or "identities" not in source):
+        # A legacy collector may never have pinned a map. Only read history on
+        # a miss, outside the publication transaction, capped by retention.
+        with store.transaction(False) as db:
+            for version, encrypted in db.execute(
+                    "SELECT version,body FROM versions WHERE sid=? ORDER BY version DESC LIMIT 20", (binding["sid"],)):
+                old = store.cipher.decrypt(encrypted).decode()
+                if digest(old) == observed:
+                    source, archived = mapping(old), version
+                    break
+    if source and observed == binding["observed"] and binding["origin"]:
+        source = dict(source, base_digest=binding["origin"])
+    sync = diagnostics.synchronization(base, delivered, observed, source, current, archived,
+                                       binding["last_match"], binding["updated_at"])
+    expected = {}
+    if source:
+        nodes = set(source["nodes"])
+        for i, members in enumerate(source["groups"], 1):
+            size = len(nodes.intersection(members))
+            if size:
+                expected[i] = size
+    return sync, expected
+
+
 def analyze(store, rid, hours, limit):
     now = int(time.time())
     since = now - hours * 3600
@@ -556,7 +610,7 @@ def analyze(store, rid, hours, limit):
             w = unpack(store, row)
             context = w["digest"], w["runtime"], w["network"]
             if not scope:
-                scope, last = context, w["finished"]
+                scope, last, w_latest_incomplete = context, w["finished"], w["incomplete"]
             if scope != context or (used and scope[2] == "unknown"):
                 excluded += 1
                 continue
@@ -584,27 +638,39 @@ def analyze(store, rid, hours, limit):
                 counts[0] += t["observations"]
                 counts[1] += t["download"]
                 counts[2] += t["upload"]
-        binding = db.execute("""SELECT s.profile,s.paused,a.revoked,m.digest,m.version FROM router_agents a
+        binding = db.execute("""SELECT s.profile,s.paused,a.revoked,a.sid,m.digest,m.version,m.mapping,
+                                b.profile AS base,b.updated_at,r.observed,r.base AS origin,r.last_match
+                                FROM router_agents a JOIN subscriptions b ON b.id=a.sid
                                 JOIN served_subscriptions s ON a.sid=s.id LEFT JOIN router_maps m ON m.rid=a.id
+                                LEFT JOIN router_sync r ON r.rid=a.id
                                 WHERE a.id=?""", (rid,)).fetchone()
         if not binding:
             raise HTTPException(404, "not_found")
     if not scope:
-        return dict(status="missing", groups=[], activity=[])
+        return dict(status="missing", groups=[], activity=[], sync=None,
+                    network_health=diagnostics.health([], "missing", False, 0, 0))
     is_current = scope[0] == digest(binding["profile"])
     reason = ("revoked" if binding["revoked"] else "paused" if binding["paused"] else
               "version_mismatch" if not is_current and scope[0] != binding["digest"] else
               "network_unknown" if scope[2] == "unknown" else "stale" if not 0 <= now-last <= 900 else None)
     for sample in downloads:
         sample["fresh"] = not reason and 0 <= now-sample["measured_at"] <= 4200
-    output = []
+    # Old or unsupported maps must never invalidate the existing latency report.
+    try:
+        sync, expected = publication(store, binding, scope[0])
+    except HTTPException:
+        sync, expected = None, {}
+    output, checks = [], []
     for group, nodes in sorted(groups.items()):
         rows = [stats(index, samples, now) for index, samples in nodes.items()]
+        checks.append(diagnostics.group_health(group, rows, expected.get(group), now))
         eligible = sorted((n for n in rows if n["eligible"]),
                           key=lambda n: (-n["success"]/n["attempts"], n["p95_ms"], n["median_ms"], n["source_index"]))
         output.append(dict(group=group, observed=len(rows), failed_latest=sum(not n["latest_ms"] for n in rows),
                            current=next((n for n in rows if n["source_index"] == current.get(group)), None),
                            best=[] if reason else eligible[:limit]))
+    for group in sorted(expected.keys()-groups.keys()):
+        checks.append(diagnostics.group_health(group, [], expected[group], now))
     traffic = [dict(device=device, topic=topic, protocol=protocol, exit=exit_index,
                     observations=n, download_bytes=down, upload_bytes=up)
                for (device, topic, protocol, exit_index), (n, down, up) in activity.items()]
@@ -612,5 +678,6 @@ def analyze(store, rid, hours, limit):
     return dict(status=reason or ("available" if any(g["best"] for g in output) else "insufficient"),
                 publication_current=is_current, source_version=binding["version"],
                 digest=scope[0], measured_at=last, windows=used, other_contexts=excluded, partial=partial,
-                quality=quality_report(downloads, video, now, reason),
+                quality=quality_report(downloads, video, now, reason), sync=sync,
+                network_health=diagnostics.health(checks, reason, w_latest_incomplete, used, excluded),
                 covered_seconds=seconds, groups=output, activity=traffic[:40], omitted=max(0, len(traffic)-40))
