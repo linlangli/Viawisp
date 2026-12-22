@@ -31,6 +31,11 @@ class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+class RemoteAccess(Model):
+    confirm: bool
+    token_hash: router_metrics.Digest | None = None
+
+
 class Source(Model):
     id: Id
     name: Name
@@ -306,8 +311,8 @@ def create_app(store=None, admin=None, operator=None):
         raise ValueError("invalid credentials")
 
     def auth(request: Request, authorization: str = Header("")):
-        # The write-only credential is accepted by exactly one handler.
-        if request.scope.get("endpoint") is router_upload:
+        # Device credentials only allow telemetry and the fixed collection settings receipt.
+        if request.scope.get("endpoint") in (router_upload, router_heartbeat):
             request.state.admin = False
             request.state.router = router_metrics.authorize(store, authorization)
             return
@@ -342,12 +347,27 @@ def create_app(store=None, admin=None, operator=None):
     async def unavailable(request, exc):
         return JSONResponse({"detail": "database_unavailable"}, 503)
 
+    @app.get(base + "/remote-access", dependencies=private)
+    def access_status():
+        with store.transaction(False) as db:
+            return {"enabled": bool(db.execute("SELECT 1 FROM control_meta WHERE name='remote_mcp'").fetchone())}
+
+    @app.put(base + "/remote-access", dependencies=private)
+    def access_change(data: RemoteAccess):
+        if not data.confirm or "token_hash" not in data.model_fields_set:
+            raise HTTPException(422, "confirmation_required")
+        with store.transaction() as db:
+            db.execute("DELETE FROM control_meta WHERE name='remote_mcp'")
+            if data.token_hash:
+                db.execute("INSERT INTO control_meta VALUES('remote_mcp',?)", (data.token_hash,))
+        return access_status()
+
     @app.get(base + "/health")
     def health():
         with store.transaction(False) as db:
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
         return {"api": 2, "pending": pending, "server_digest": digest, "device_metrics": 1, "extension_catalog": 1,
-                "router_metrics": 1, "router_history": 1, "router_snapshot_names": 1,
+                "router_metrics": 1, "router_collection": 1, "video_network": 1, "router_history": 1, "router_snapshot_names": 1,
                 "router_scenes": 1, "router_observe": 1,
                 "home_priority": 1, "scene_priority": 1, "scene_layout": 1, "video_cost": 1}
 
@@ -362,6 +382,18 @@ def create_app(store=None, admin=None, operator=None):
     @app.post(base + "/subscriptions/{id}/router-match", dependencies=private)
     def match_router(id: Id, data: router_metrics.Match):
         return router_metrics.match(store, id, data)
+
+    @app.post(base + "/router-heartbeat")
+    def router_heartbeat(request: Request, data: router_metrics.Pulse):
+        return router_metrics.heartbeat(store, request.state.router, data)
+
+    @app.get(base + "/routers/{rid}/selection", dependencies=private)
+    def last_selection(rid: router_metrics.RouterId, names: bool = False):
+        return router_metrics.last_selection(store, rid, names)
+
+    @app.put(base + "/routers/{rid}/collection", dependencies=private)
+    def set_collection(rid: router_metrics.RouterId, data: router_metrics.CollectionChange):
+        return router_metrics.configure(store, rid, data)
 
     @app.post(base + "/router-windows")
     def router_upload(request: Request, data: router_metrics.Window):
@@ -553,6 +585,8 @@ def create_app(store=None, admin=None, operator=None):
                     FROM scene_choices c JOIN home_priority h ON h.sid=c.sid"""):
                 orders_now = json.loads(published or "{}")
                 status = dict(enabled=True, serving=bool(orders_now.get(kind)))
+                if kind == "youtube" and orders_now.get("youtube_network"):
+                    status["network"] = True
                 if kind == "youtube" and orders_now.get("youtube_economy"):
                     status["economy"] = True
                 services.setdefault(sid, {})[kind] = status

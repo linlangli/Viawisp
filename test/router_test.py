@@ -72,6 +72,109 @@ proxy-groups:
     def send(self, data, code=200):
         return self.call("POST", "/router-windows", data, code, self.token)
 
+    def test_remote_mcp(self):
+        from web import application
+        token = secrets.token_urlsafe(32)
+        path = "/api/v2/mcp"
+        body = dict(confirm=True,token_hash=digest(token))
+        self.call("PUT","/remote-access",body,403,self.operator)
+        pulse = dict(protocol=1, applied=0, queued=0, dropped=0, recovered=0, failures=0,
+                     error="none", last_error=0, last_ack=0)
+        self.call("POST","/router-heartbeat",pulse,200,self.token)
+        with patch.dict(os.environ,PILOT_SUBSCRIPTION_ADMIN_KEY=self.admin), TestClient(application(self.store)) as api:
+            headers = {"Authorization":"Bearer "+token,"Accept":"application/json, text/event-stream"}
+            self.assertEqual(api.post(path,headers=headers).status_code,401)
+            self.call("PUT","/remote-access",body)
+            self.assertEqual(api.post(path,headers=dict(headers,Origin="https://example.invalid")).status_code,403)
+            def rpc(name=None, **args):
+                message = dict(jsonrpc="2.0",id=1,method="tools/list")
+                if name:
+                    message.update(method="tools/call",params=dict(name="viawisp_"+name,arguments=args))
+                reply = api.post(path,headers=headers,json=message)
+                self.assertEqual(reply.status_code,200,reply.text)
+                data = reply.json()["result"]
+                self.assertFalse(data.get("isError"),data)
+                return data["structuredContent"] if name else data["tools"]
+            self.assertEqual(len(rpc()),6)
+            self.assertEqual(rpc("discover")["data"]["subscriptions"][0]["id"],self.sid)
+            op = dict(router_id=self.rid,goal="collection",mode="standard",video_probe=True)
+            ticket = rpc("plan",operation=op)["data"]["ticket"]
+            def apply(operation,confirm=True):
+                return rpc("execute",operation=operation,ticket=ticket,confirm=confirm)["status"]
+            self.assertEqual(apply(op,False),"blocked")
+            self.assertEqual(apply(dict(op,report_choices=True)),"blocked")
+            with patch("remote_mcp.time.time",return_value=self.now+601):
+                self.assertEqual(apply(op),"blocked")
+            self.assertEqual(apply(op),"done")
+            self.assertEqual(apply(op),"blocked")
+            sample = self.window(0,generation=1,started=self.now-300,video_checks=[dict(node=1,ms=50)])
+            self.assertIn("video_nodes",self.send(sample))
+            self.send(dict(sample, video_checks=sample["video_checks"]*2),422)
+            self.assertEqual(rpc("recover",router_id=self.rid)["status"],"ready")
+            self.assertTrue(rpc("status",router_id=self.rid)["data"]["collection"]["desired"]["video_probe"])
+            self.call("PUT","/remote-access",dict(confirm=True,token_hash=None))
+            self.assertEqual(api.post(path,headers=headers).status_code,401)
+
+    def test_heartbeat_policy_ack_and_isolation(self):
+        path = self.route+"/collection"
+        pulse = dict(protocol=1, applied=None, queued=2, dropped=3, recovered=4, failures=5,
+                     error="transport", last_error=self.now, last_ack=0)
+        def read():
+            return self.call("GET", "/routers")[0]["collection"]
+        def beat(**kw):
+            return self.call("POST","/router-heartbeat",{**pulse,**kw},200,self.token)
+        update = dict(confirm=True,generation=0,mode="latency",seconds=360)
+        self.assertEqual(read()["link"],"unknown")
+        self.call("PUT",path,update,409)
+        self.call("POST","/router-heartbeat",pulse,401)
+        self.call("POST","/router-heartbeat",dict(pulse,error="private-log"),422,self.token)
+        self.assertEqual(beat()["generation"],0)
+        self.assertFalse(read()["applied"])
+        self.assertEqual(read()["health"]["queued"],2)
+        self.assertIsNone(self.call("GET","/routers")[0]["last_sample"])
+        for token,code in ((self.operator,403),(self.token,401)):
+            self.call("PUT",path,update,code,token)
+        self.call('PUT',path,dict(update,confirm=False),409)
+        for invalid in (dict(seconds=1),dict(mode="shell"),dict(command="bogus")):
+            self.call("PUT",path,{**update,**invalid},422)
+        self.assertFalse(self.call("PUT",path,update)["applied"])
+        self.call("PUT",path,update,409)
+        self.assertEqual(beat(applied=0)["mode"],"latency")
+        beat(applied=1)
+        self.assertTrue(read()["applied"])
+        self.send(self.window(0,traffic=[]),409)
+        self.send(self.window(0,generation=1),409)
+        self.send(self.window(0,generation=1,traffic=[]))
+        with patch("router_metrics.time.time",return_value=self.now+1000):
+            self.assertEqual(read()["link"],"offline")
+            self.call("PUT",path,dict(update,mode="paused",generation=1))
+            self.assertEqual(beat(applied=1)["generation"],2)
+            self.assertEqual(read()["link"],"online")
+            self.assertEqual(self.call("GET","/routers")[0]["state"],"stale")
+        self.send(self.window(300,generation=2,traffic=[]),409)
+        self.call("DELETE",self.route)
+        self.assertIsNone(read()["heartbeat"])
+        self.call("POST","/router-heartbeat",pulse,401,self.token)
+
+    def test_opt_in_selection_uses_the_reported_version(self):
+        path = self.route+"/selection"
+        self.call("POST","/router-heartbeat",dict(protocol=1,applied=0,queued=0,dropped=0,recovered=0,
+                  failures=0,error="none",last_error=0,last_ack=0),200,self.token)
+        self.send(self.window(300,choices={"youtube":1}),409)
+        self.assertEqual(self.call("GET",path)["state"],"disabled")
+        self.call("PUT",self.route+"/collection",dict(confirm=True,generation=0,mode="standard",
+                  seconds=300,report_choices=True))
+        self.assertEqual(self.call("GET",path)["state"],"missing")
+        self.send(self.window(0,generation=1,choices={"youtube":3}),422)
+        self.send(self.window(0,generation=1,choices={"youtube":2}))
+        self.assertEqual(self.call("GET",path)["selections"]["youtube"],dict(source_index=2))
+        self.call("GET",path+"?names=true",None,403,self.operator)
+        self.call("GET",path+"?names=true",None,401,self.token)
+        response=self.client.get("/api/v2"+path+"?names=true",headers={"Authorization":"Bearer "+self.admin})
+        self.assertEqual(response.json()["selections"]["youtube"]["name"],"Private-B")
+        with patch("router_metrics.time.time",return_value=self.now+1000):
+            self.assertEqual(self.call("GET",path)["state"],"stale")
+
     def test_auth_and_revocation(self):
         self.assertEqual(self.call("GET", "/health")["router_metrics"], 1)
         for key in [self.admin, self.operator, "wrong"]:

@@ -39,6 +39,11 @@ def snapshot(directory, key, stream, restore=False):
                     raise ValueError("links_changed")
                 if router_credentials(db) != router_credentials(copy):
                     raise ValueError("router_credentials_changed")
+                # Keep current access across restore, never resurrect a revoked bearer.
+                with copy:
+                    copy.execute("DELETE FROM control_meta WHERE name='remote_mcp'")
+                    copy.executemany("INSERT INTO control_meta VALUES(?,?)",
+                                     db.execute("SELECT name,value FROM control_meta WHERE name='remote_mcp'"))
                 copy.backup(db)
             else:
                 with path.open("rb") as source:

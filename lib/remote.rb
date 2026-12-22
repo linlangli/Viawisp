@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'securerandom'
+require 'open3'
 require_relative 'device_probe'
 require_relative 'core/extensions'
 
@@ -304,6 +306,13 @@ class PilotRemote < PilotMenu
                                        nodes.all? { |n| n.is_a?(Integer) && (1..2000).cover?(n) }
         route += '?' + nodes.map { |n| "video_node=#{n}" }.join('&')
       end
+    when 'selection'
+      method, route = 'GET', "routers/#{rid}/selection"
+      route += '?names=true' if data['include_names'] == true
+    when 'collection'
+      raise '采集策略需要授权' unless data['confirm'] == true
+      method, route = 'PUT', "routers/#{rid}/collection"
+      payload = data.slice('generation','mode','seconds','report_choices','video_probe','confirm')
     when 'priority'
       method, route = 'GET', "routers/#{rid}/priority"
       if data.key?('enabled')
@@ -399,6 +408,13 @@ class PilotRemote < PilotMenu
     id = row.fetch('router_id')
     puts '路由器使用已核验的旧发布版本。数据只适用于该运行配置。' if row['publication_current'] == false
     puts "#{labels[selected]} · 采集器常驻内存 #{row['rss_kib'] || '未知'} KiB"
+    if (policy = row['collection'])
+      puts "云端采集  #{policy['link']} · #{policy.dig('desired','mode')} · #{policy['applied'] ? '已回执' : '待确认'}"
+      puts 'YouTube 轻量探测  已请求开启' if policy.dig('desired','video_probe')
+      if (health = policy['health'])
+        puts "上报积压 #{health['queued']} · 已补传 #{health['recovered']} · 丢弃 #{health['dropped']} · 最近错误 #{health['error']}"
+      end
+    end
     choice = menu("设备 #{id}\n#{result['service']}", ['查看近 24 小时网页延迟和流量', '仅撤销云端上报授权', 'YouTube 和 PS5 实测排名与建议', '家庭网络排序 · 同步到订阅'])
     return unless choice
     return router_scenes(id) if choice == 2
@@ -451,6 +467,7 @@ class PilotRemote < PilotMenu
       puts "#{title} · #{item['enabled'] ? '已开启' : '已关闭'} · #{hints[item['reason']]}"
       if item['enabled']
         order = item['published'].map { |n| '#' + n.to_s }
+        order.concat(Array(item['published_network']).map { |n| "网络优选 ##{n}" })
         order.concat(Array(item['published_economy']).map { |n| "省流备用 ##{n}" })
         puts(order.empty? ? '当前未下发专项排名' : "当前下发 #{(order + [flat ? '其他候选节点' : '自动切换']).join(' → ')}")
         puts "预览有效至 #{Time.at(item['valid_until']).getlocal.strftime('%m-%d %H:%M:%S')}" if item['valid_until']
@@ -809,11 +826,75 @@ class PilotRemote < PilotMenu
     lines
   end
 
+  def connection_menu(origin, settings, admin, home: false)
+    puts "服务地址  #{origin} · #{menu_role(settings)}"
+    return puts '远程授权需要 HTTPS 管理员连接。更换连接请让 Agent 执行接入向导。' unless admin && origin.scheme == 'https'
+    route = 'remote-access'
+    token = client_token(origin, settings, route)
+    enabled = server_request(origin, token, 'GET', route: route).fetch('enabled')
+    labels = [enabled ? '轮换远程 MCP 凭证' : '启用远程 MCP']
+    labels << '撤销远程 MCP 凭证' if enabled
+    index = menu("远程 Agent 连接  #{origin}/api/v2/mcp", labels, 0, home: home)
+    exit if home && !index
+    return unless index
+    warning = '原凭证将失效。'
+    warning += '新凭证可查看所有订阅的设备报告并修改采集与排序。将复制到系统剪贴板，请避免剪贴板同步，粘贴到客户端的 Bearer 密钥栏后清空。' if index.zero?
+    return puts '已取消。' unless menu(warning, ['取消', labels[index]]) == 1
+    hash = nil
+    if index.zero?
+      secret = SecureRandom.urlsafe_base64(32)
+      clipboard = RUBY_PLATFORM.include?('darwin') ? '/usr/bin/pbcopy' : 'wl-copy'
+      _, _, status = Open3.capture3(clipboard, stdin_data: secret)
+      return puts '复制失败，未修改授权。' unless status.success?
+      hash = Digest::SHA256.hexdigest(secret)
+    end
+    server_request(origin, token, 'PUT', route: route, payload: {'confirm'=>true, 'token_hash'=>hash})
+    checked = server_request(origin, token, 'GET', route: route)
+    raise '未能核验远程授权，请重新检查。' unless checked['enabled'] == index.zero?
+    puts index.zero? ? "已启用并复制凭证。Streamable HTTP  #{origin}/api/v2/mcp" : '已撤销远程授权。'
+  rescue Errno::ENOENT
+    puts '缺少系统剪贴板工具，未修改授权。'
+  end
+
+  def daily_menu(heading, entry, origin, settings, single)
+    labels = ['查看运行状态', '订阅地址与二维码', '导出订阅文件', '连接与授权', '诊断与恢复']
+    choice = menu(heading.first, labels, 0, home: single)
+    exit if single && !choice
+    return unless choice
+    admin = !settings['v1'] && menu_role(settings) == 'admin'
+    case choice
+    when 0
+      puts heading
+      if admin
+        v2('GET', 'routers').each do |r|
+          next unless r['subscription_id'] == entry['id']
+          state = r['collection'] || {}
+          puts 'YouTube 轻量探测  已请求开启' if state.dig('desired','video_probe')
+          puts "设备 #{r['router_id'][0,10]} · #{r['state']} · #{state['link']} · #{state.dig('desired','mode')} · #{state['applied'] ? '已回执' : '待确认'}"
+        end
+      end
+    when 1 then return show_subscription_address(entry_info(entry))
+    when 2 then puts "已导出 #{export(entry)['file']}"
+    when 3 then connection_menu(origin, settings, admin)
+    when 4
+      action = menu('诊断与恢复', ['检查服务连接', '本地恢复临时策略'])
+      return unless action
+      return router_recovery if action == 1
+      puts "服务 #{origin} · API #{v2('GET', 'health').fetch('api')} · #{menu_role(settings)}"
+      puts '请让 Agent 运行 viawisp_diagnose 检查采集回执。云端离线可运行 viawisp recover。'
+    end
+    pause
+  end
+
   def dashboard
     settings = access_settings
     origin = publishing_origin(settings.fetch('url'))
     list = entries
     can_update = !settings['v1'] && menu_role(settings) == 'admin'
+    unless ENV['VIAWISP_MAINTENANCE'] == '1'
+      return connection_menu(origin, settings, true, home: true) if list.empty? && can_update && origin.scheme == 'https'
+      can_update = false
+    end
     if list.empty? && !can_update
       puts "Viawisp · #{origin} · 暂无订阅，请由 Agent 创建。"
       exit
@@ -860,6 +941,8 @@ class PilotRemote < PilotMenu
       next unless entry.dig('scene_priority', kind, 'enabled')
       delivery = if entry.dig('scene_priority', kind, 'serving')
                    '已下发专项排名'
+                 elsif entry.dig('scene_priority', kind, 'network')
+                   '已下发网络排名 · 未验证实播'
                  elsif entry.dig('scene_priority', kind, 'economy')
                    '已下发家庭测速省流备用'
                  else
@@ -874,6 +957,9 @@ class PilotRemote < PilotMenu
     end.reject(&:empty?)
     if columns.positive?
       heading = heading.flat_map { |line| TerminalTable.wrap(line, [columns - 1, 2].max) }
+    end
+    unless ENV['VIAWISP_MAINTENANCE'] == '1'
+      return daily_menu(heading, entry, origin, settings, list.length == 1)
     end
     actions = ['查看订阅地址', '导出订阅文件', '立即更新订阅']
     actions << SERVICE_UPDATE if can_update && list.length == 1

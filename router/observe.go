@@ -34,8 +34,11 @@ type traffic struct {
 }
 
 type window struct {
-	ObservingSince int64    `json:"observing_since,omitempty"`
-	Scenes         []report `json:"scenes,omitempty"`
+	VideoChecks    []videoCheck   `json:"video_checks,omitempty"`
+	Choices        map[string]int `json:"choices,omitempty"`
+	Generation     int64          `json:"generation,omitempty"`
+	ObservingSince int64          `json:"observing_since,omitempty"`
+	Scenes         []report       `json:"scenes,omitempty"`
 	busy           bool
 	clients        map[string]bool
 	Digest         string    `json:"digest"`
@@ -274,4 +277,34 @@ func (o *observer) snapshot(w *window, rows []connection) (bool, error) {
 	o.previous = current
 	w.Snapshots++
 	return busy, nil
+}
+
+// Resolve only public service groups and verified members in this snapshot.
+// Do not confuse a fallback list's first member with the live choice.
+func serviceChoices(active []group, live map[string]proxy, indices map[string]int) map[string]int {
+	groups := map[string]group{}
+	for _, g := range active {
+		groups[g.Name] = g
+	}
+	result := map[string]int{}
+	for kind, b := range sceneBindings {
+		name := b.Public
+		for depth := 0; depth < 8; depth++ {
+			g, ok := groups[name]
+			if !ok {
+				break
+			}
+			current := live[name]
+			next := current.Now
+			if next == "" || !contains(g.Proxies, next) || !contains(current.All, next) {
+				break
+			}
+			if _, present := live[next]; present && indices[next] > 0 {
+				result[kind] = indices[next]
+				break
+			}
+			name = next
+		}
+	}
+	return result
 }

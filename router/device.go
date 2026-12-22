@@ -214,20 +214,20 @@ func (list *connectionList) UnmarshalJSON(raw []byte) error {
 }
 
 func (d device) collect(duration time.Duration) (*window, error) {
-	return d.observe(duration, nil)
+	return d.observe(duration, collection{}, nil)
 }
 
-func (d device) observe(duration time.Duration, onSnapshot func(*window)) (*window, error) {
+func (d device) observe(duration time.Duration, policy collection, onSnapshot func(*window) bool) (*window, error) {
 	if d.memory("proc/meminfo", "MemAvailable") < 32768 {
-		return nil, invalid
+		return nil, fmt.Errorf("memory")
 	}
 	base, source, active, err := d.config(true)
 	if err != nil {
-		return nil, invalid
+		return nil, fmt.Errorf("configuration")
 	}
 	indices, err := align(source, active)
 	if err != nil || !d.ruleMode(active) {
-		return nil, invalid
+		return nil, fmt.Errorf("configuration")
 	}
 	w := &window{Digest: base.digest, Runtime: base.runtime, Network: base.network, Started: time.Now().Unix(),
 		Points: []point{}, Traffic: []traffic{}}
@@ -235,22 +235,25 @@ func (d device) observe(duration time.Duration, onSnapshot func(*window)) (*wind
 	deadline := time.Now().Add(duration)
 	for {
 		if d.memory("proc/meminfo", "MemAvailable") < 32768 {
-			return nil, invalid
+			return nil, fmt.Errorf("memory")
 		}
 		var snapshot struct{ Connections connectionList }
-		err = d.get(active, "connections", 512<<10, &snapshot)
-		busy, problem := obs.snapshot(w, snapshot.Connections)
+		if policy.Mode == "latency" {
+			snapshot.Connections = connectionList{}
+		}
+		if policy.Mode != "latency" && !w.Incomplete {
+			err = d.get(active, "connections", 512<<10, &snapshot)
+		}
+		busy, problem := false, error(nil)
+		if !w.Incomplete {
+			busy, problem = obs.snapshot(w, snapshot.Connections)
+		}
 		if err != nil || problem != nil {
 			w.Incomplete = true
 			w.Traffic = []traffic{}
-			if onSnapshot != nil {
-				onSnapshot(w)
-			}
-			time.Sleep(max(0, time.Until(deadline)))
-			break
 		}
-		if onSnapshot != nil {
-			onSnapshot(w)
+		if onSnapshot != nil && !onSnapshot(w) {
+			return nil, invalid
 		}
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
@@ -264,19 +267,22 @@ func (d device) observe(duration time.Duration, onSnapshot func(*window)) (*wind
 	}
 	w.Available = d.memory("proc/meminfo", "MemAvailable")
 	if w.Available < 32768 || !d.ruleMode(active) {
-		return nil, invalid
+		return nil, fmt.Errorf("controller")
 	}
 	var live struct{ Proxies map[string]proxy }
 	if d.get(active, "proxies", 2<<20, &live) != nil {
-		return nil, invalid
+		return nil, fmt.Errorf("controller")
 	}
 	after, _, _, err := d.config(false)
 	if err != nil || after != base {
-		return nil, invalid
+		return nil, fmt.Errorf("changed")
+	}
+	if policy.ReportChoices {
+		w.Choices = serviceChoices(active.Groups, live.Proxies, indices)
 	}
 	w.Finished = time.Now().Unix()
 	if w.Finished < w.Started || w.Finished-w.Started > 420 || w.delays(source.Groups, active.Groups, indices, live.Proxies) != nil {
-		return nil, invalid
+		return nil, fmt.Errorf("sampling")
 	}
 	w.RSS = d.memory("proc/self/status", "VmRSS")
 	return w, nil

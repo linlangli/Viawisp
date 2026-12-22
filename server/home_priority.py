@@ -307,7 +307,7 @@ def update_selection(change, result, selected, reports, scopes):
     return updated
 
 
-def evaluate(store, rid, change=None, *, scheduled=False):
+def evaluate(store, rid, change=None, *, scheduled=False, preview_only=False):
     # CPU-heavy YAML work and decryptions take place outside the writer lock.
     now = int(time.time())
     with store.transaction(False) as db:
@@ -339,6 +339,8 @@ def evaluate(store, rid, change=None, *, scheduled=False):
     if change and (not change.confirm or change.revision != revision):
         raise conflict
     updated = update_selection(change, result, selected, reports, scopes)
+    if preview_only:
+        return result
     flat = bool(updated) and (change.layout == "flat" if change and change.layout else bool(row["flat"]))
     remove = change and not change.kind and not change.enabled
     # Keep the previous HTTP order only during warm-up of a new download.

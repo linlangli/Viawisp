@@ -16,6 +16,7 @@ type sceneBinding struct {
 	Execution string
 	Adapter   string
 	Group     string `json:"router_group"`
+	Public    string `json:"group"`
 	nodes     func(options) []int
 }
 

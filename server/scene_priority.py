@@ -6,6 +6,7 @@ import re
 
 import router_scenes as scenes
 import video_cost as vc
+import video_network
 
 from extensions import BUSINESS, SCENES, bind
 
@@ -219,7 +220,7 @@ def plan_video(report, costs, home_rows, tested, allowed, dest):
                 and cost["state"] not in vc.UNUSABLE | {"low"}):
             economy.append(dict(index=index, cost=cost, valid_until=row["latest_at"]+900))
     economy.sort(key=lambda r: vc.priority(r["cost"]))
-    if economy or any((r["cost"]["multiplier"] or 0) <= 1 for r in ready):
+    if economy or report.get("network") or any((r["cost"]["multiplier"] or 0) <= 1 for r in ready):
         # A confirmed high multiplier is a last resort, never a preferred
         # second choice ahead of a safe, lower-rate reserve.
         multiple = [row for row in ready if (row["cost"]["multiplier"] or 0) > 1]
@@ -242,11 +243,13 @@ def inspect(store, db, sid, now, config, history, source, dest, selected, home_r
     for kind in GROUPS:
         report, scope = assess(kind, history, now, mapping, dest, supported.get(kind))
         if kind == "youtube":
-            report.update(published_economy=published.get("youtube_economy", []), economy=[], deferred=[])
+            report.update(network=[], published_network=published.get("youtube_network", []), published_economy=published.get("youtube_economy", []), economy=[], deferred=[])
             if kind in supported and history:
                 costs = vc.load(store, db, sid, dest, now)
                 tested = {mapping.get(n) for s in history[0].get("scenes") or []
                           if s["kind"] == kind and s["samples"] for n in s["nodes"]}
+                report["network"] = video_network.rank(history, mapping, home_rows, costs, tested,
+                                                       supported[kind], dest, now)
                 plan_video(report, costs, home_rows, tested, supported[kind], dest)
                 report["cost_aware"] = any(c["multiplier"] or c["state"] != "unknown" or c["expires_at"]
                                            for i, c in costs.items() if dest["nodes"][i-1] in supported[kind])
@@ -267,6 +270,7 @@ def flat_group(kind, group, probe, nodes, orders, home, costs, until):
     # backups. Never use a position from a different subscription version.
     front = list(orders[kind])
     if kind == "youtube":
+        front.extend(orders.get("youtube_network", []))
         front.extend(orders.get("youtube_economy", []))
     ordered = dict.fromkeys([*front, *(s["index"] for s in home),
                              *(indices[n] for n in group["proxies"] if n in indices)])
@@ -302,7 +306,7 @@ def flat_group(kind, group, probe, nodes, orders, home, costs, until):
 
 def apply_groups(groups, probe, nodes, orders, home, *, flat=False, costs=None, until=0):
     for kind, order in orders.items():
-        if kind == "youtube_economy":
+        if kind in ("youtube_economy","youtube_network"):
             continue
         name, preferred = GROUPS[kind]
         index = next(i for i,g in enumerate(groups) if g["name"] == name)
@@ -318,8 +322,10 @@ def apply_groups(groups, probe, nodes, orders, home, *, flat=False, costs=None, 
         # send traffic back to a known dead first choice.
         reserve = [nodes[s["index"]-1]["name"] for s in home if members and s["index"] not in order
                    and nodes[s["index"]-1]["name"] in g["proxies"] and service_node(nodes[s["index"]-1])]
+        if kind == "youtube":
+            members.extend(nodes[i-1]["name"] for i in orders.get("youtube_network", []) if i not in order)
         if kind == "youtube" and "youtube_economy" in orders:
-            members.extend(nodes[i-1]["name"] for i in orders["youtube_economy"] if i not in order)
+            members.extend(nodes[i-1]["name"] for i in orders["youtube_economy"] if i not in order and i not in orders.get("youtube_network", []))
             reserve = []  # never re-add an expired or high-cost HTTP candidate
         settings = {k:probe[k] for k in ("url", "interval", "timeout", "expected-status") if k in probe}
         groups.append(dict(settings, type="fallback", name=preferred, hidden=True, lazy=True,
@@ -337,6 +343,10 @@ def editions(selected, reports, scopes, home, now):
     deadlines = {home_until, *(r["valid_until"] for r in qualified.values())}
     video = enabled.get("youtube", {})
     plans = {}
+    if video.get("network") and home_until:
+        plans["youtube_network"] = [(r["index"],vc.deadline(r["cost"], min(home_until, r["valid_until"])))
+                                    for r in video["network"]]
+        deadlines.update(end for _,end in plans["youtube_network"])
     if video.get("cost_aware"):
         for key, rows, expiry in (("youtube", video["top"], video["valid_until"]),
                                   ("youtube_economy", video["economy"], home_until)):
@@ -350,4 +360,6 @@ def editions(selected, reports, scopes, home, now):
                   else [] for k,r in enabled.items()}
         for key, entries in plans.items():
             orders[key] = [idx for idx, until in entries if until >= deadline]
+        if "youtube_economy" in orders:
+            orders["youtube_economy"] = [i for i in orders["youtube_economy"] if i not in orders.get("youtube_network", [])]
         yield deadline, home["top"] if home_until >= deadline else [], orders

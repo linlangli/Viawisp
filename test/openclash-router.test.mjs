@@ -52,7 +52,7 @@ async function fixture(t) {
         state.id=data.router_id
         result={state:'registered',router_id:state.id}
       }
-      if (data.action==='status') result=state.offline?[]:[{state:'healthy',router_id:state.id,subscription_id,last_sample:state.latest??100,
+      if (data.action==='status') result=state.offline?[]:[{state:state.cloudState??'healthy',router_id:state.id,subscription_id,last_sample:state.latest??100,
           rss_kib:12000,available_kib:60000,delay_nodes:1,snapshots:2,secret:'private-secret'}]
       if (data.action==='revoke') result={state:'revoked',router_id:data.router_id}
       if (data.action==='rank') result={status:'available',groups:[{group:1,observed:1,failed_latest:0,current:null,
@@ -306,6 +306,9 @@ test('updating a collector preserves its enrollment and verifies a newer receipt
   const preview=()=>request('plan',{...f.idArgs,action:'upgrade'})
   assert.equal((await preview()).status,'current')
   f.binary='f'.repeat(64)
+  f.cloudState='stale'
+  assert.equal((await preview()).status,'ready')
+  f.cloudState='healthy'
   const candidate=await preview()
   assert.equal(candidate.status,'ready')
   f.stale=true

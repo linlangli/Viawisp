@@ -1,5 +1,8 @@
 """Installed MCP → isolated HTTPS service → simulated SSH/procd → native Go uploader."""
 from datetime import datetime, timedelta, timezone
+import asyncio
+import hashlib
+import ssl
 import ipaddress
 import json
 import os
@@ -115,6 +118,7 @@ else:
 """
 
 FLOW = """
+import {execFileSync} from 'node:child_process'
 import assert from 'node:assert/strict'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
@@ -175,6 +179,30 @@ try {
     const report=await other('viawisp_status',{router_id})
     assert.equal(report.data.activity[0].download_bytes,75)
     assert.equal(report.data.scenes[0].suggested,2)
+    const cloud=await other('viawisp_discover',{cloud_only:true})
+    assert.equal(cloud.data.scope,'cloud')
+    assert.equal(cloud.data.capabilities.collection,true)
+    assert.equal(cloud.data.connections,undefined)
+    const inspect=()=>other('viawisp_status',{router_id,view:'collection'})
+    assert.equal((await inspect()).data.collection.applied,true)
+    assert.equal((await other('viawisp_status',{view:'selection',router_id})).data.state,'disabled')
+    const settings={goal:'collection',router_id,mode:'latency',seconds:360}
+    const task=await other('viawisp_plan',settings)
+    assert.equal(task.status,'ready')
+    assert.equal((await inspect()).data.collection.desired.mode,'standard')
+    const args={...task.next.arguments,confirm:true}
+    assert.equal((await other('viawisp_execute',{...args,report_choices:true})).reason,'plan_changed')
+    assert.equal((await other('viawisp_execute',{...args,seconds:300})).reason,'plan_changed')
+    const applied=await other('viawisp_execute',args)
+    assert.equal(applied.outcome,'collection_saved')
+    assert.equal(applied.data.collection.applied,false)
+    assert.equal((await other('viawisp_diagnose',{router_id})).data.diagnosis,'pending')
+    assert.equal((await inspect()).data.collection.desired.seconds,360)
+    execFileSync(process.env.HOME+'/simulator',['-test.run','^TestCloud$'],{
+      env:{...process.env,VIAWISP_TEST_CLOUD:process.env.HOME,VIAWISP_ACK:'1'}})
+    assert.equal((await inspect()).data.collection.applied,true)
+    assert.equal((await other('viawisp_execute',args)).reason,'plan_changed')
+    assert.equal((await other('viawisp_plan',settings)).outcome,'current')
     assert.equal((await other('viawisp_recover',{goal:'status',connection_id})).reason,'unknown_connection')
     assert.equal((await other('viawisp_execute',{...link.next.arguments,confirm:true})).reason,'plan_changed')
     assert.equal((await other('viawisp_discover',{local_only:true})).data.connections.length,0)
@@ -324,6 +352,8 @@ def check(folder):
     assert (package / "server/home_priority.py").exists()
     assert (package / "server/scene_priority.py").exists()
     assert (package / "server/video_cost.py").exists()
+    assert (package / "server/video_network.py").exists()
+    assert (package / "server/remote_mcp.py").exists()
     sys.path.insert(0, str(package / "server"))
     from control import Store
     from web import application
@@ -355,6 +385,28 @@ def check(folder):
                 if server.started:
                     break
                 time.sleep(.05)
+            async def remote_client():
+                import httpx
+                from mcp import ClientSession
+                from mcp.client.streamable_http import streamable_http_client
+                tls = ssl.create_default_context(cafile=str(folder / "test.pem"))
+                token = secrets.token_urlsafe(32)
+                async with httpx.AsyncClient(verify=tls, trust_env=False) as client:
+                    async def access(value):
+                        response = await client.put(origin+"/api/v2/remote-access",
+                            headers={"Authorization":"Bearer "+admin}, json=dict(token_hash=value,confirm=True))
+                        assert response.json()["enabled"] == bool(value)
+                    await access(hashlib.sha256(token.encode()).hexdigest())
+                    client.headers["Authorization"] = "Bearer "+token
+                    async with streamable_http_client(origin+"/api/v2/mcp",http_client=client) as (read, write, _):
+                        async with ClientSession(read,write) as session:
+                            await session.initialize()
+                            assert len((await session.list_tools()).tools) == 6
+                            info = await session.call_tool("viawisp_discover",{})
+                            assert info.structuredContent["data"]["subscriptions"][0]["id"] == sid
+                    await access(None)
+                    assert (await client.post(origin+"/api/v2/mcp")).status_code == 401
+            asyncio.run(remote_client())
             settings = folder / ".config/viawisp"
             settings.mkdir(parents=True)
             (settings / "subscription-server.json").write_text(json.dumps(dict(url=origin, key=admin)))

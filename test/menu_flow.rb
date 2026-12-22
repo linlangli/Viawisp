@@ -309,8 +309,8 @@ Dir.mktmpdir('pilot-flow-') do |dir|
             PTY.spawn(env.merge('TERM' => 'dumb'), File.join(script_dir, 'viawisp')) do |input, output, child|
               stem = File.join(script_dir, "viawisp-#{entries.first.fetch('id')}")
               ["#{stem}.yaml", "#{stem}-2.yaml"].each do |exported|
-                raise '缺少极简菜单' unless input.expect('2. 导出订阅文件', 5)
-                output.puts '2'
+                raise '缺少极简菜单' unless input.expect('3. 导出订阅文件', 5)
+                output.puts '3'
                 result = input.expect(/(?:已导出 |操作失败：)[^\r\n]+\r?\n/, 5)
                 raise "没有直接导出到脚本目录：#{result&.first}" unless result&.first&.include?("已导出 #{exported}")
                 raise '导出内容变化' unless File.binread(exported) == first.body.b
@@ -319,7 +319,7 @@ Dir.mktmpdir('pilot-flow-') do |dir|
                 output.puts
               end
               raise '首次导出的文件被替换' unless File.binread("#{stem}.yaml") == first.body.b
-              raise '没有返回订阅菜单' unless input.expect('2. 导出订阅文件', 5)
+              raise '没有返回订阅菜单' unless input.expect('3. 导出订阅文件', 5)
               output.puts '0'
               input.read rescue nil
               Process.wait(child)

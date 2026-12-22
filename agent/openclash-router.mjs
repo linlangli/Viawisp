@@ -23,7 +23,32 @@ const rid = z.string().regex(/^[a-f0-9]{32}$/)
 const confirm = z.literal(true)
 const count = z.int().nonnegative()
 const versionInfo = {publication_current:z.boolean().nullable().optional(),source_version:count.nullable().optional()}
+const collectionState=z.object({
+  desired:z.object({generation:count,video_probe:z.boolean().default(false),report_choices:z.boolean(),mode:z.enum(['standard','latency','paused']),seconds:z.union([z.literal(300),z.literal(360)])}),
+  heartbeat:count.nullable(),link:z.enum(['unknown','online','offline']),applied:z.boolean(),
+  health:z.object({protocol:z.literal(1),applied:count.nullable(),queued:count.max(12),dropped:count,recovered:count,
+    failures:count,error:z.string().regex(/^[a-z_]{1,30}$/),last_error:count,last_ack:count}).nullable()
+})
+function collectionDiagnosis(row) {
+  const {link,health,applied,desired}=row.collection
+  if (row.state==='revoked') return ['revoked','登记已撤销，旧凭证不能恢复上报。']
+  if (row.state==='paused') return ['subscription_paused','订阅已暂停，心跳不能替代测量。']
+  if (link==='unknown') return ['unknown','尚未收到心跳，请核对版本与设备登记。旧版仍可能上报窗口。']
+  if (link==='offline') return ['offline','超过三分钟未收到心跳，请检查设备、网络及服务可达性。无法单凭心跳区分停机和断网。']
+  if (!applied) return ['pending','等待设备确认云端采集设置，先复查心跳，不重复写入。']
+  if (desired.mode==='paused') return ['paused','已暂停采样，保留心跳。']
+  if (health.queued) return ['backlog','本地队列有积压，将自动补传。检查最近错误和最后应答时间。']
+  if (row.state==='healthy' && health.last_error<=health.last_ack) return ['healthy','设备在线且有有效样本。历史错误不代表当前故障。']
+  if (health.last_error>health.last_ack) {
+    const hint={memory:'可用内存不足，等待恢复。',configuration:'检查 OpenClash 配置路径、运行状态和节点映射。',
+      controller:'检查回环控制器与规则模式。',changed:'配置、进程或网络发生变化，等待新窗口。',
+      invalid_time:'检查设备时间同步。',subscription_changed:'复核订阅版本与设备绑定。',collection_changed:'等待设备应用新采集设置。'}
+    return [health.error,hint[health.error]??'最近一次采集或上报出现错误，请核对错误码和下一次应答。']
+  }
+  return [row.state,'检查最近完整窗口和样本时间，心跳不代表测量成功。']
+}
 const row = z.object({
+  collection:collectionState.optional(),
   ...versionInfo,
   router_id:rid, subscription_id:subscription, state:z.enum(['waiting','healthy','partial','stale','version_mismatch','paused','revoked']),
   last_sample:count.nullable(), available_kib:count.nullable(), rss_kib:count.nullable(), snapshots:count.nullable(), delay_nodes:count
@@ -52,6 +77,8 @@ const businessSample=z.union([
 ])
 const businessReport=z.object({
   cost_aware:z.boolean().optional(),deferred:z.array(videoCandidate).max(4).optional(),
+  network:z.array(z.object({index:count.positive(),cost:videoCost,valid_until:count,windows:count,checks:count,delay_ms:count.nullable(),observed_kbps:count.nullable(),p95_ms:count,jitter_ms:z.number().nonnegative()})).max(3).optional(),
+  published_network:z.array(count.positive()).max(3).optional(),
   economy:z.array(videoCandidate).max(5).optional(),published_economy:z.array(count.positive()).max(5).optional(),
   enabled:z.boolean(),supported:z.boolean(),calibrated:z.boolean(),batches:count,measured_at:count.nullable(),
   valid_until:count.nullable(),height:count.optional(),streams:count.optional(),top:z.array(businessSample).max(4),
@@ -104,6 +131,32 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
   }
   const cloud = (service,action,fields,signal) => call('subscription router',{service,action,...fields},signal)
   const list = async (service,signal) => z.array(row).parse(await cloud(service,'status',{},signal))
+  async function collection(service,found,args,signal) {
+    const {router_id,subscription_id,collection:state}=found
+    if (!state) return fail('server_upgrade_required','请核对云端采集管理版本。')
+    const info={service,...found}
+    if (!args.action) {
+      const [diagnosis,message]=collectionDiagnosis(found)
+      return done('collection',message,{...info,diagnosis})
+    }
+    if (!state.heartbeat || found.state==='revoked') return fail('collector_required','尚未收到兼容设备心跳，请核实采集器版本和登记。',info)
+    const {mode,seconds,report_choices=state.desired.report_choices}=args
+    const video_probe=args.video_probe??(mode==='standard' && state.desired.video_probe)
+    if (video_probe && mode!=='standard') return fail('input','轻量探测只适用于标准采集。')
+    const {generation}=state.desired
+    const revision=hash([service,router_id,subscription_id,state.desired,mode,seconds,report_choices,video_probe])
+    if (args.confirm && (args.revision!==revision || signal?.aborted)) return fail('plan_changed','设备或采集计划已变化，请重新预览。',info)
+    if (mode===state.desired.mode && seconds===state.desired.seconds && report_choices===state.desired.report_choices && video_probe===state.desired.video_probe) return done('current','云端设置已一致，设备执行情况见回执。',info)
+    const effect={standard:'恢复标准采集和已授权的专项任务',latency:'仅采集延迟，跳过连接统计和专项任务',paused:'暂停采集和专项任务，仅保留心跳'}[mode]
+    if (!args.confirm) return {status:'ready',...info,next:{kind:'confirm',tool:'viawisp_execute',
+      arguments:{action:'collection',router_id,mode,seconds,report_choices,video_probe,revision},
+      message:effect+(video_probe?'。YouTube 轻量探测开启，每轮最多三条线路，间隔至少 15 分钟，消耗少量流量':'。YouTube 轻量探测关闭')+'。业务节点序号上报'+(report_choices?'开启，管理员可核对节点名':'关闭')+'。采集窗口 '+seconds+' 秒，切换时丢弃旧队列和未完成窗口。可能影响家庭排名。离线设备重连后接收，不改变订阅链接或刷新计划。'}}
+    const saved=collectionState.parse(await cloud(service,'collection',{router_id,generation,mode,seconds,report_choices,video_probe,confirm:true},signal))
+    const checked=(await list(service,signal)).find(r=>r.router_id===router_id && r.subscription_id===subscription_id)
+    if (![saved,checked?.collection].every(c=>c?.desired.generation===generation+1 && c.desired.mode===mode && c.desired.seconds===seconds && c.desired.report_choices===report_choices && c.desired.video_probe===video_probe))
+      return fail('unverified','未能核实云端设置。请先重新读取采集状态。')
+    return done('collection_saved','云端已保存并回读。请核对设备心跳和 applied 后再判断执行结果。',{service,...checked})
+  }
   async function priority(service,found,args,signal,notify) {
     const router_id=found.router_id
     const read=async (change={})=>{
@@ -170,9 +223,11 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
         (!enabled || state.published.length && hash(state.published)===hash(report.top))
       const current=state.business?.[kind]
       const expected=enabled && (kind==='youtube' || verified) ? scene.top.map(s=>s.index) : []
+      const network=enabled ? (scene.network??[]).map(r=>r.index) : []
+      const economy=enabled ? (scene.economy??[]).map(r=>r.index).filter(i=>!network.includes(i)) : []
       return state.enabled && current?.enabled===enabled && (!verified || current.calibrated) &&
         hash(current.published)===hash(expected) &&
-        (kind!=='youtube' || hash(current.published_economy??[])===hash(enabled ? (scene.economy??[]).map(r=>r.index) : []))
+        (kind!=='youtube' || hash(current.published_network??[])===hash(network) && hash(current.published_economy??[])===hash(economy))
     }
     if (![saved,checked].every(matches)) {
       return fail('unverified','设置尚未通过核验，请用 view=priority 查看生效状态。', {service,router_id})
@@ -189,7 +244,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
     }
     const status=enabled?'prioritized':'unprioritized'
     const outcome=kind ? 'scene_'+status : status
-    const state=kind && enabled ? (checked.business[kind].published.length?'已发布专项顺序。':checked.business[kind].published_economy?.length?'已开启，当前采用省流备用，尚无实播排名。':checked.layout==='flat'?'已开启，暂无专项排名，按通用节点顺序回退。':'已开启，暂走自动切换。') : ''
+    const state=kind && enabled ? (checked.business[kind].published.length?'已发布专项顺序。':checked.business[kind].published_network?.length?'已发布网络排名，尚无实播排名。':checked.business[kind].published_economy?.length?'已开启，当前采用省流备用，尚无实播排名。':checked.layout==='flat'?'已开启，暂无专项排名，按通用节点顺序回退。':'已开启，暂走自动切换。') : ''
     return done(outcome,(kind?title:'家庭排序')+(state || (enabled?'已开启。':'已关闭。'))+impact,
       {service,...checked,sample_state:reason})
   }
@@ -228,7 +283,8 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
         if (!process || process.stats.binary_matches===null) return blocked('missing_artifact','无法确认正在运行的程序或本机安装包。')
         if (process.stats.binary_matches) return {result:done('current','路由器程序与本机包一致，无需更换。',info)}
         if (routing) return blocked('policy_installed','程序指纹不同。先用 viawisp_recover 单独预览 remove，核实结束观察或恢复原分流后再预检更新。')
-        if (found.state!=='healthy' || process.stats.available_kib<32768) return blocked('inactive','请先核查上报状态和可用内存。')
+        if (found.collection?.desired.mode==='paused') return blocked('paused','采集已暂停，请先核实能否恢复采样以验证更新。')
+        if (!['healthy','stale'].includes(found.state) || process.stats.available_kib<32768) return blocked('inactive','请先核查上报状态和可用内存。')
         if (Date.now()/1000-found.last_sample<65) return blocked('recent_upload','上次上报不足 65 秒。待去重时间结束再预检，以便核验新进程的首条上报。')
         const bytes=artifact(process.arch)
         if (bytes.readUInt32BE(0)!==0x7f454c46 || bytes.readUInt16LE(18)!==(process.arch==='arm64'?183:62)) return blocked('invalid_artifact','安装包架构不符。')
@@ -236,7 +292,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
         info.binary_kib=Math.ceil(bytes.length/1024)
         if (!info.free_kib || info.free_kib<info.binary_kib+2048) return blocked('low_storage','需要保留旧程序和至少 2 MiB 空闲空间。')
         return ready(hash([service,ssh,action,connection_id,router_id,process.checksum,sha(bytes)]),
-          '程序指纹不同，无法判断版本新旧。将备份并替换为本机包中的采集程序，短暂停止采集，保留设备编号、配置和历史。不会重启 OpenClash。首条上报验证后清理临时备份，失败尝试恢复。',
+          (found.state==='stale'?'旧样本过期，若新进程仍无有效上报将尝试恢复旧程序。':'')+'程序指纹不同，无法判断版本新旧。将备份并替换为本机包中的采集程序，短暂停止采集，保留设备编号、配置和历史。不会重启 OpenClash。首条上报验证后清理临时备份，失败尝试恢复。',
           {router_id,bytes,previous:process.checksum,last:found.last_sample})
       }
       return {checksum:process?.checksum,arch:process?.arch,result:done('configured','已有常驻服务。请按云端最近样本判断采集状态。',{...info,process:process?.stats??null,collector:found})}
@@ -392,9 +448,27 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
       if (operation==='apply') return await apply(service,args,signal,notify)
       const routers=(await list(service,signal)).filter(item=>!args.subscription_id || item.subscription_id===args.subscription_id)
       if (operation==='status') return done('status','已读取云端最近上报。离线时无法据此确认本地进程状态。',{service,routers,
-        capabilities:{metrics:true,history:health.router_history===1,scenes:health.router_scenes===1,observe:health.router_observe===1,priority:health.home_priority===1,scene_priority:health.scene_priority===1,video_cost:health.video_cost===1,scene_layout:health.scene_layout===1}})
+        capabilities:{metrics:true,video_network:health.video_network===1,collection:health.router_collection===1,history:health.router_history===1,scenes:health.router_scenes===1,observe:health.router_observe===1,priority:health.home_priority===1,scene_priority:health.scene_priority===1,video_cost:health.video_cost===1,scene_layout:health.scene_layout===1}})
       const found=routers.find(item=>item.router_id===args.router_id)
       if (!found) return fail('unknown_router','此服务没有该设备，请用 openclash_router_status 重新选择。')
+      if (operation==='selection') {
+        if (health.router_collection!==1) return fail('server_upgrade_required','服务不支持云端节点快照。')
+        const router_id=found.router_id
+        const value=z.object({state:z.enum(['disabled','missing','sample','stale']),sampled_at:count.optional(),
+          selections:z.record(z.enum(sceneKinds),z.object({source_index:count.positive(),name:z.string().optional()})).optional()
+        }).parse(await cloud(service,'selection',{router_id,include_names:args.include_names===true},signal))
+        for (const node of Object.values(value.selections??{})) {
+          if (args.include_names && node.name) node.name=safeName(node.name)
+          else delete node.name
+        }
+        return done('selection','仅为采集时的分组选中项。disabled 未开启或已暂停，missing 缺少匹配样本，stale 已过期。',
+          {service,router_id,subscription_id:found.subscription_id,...value})
+      }
+      if (operation==='collection') {
+        if (args.video_probe && health.video_network!==1) return fail('server_upgrade_required','当前服务缺少视频网络排名。')
+        if (health.router_collection!==1) return fail('server_upgrade_required','服务不支持云端采集管理。')
+        return await collection(service,found,args,signal)
+      }
       if (operation==='priority') {
         if (args.layout && health.scene_layout!==1) return fail('server_upgrade_required','当前服务尚不支持合并业务分组。')
         if (health.home_priority!==1) return fail('server_upgrade_required','云端尚不支持家庭排序，请先核对服务版本。')

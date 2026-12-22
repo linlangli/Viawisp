@@ -2,11 +2,22 @@
 
 只通过 Viawisp MCP。完整入口和 `viawisp mcp --guided` 用相同的六个工具。后者仅管理已有服务和软路由。部署新服务器、管理订阅和定时计划等操作仍用完整版。不要在两个接口间重复执行。
 
+## 远程 HTTPS 入口
+
+仅在工具 schema 使用 `operation` 时执行本节，直接读取 structuredContent。完成后停止，勿继续下面的本机流程。
+
+1. 调用 `viawisp_discover({})`，检查 `data.scope=cloud`。从 subscriptions、routers 匹配订阅及未撤销的 router_id。有多个匹配时请用户选择，不猜测。401 时让管理员在本地 `viawisp` 的「连接与授权」核对远程凭证，勿在聊天收集密钥。
+2. `viawisp_diagnose({router_id})` 检查心跳、积压和版本。用 `viawisp_status({router_id,view})`，view 可为 collection、rank、scenes、priority、selection。仅用户要看名称时对 selection 增加 include_names=true。只报告云端最后一次快照和时间。
+3. 请求变更时调用 `viawisp_plan({"operation":{"goal":"collection","router_id":"替换成选定ID","mode":"standard","video_probe":true}})`。示例仅用于明确要求轻量探测。mode 可选 standard、latency、paused，seconds 可选 300 或 360。省略 report_choices 和 video_probe 保持原设置，离开标准模式自动关闭主动探测。恢复标准采集可能继续已授权任务。
+4. 家庭排序使用 operation 的 goal=prioritize 或 unprioritize，先开家庭排序，再单独传 kind=youtube 或 ps5。仅实战范围已核对并获授权时对 ps5 使用 verified=true。调整布局单独传 goal=prioritize 和 layout=flat 或 nested。每次一项。撤回家庭排序影响全部业务。远程 `viawisp_recover({router_id})` 只预览暂停采集，无法撤销局域网临时策略。
+5. 仅 status=ready 时说明目标订阅、旧值、拟改值和 next.message 全部影响。用户确认后复制 next.arguments，增加 confirm=true 调用 viawisp_execute。不要修改票据或参数。超时、冲突或重启后重新预览并确认。blocked 时停止，不改走其他接口。done 后回读 collection 或 priority，区分云端保存、设备已应用、客户端已刷新。
+
 ## 先选一个入口
 
 | 用户想做什么 | 第一次调用 |
 |---|---|
 | 列出软路由、判断当前环境 | `viawisp_discover({})` |
+| 换设备管理采集、上报过期、查看最后选中项 | 按[云端采集管理](#云端采集管理)用 cloud_only=true 发现设备 |
 | 只查软路由 YouTube、PS5 选中的最终节点 | 按[当前节点](#当前节点)使用 connection_id 和 view=selection |
 | 只看流量、YouTube 或 PS5 表现 | `viawisp_status({})`。已选设备就传 router_id。只比较网页延迟时加 view=rank |
 | 用家庭网络给同一条订阅的设备排序 | 查看 `viawisp_status` 的 view=priority。修改用 `viawisp_plan` 的 goal=prioritize 或 unprioritize，只传 router_id |
@@ -36,6 +47,15 @@
 
 未知协议、异常、缺字段或没有结果都不能报告成功。只允许返回到上述六个工具。不要自行生成 revision。上一项授权仅用于该项，不能自动接着进入下一步。
 
+## 云端采集管理
+
+1. 已连接服务的管理员运行 `viawisp_discover({cloud_only:true})`，按服务地址、订阅和设备核对 router_id。多台设备先选择。缺少 capabilities.collection 时仅能查看旧上报，不得用本机采集替代。只读诊断用 `viawisp_diagnose({router_id})`，查看策略用 `viawisp_status({router_id,view:"collection"})`。无需安装控制端定时任务、SSH 或本机关联。
+2. 依次报告 data.diagnosis、data.collection.link、heartbeat、desired、applied、data.last_sample 和 state。时间为 Unix 秒。unknown 表示没有收到过心跳，先核对版本。offline 表示超过 180 秒未收到心跳，仅凭这个结果无法推断进程退出。pending 代表待回执。paused 只留心跳。health 的 queued、dropped、recovered、failures 是当前进程的积压、丢弃、补传和失败计数。last_error 与 last_ack 分别是最近错误和最近成功应答的样本时间，零表示无记录。不要将历史错误当成当前故障。心跳正常但窗口超 15 分钟仍属 stale。
+3. memory 等待内存恢复，configuration 核对配置与节点映射，controller 核对回环接口，changed 等待新窗口，invalid_time 核对时钟，subscription_changed 核对原订阅版本，transport、timeout、server 检查链路与服务器，ack 表示回执校验异常。仅诊断到此结束。不要自动重装、清空队列或重启 OpenClash。
+4. 修改采集用 `viawisp_plan({goal:"collection",router_id,mode:"latency",seconds:300})`。mode 可选 standard 标准采集、latency 仅延迟、paused 暂停。seconds 只接受 300、360，未要求改周期就沿用 desired.seconds。latency 和 paused 跳过专项任务，恢复 standard 可能恢复原已授权任务。模式变化不等同于撤销已有临时选路。明确说明会丢弃未完成窗口及旧版队列，已有排名按有效期退出。切勿混用 goal=pause、unprioritize、unsync。
+5. report_choices 默认关闭，变更时省略即保持原值。明确告知开启后会把业务组节点序号放进加密窗口，同一服务的管理员可查匹配的名称。获准后才加 report_choices=true，关闭传 false。只改变此项也须带上原 mode、seconds。
+6. 仅在 ready 和 confirm 且得到授权后，把 next.arguments 加 confirm=true 交给 viawisp_execute。collection_saved 只证明云端读回，current 仅表示期望设置一致。重新查 view=collection，核对目标 generation 仍匹配、link=online、applied=true。还要验证新窗口时等 last_sample 更新。设备离线时只报告待应用。遇到 plan_changed 重新预览，unverified 先回读。collector_required 表示缺少兼容心跳，升级另需授权。
+
 ## 家庭网络排序
 
 1. 用 `viawisp_discover` 查 capabilities.priority、routers 的 subscription_id 和 router_id。需 v2 管理员，查询和改动都不需要本机关联。若没找到该工具或服务缺少能力，说明需要支持此功能的本机包和服务，升级另行授权。多台设备不能擅选，指定家庭网络来源。一个订阅只能绑定一台排序来源。
@@ -45,6 +65,8 @@
 5. 获得本次确认后，按上表复制 next.arguments 给 `viawisp_execute` 并加 confirm=true。启用只认 prioritized 且 serving=true。关闭只认 unprioritized 且 enabled、serving 都为 false。current 无需重复执行。未核验时先复查 view=priority。不带 kind 的关闭会同时清除视频和游戏下发设置及其校准授权，恢复原下载内容，保留采集。撤销该来源、解绑、改绑或回滚订阅也会关闭此设置。
 
 ## 当前节点
+
+无 SSH 或询问上次选择时，用 `viawisp_status({view:"selection",router_id,include_names:true})`。只查编号可省略 include_names。data.state=sample 时展示 sampled_at 和 selections，明确为采样时选中项。stale 为过期历史，missing 为尚无可核验样本，disabled 为未开启或暂停。缺少项不推测。真正实时查询才按下面步骤操作。
 
 1. 用 `viawisp_discover({local_only:true})` 选择订阅对应的本机 connection_id，多台时向用户核对。没有可用关联时说明需在已关联、能访问软路由的设备上查询。只有 router_id 或云端排名无法确定当前选择。
 2. 调用 `viawisp_status({view:"selection",connection_id})`，不附带 router_id 或 hours。默认返回核验后的名称，只需要编号时可加 include_names=false。仅在 status=done、outcome=selection 时读取 data.checked_at、data.selections.youtube 和 data.selections.ps5。

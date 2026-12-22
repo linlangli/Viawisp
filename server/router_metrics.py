@@ -12,7 +12,8 @@ from typing import Annotated, Literal
 import yaml
 import router_scenes
 import scene_priority
-from extensions import BUSINESS
+import video_network
+from extensions import BUSINESS, BusinessKind
 from fastapi import HTTPException
 from pydantic import Field, StringConstraints
 
@@ -25,6 +26,16 @@ CREATE TABLE IF NOT EXISTS router_agents(
  id TEXT PRIMARY KEY, sid TEXT NOT NULL, token_hash TEXT UNIQUE, created INTEGER, revoked INTEGER);
 CREATE TABLE IF NOT EXISTS router_windows(
  rid TEXT, finished INTEGER, payload BLOB, PRIMARY KEY(rid,finished));
+CREATE TABLE IF NOT EXISTS router_collection(
+ rid TEXT PRIMARY KEY, generation INTEGER DEFAULT 0, mode TEXT DEFAULT 'standard',
+ seconds INTEGER DEFAULT 300, report_choices INTEGER DEFAULT 0, seen INTEGER, health TEXT);
+CREATE TRIGGER IF NOT EXISTS router_collection_cleanup AFTER DELETE ON router_agents
+ BEGIN DELETE FROM router_collection WHERE rid=OLD.id; END;
+CREATE TRIGGER IF NOT EXISTS router_collection_revoke AFTER UPDATE OF revoked ON router_agents
+ WHEN NEW.revoked IS NOT NULL BEGIN DELETE FROM router_collection WHERE rid=NEW.id; END;
+CREATE TABLE IF NOT EXISTS video_probes(rid TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS video_cleanup AFTER DELETE ON router_collection
+ BEGIN DELETE FROM video_probes WHERE rid=OLD.rid; END;
 CREATE INDEX IF NOT EXISTS router_expiry ON router_windows(finished);
 CREATE TABLE IF NOT EXISTS router_maps(
  rid TEXT PRIMARY KEY, digest TEXT NOT NULL, version INTEGER, mapping BLOB NOT NULL);
@@ -41,6 +52,78 @@ CREATE TRIGGER IF NOT EXISTS router_cleanup AFTER DELETE ON router_agents
 RouterId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
 Alias = Annotated[str, StringConstraints(pattern=r"^([0-9a-f]{16}|unknown)$")]
 Counter = Annotated[int, Field(ge=0, le=2**53-1)]
+
+
+class Collection(Strict):
+    mode: Literal["standard", "latency", "paused"]
+    seconds: Literal[300, 360]
+    report_choices: bool = False
+    video_probe: bool = False
+
+
+class CollectionChange(Collection):
+    generation: int = Field(ge=0, le=2**53-1)
+    confirm: bool
+
+
+class Pulse(Strict):
+    protocol: Literal[1]
+    applied: int | None = Field(ge=0, le=2**53-1)
+    queued: int = Field(ge=0, le=12)
+    dropped: Counter
+    recovered: Counter
+    failures: Counter
+    error: Literal["none", "memory", "configuration", "controller", "changed", "sampling",
+                   "transport", "timeout", "server", "conflict", "invalid", "ack", "subscription_changed",
+                   "invalid_time", "paused", "collection_changed", "invalid_group", "invalid_point", "older_context", "window_conflict"]
+    last_error: Counter
+    last_ack: Counter
+
+
+def collection(db, rid):
+    row = db.execute("SELECT * FROM router_collection WHERE rid=?", (rid,)).fetchone()
+    desired = dict(generation=row["generation"], mode=row["mode"], seconds=row["seconds"],
+                   report_choices=bool(row["report_choices"])) if row else dict(
+        generation=0, mode="standard", seconds=300, report_choices=False)
+    desired["video_probe"] = bool(db.execute("SELECT 1 FROM video_probes WHERE rid=?", (rid,)).fetchone())
+    seen = row["seen"] if row else None
+    health = json.loads(row["health"]) if seen else None
+    link = "unknown" if not seen else "offline" if int(time.time()) - seen > 180 else "online"
+    return dict(desired=desired, heartbeat=seen, link=link, health=health,
+                applied=bool(health and health["applied"] == desired["generation"]))
+
+
+def heartbeat(store, identity, data):
+    rid, key = identity
+    with store.transaction() as db:
+        # Re-check the credential under the write lock. A paused subscription
+        # may still send liveness data, never samples or management requests.
+        if not db.execute("SELECT 1 FROM router_agents WHERE id=? AND token_hash=? AND revoked IS NULL",
+                          (rid, key)).fetchone():
+            raise HTTPException(401, "unauthorized")
+        db.execute("""INSERT INTO router_collection(rid,seen,health) VALUES(?,?,?)
+                      ON CONFLICT(rid) DO UPDATE SET seen=excluded.seen,health=excluded.health""",
+                   (rid, int(time.time()), data.model_dump_json()))
+        return dict(protocol=1, **collection(db, rid)["desired"])
+
+
+def configure(store, rid, data):
+    with store.transaction() as db:
+        item = collection(db, rid)
+        if not item["heartbeat"]:
+            raise HTTPException(409, "collector_required")
+        if (not data.confirm or item["desired"]["generation"] != data.generation or
+                not db.execute("SELECT 1 FROM router_agents WHERE id=? AND revoked IS NULL", (rid,)).fetchone()):
+            raise HTTPException(409, "plan_changed")
+        db.execute("""UPDATE router_collection SET generation=generation+1,mode=?,seconds=?,report_choices=? WHERE rid=?""",
+                   (data.mode, data.seconds, data.report_choices, rid))
+        if data.video_probe:
+            if data.mode != "standard":
+                raise HTTPException(422, "standard_required")
+            db.execute("INSERT OR IGNORE INTO video_probes VALUES(?)", (rid,))
+        else:
+            db.execute("DELETE FROM video_probes WHERE rid=?", (rid,))
+        return collection(db, rid)
 
 
 class Enrollment(Strict):
@@ -74,7 +157,13 @@ class Traffic(Strict):
     upload: Counter
 
 
+class VideoCheck(Strict):
+    node: int = Field(ge=1, le=2000)
+    ms: int = Field(ge=0, le=4000)
+
+
 class Window(Strict):
+    video_checks: list[VideoCheck] | None = Field(None, max_length=3)
     digest: Digest
     runtime: Digest
     network: Alias
@@ -86,6 +175,8 @@ class Window(Strict):
     incomplete: bool
     points: list[Point] = Field(max_length=2048)
     traffic: list[Traffic] = Field(max_length=128)
+    generation: Counter | None = None
+    choices: dict[BusinessKind, Annotated[int, Field(ge=1, le=2000)]] | None = None
     observing_since: int | None = Field(None, ge=1)
     scenes: list[router_scenes.Scene] | None = Field(None, max_length=len(BUSINESS))
 
@@ -175,6 +266,29 @@ def match(store, sid, data):
     return dict(matched=False)
 
 
+def last_selection(store, rid, names):
+    with store.transaction(False) as db:
+        db.execute("BEGIN")
+        policy = collection(db, rid)["desired"]
+        if not policy["report_choices"] or policy["mode"] == "paused":
+            return dict(state="disabled")
+        row = db.execute("""SELECT w.payload,m.mapping,m.digest FROM router_windows w
+                         JOIN router_maps m ON m.rid=w.rid JOIN router_agents a ON a.id=w.rid
+                         JOIN subscriptions s ON s.id=a.sid WHERE a.revoked IS NULL AND s.paused=0
+                         AND w.rid=? ORDER BY w.finished DESC LIMIT 1""", (rid,)).fetchone()
+        if not row:
+            return dict(state="missing")
+        w = unpack(store, row)
+        if (w.get("generation", 0) != policy["generation"] or w["digest"] != row["digest"]
+                or not w.get("choices")):
+            return dict(state="missing")
+        nodes = json.loads(store.cipher.decrypt(row["mapping"]))["nodes"]
+        picks = {k:dict(source_index=i, **({"name":nodes[i-1]} if names else {}))
+                 for k,i in w["choices"].items()}
+        return dict(state="stale" if time.time()-w["finished"]>900 else "sample",
+                    sampled_at=w["finished"], selections=picks)
+
+
 def save_map(store, db, rid, fingerprint, version, config):
     db.execute("INSERT OR REPLACE INTO router_maps VALUES(?,?,?,?)",
                (rid, fingerprint, version, store.cipher.encrypt(json.dumps(config).encode())))
@@ -240,6 +354,11 @@ def validate(config, data, now):
     if data.snapshots == 0 and (not data.incomplete or data.traffic):
         raise HTTPException(422, "invalid_snapshot")
     nodes, groups = config["nodes"], config["groups"]
+    if data.video_checks and (len({v.node for v in data.video_checks}) != len(data.video_checks)
+                              or any(v.node > len(nodes) for v in data.video_checks)):
+        raise HTTPException(422, "invalid_point")
+    if any(i > len(nodes) for i in (data.choices or {}).values()):
+        raise HTTPException(422, "invalid_exit")
     if any(t.exit > len(nodes) for t in data.traffic):
         raise HTTPException(422, "invalid_exit")
     if data.observing_since is not None and (data.observing_since > data.finished or data.scenes):
@@ -286,6 +405,12 @@ def ingest(store, identity, data):
     with store.transaction() as db:
         if binding(db, rid, key) != context:
             raise HTTPException(409, "subscription_changed")
+        policy = collection(db, rid)["desired"]
+        if (policy["mode"] == "paused" or policy["mode"] == "latency" and (data.traffic or data.scenes)
+                or data.video_checks and not policy["video_probe"]
+                or data.choices and not policy["report_choices"]
+                or (data.generation or 0) != policy["generation"]):
+            raise HTTPException(409, "collection_changed")
         prior = db.execute("""SELECT finished,payload FROM router_windows
                               WHERE rid=? AND finished BETWEEN ? AND ?""",
                            (rid, data.finished - 59, data.finished + 59)).fetchone()
@@ -293,7 +418,7 @@ def ingest(store, identity, data):
             if prior[0] != data.finished or store.cipher.decrypt(prior[1]) != encoded:
                 raise HTTPException(409, "window_conflict")
         else:
-            if pinned != data.digest and (pinned or digest(body) != data.digest or
+            if pinned != data.digest and (pinned or data.choices or digest(body) != data.digest or
                     db.execute("SELECT 1 FROM home_priority WHERE sid=?", (sid,)).fetchone()):
                 last = db.execute("SELECT max(finished) FROM router_windows WHERE rid=?", (rid,)).fetchone()[0]
                 if last and data.finished <= last:
@@ -309,6 +434,10 @@ def ingest(store, identity, data):
                        (rid, data.network, data.incomplete, rid, data.finished))
             scene_priority.invalidate(db, rid, data, now)
     receipt = dict(accepted=data.finished)
+    if (policy["video_probe"] and not data.incomplete and data.finished >= now-60
+            and data.finished-data.started >= 300):
+        with store.transaction(False) as db:
+            receipt["video_nodes"] = video_network.candidates(store, db, sid, config, data, now, scene_priority.service_node)
     if data.scenes:
         receipt["advice"] = router_scenes.advice(store, rid, json.loads(encoded), now)
     return receipt
@@ -338,7 +467,7 @@ def status(store):
                                publication_current=current, source_version=row["version"],
                                last_sample=w.get("finished"), rss_kib=w.get("rss_kib"),
                                available_kib=w.get("available_kib"), snapshots=w.get("snapshots"),
-                               delay_nodes=len(w.get("points", []))))
+                               delay_nodes=len(w.get("points", [])), collection=collection(db, row["id"])))
     return result
 
 

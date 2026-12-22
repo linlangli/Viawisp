@@ -23,30 +23,34 @@ const link = {
 const connection = {connection_id:connectionKey.optional()}
 const service = {domain:endpoint.optional(),method:z.enum(['saved','file','service_ssh']).optional(),
   service_ssh:ssh.optional().describe('只接入已部署的订阅服务主机。绝不能填软路由。')}
-const priorityGoals = ['prioritize','unprioritize']
+const priorityGoals = ['collection','prioritize','unprioritize']
 const syncGoals = ['sync','unsync','reschedule','refresh']
 const changes = ['connect','link','install','upgrade','uninstall','observe','prepare','test','enable',...priorityGoals,...syncGoals]
 const undo = ['pause','rollback','remove']
 const select = sceneKinds.map(id => 'optimize_' + id)
 const details = {
   ...connection,...link,...service,router_id:rid.optional(),kind:kind.optional(),options:opts.optional(),videos:videos.optional(),
+  video_probe:z.boolean().optional().describe('仅标准采集，明确授权后开启 YouTube 轻量探测。'),
+  report_choices:z.boolean().optional().describe('仅 collection，显式开启或关闭业务节点序号上报，省略保留原设置。'),
+  mode:z.enum(['standard','latency','paused']).optional().describe('仅 collection。标准采集、仅延迟、暂停并保留心跳。'),
+  seconds:z.union([z.literal(300),z.literal(360)]).optional(),
   verified:z.literal(true).optional().describe('仅用于用户已确认实战校准的 PS5 自动切换或订阅游戏优选'),
   layout:z.enum(['flat','nested']).optional().describe('仅用于 prioritize 并省略 kind。flat 将已开启业务合并为节点故障切换组，nested 恢复手选及直连。')
 }
 const inputs = {
-  discover:{local_only:z.boolean().optional()},
-  diagnose:{...connection,ssh:target.optional()},
-  status:{...connection,router_id:rid.optional(),view:z.enum(['scenes','rank','priority','selection']).optional(),
+  discover:{local_only:z.boolean().optional(),cloud_only:z.boolean().optional()},
+  diagnose:{...connection,ssh:target.optional(),router_id:rid.optional()},
+  status:{...connection,router_id:rid.optional(),view:z.enum(['scenes','rank','priority','selection','collection']).optional(),
     hours:z.int().min(1).max(168).optional(),include_names:z.boolean().optional()},
   plan:{goal:z.enum([...changes,...select]),...details,options:partialOpts.optional()},
   recover:{goal:z.enum(['status',...undo]),...connection,kind:kind.optional()},
   execute:{goal:z.enum([...changes,...undo]),...details,revision:connectionKey,confirm:z.literal(true)}
 }
 const descriptions = {
-  discover:'软路由起点。列出当前服务、已登记设备和本机关联。local_only 仅读本机，适用于云端离线。',
-  diagnose:'只读检查。传已信任的 ssh 单独诊断 OpenClash，或传 connection_id 复核订阅及节点映射。',
-  status:'查看 YouTube 和 PS5 当前分组最终节点用 view=selection 和 connection_id，按运行版本核对名称。云端上报和业务实测用 router_id，网页排名用 view=rank，订阅家庭排序用 view=priority。本机实时策略只传 connection_id。不会切换。',
-  plan:'只读预览。prioritize/unprioritize 用 router_id 启停家庭排序，另传 kind 可单独管理 youtube 或 ps5 的订阅优选。prioritize 单独传 layout=flat 将已开启业务合并为直接列出节点的分组，layout=nested 恢复手选与直连。sync/unsync 用 connection_id 设置或恢复 OpenClash 订阅自动更新，reschedule 调整单文件更新时间，refresh 立即执行单文件刷新。connect 复用服务，link 关联，install/upgrade/uninstall 管理采集器，observe 观察，prepare 固定，test 实测，enable 自动。optimize_youtube/optimize_ps5 仅评估。',
+  discover:'软路由起点。列出当前服务、已登记设备和本机关联。cloud_only 仅查云端登记与心跳，无需本机关联。local_only 仅读本机，适用于云端离线。',
+  diagnose:'只读检查。仅传 router_id 从云端诊断心跳、采集与补传。传已信任的 ssh 单独诊断 OpenClash，或传 connection_id 复核订阅及节点映射。',
+  status:'用 view=collection 和 router_id 查云端心跳、队列和策略回执。查看 YouTube 和 PS5 当前分组最终节点用 view=selection 和 connection_id 实时读取，或只传 router_id 读取云端最后一次样本。云端上报和业务实测用 router_id，网页排名用 view=rank，订阅家庭排序用 view=priority。本机实时策略只传 connection_id。不会切换。',
+  plan:'只读预览。collection 仅传 router_id、mode、seconds，云端持久化采集设置。prioritize/unprioritize 用 router_id 启停家庭排序，另传 kind 可单独管理 youtube 或 ps5 的订阅优选。prioritize 单独传 layout=flat 将已开启业务合并为直接列出节点的分组，layout=nested 恢复手选与直连。sync/unsync 用 connection_id 设置或恢复 OpenClash 订阅自动更新，reschedule 调整单文件更新时间，refresh 立即执行单文件刷新。connect 复用服务，link 关联，install/upgrade/uninstall 管理采集器，observe 观察，prepare 固定，test 实测，enable 自动。optimize_youtube/optimize_ps5 仅评估。',
   recover:'独立本地恢复预检。status 仅查看，pause 暂停某业务，rollback 回退并暂停，remove 结束观察或恢复两组原分流。无需云端在线。',
   execute:'唯一写入入口。用户明确授权当前计划后，复制 next.arguments 并加 confirm=true。执行前复核，执行后回读。'
 }
@@ -103,7 +107,7 @@ function normalize(goal,value,executing=false) {
 }
 
 function validParameters(goal,args) {
-  const allow=goal==='link' ? Object.keys(link) : goal==='connect'?Object.keys(service):priorityGoals.includes(goal)?['router_id','kind',...(goal==='prioritize'?['verified','layout']:[])]:
+  const allow=goal==='collection'?['router_id','mode','seconds','report_choices','video_probe']:goal==='link' ? Object.keys(link) : goal==='connect'?Object.keys(service):priorityGoals.includes(goal)?['router_id','kind',...(goal==='prioritize'?['verified','layout']:[])]:
     ['connection_id',...({prepare:['options'], test:['kind','videos'], enable:['kind','verified'],
       pause:['kind'],rollback:['kind']}[goal]??[])]
   return Object.keys(args).every(k=>args[k]===undefined || allow.includes(k)) &&
@@ -178,6 +182,10 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
 
   async function read(tool,args,signal) {
     if (tool==='diagnose') {
+      if (args.router_id) {
+        if (args.ssh || args.connection_id) return invalid(tool)
+        return normalize(tool,await router('collection',args,signal))
+      }
       if (args.ssh && args.connection_id) return invalid(tool)
       if (args.ssh) {
         const {source_digest,observation,...report}=await inspect(args.ssh,signal)
@@ -188,6 +196,12 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
       return normalize(tool,await flow('plan',args,signal))
     }
     if (tool==='discover') {
+      if (args.cloud_only) {
+        if (args.local_only) return invalid(tool)
+        const found=await router('status',{},signal)
+        if (!found.routers) return normalize(tool,found)
+        return finish(tool,'discovered','仅查云端，使用 router_id 管理采集。',{scope:'cloud',service:found.service,routers:found.routers,capabilities:found.capabilities})
+      }
       const index=await flow('plan',{},signal)
       if (!index.next?.connections) return normalize(tool,index)
       const data={service:index.next.service,connections:index.next.connections,scope:args.local_only?'local':'cloud_and_local'}
@@ -199,7 +213,8 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
         {...data,capabilities:found.capabilities,routers:found.routers})
     }
     if (args.view==='selection') {
-      if (args.router_id || args.hours) return invalid(tool)
+      if (args.hours || args.router_id && args.connection_id) return invalid(tool)
+      if (args.router_id) return normalize(tool,await router('selection',args,signal))
       if (!args.connection_id) return selectLocal(tool,tool,args,signal)
       return normalize(tool,await flow('selection',args,signal))
     }
@@ -208,7 +223,7 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
       return normalize(tool,await local(args.connection_id,signal))
     }
     if (args.hours && args.view!=='rank') return invalid(tool)
-    if (args.view==='priority' && args.include_names!==undefined) return invalid(tool)
+    if (['priority','collection'].includes(args.view) && args.include_names!==undefined) return invalid(tool)
     let {router_id,view='scenes',...options}=args
     if (!router_id) {
       const found=await router('status',{},signal)
@@ -228,6 +243,7 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
     const approval=execute?{confirm,revision}:{}
     if (goal==='connect') return connect(args,execute,signal,notify)
     if (priorityGoals.includes(goal)) {
+      if (goal==='collection' && (!params.mode || !params.seconds)) return invalid(goal)
       if (!params.router_id) {
         if (execute) return invalid(goal)
         const found=await router('status',{},signal)
@@ -236,7 +252,7 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
         return ask(goal,'choose_router','请选择提供家庭排名的云端路由器登记。','router_id','plan',
           {goal,...params},found.routers,{service:found.service})
       }
-      return normalize(goal,await router('priority',{...params,action:goal,...approval},signal,notify),execute)
+      return normalize(goal,await router(goal==='collection'?'collection':'priority',{...params,action:goal,...approval},signal,notify),execute)
     }
     if (goal==='link') {
       if (execute && (!params.ssh || !params.subscription_id || params.subscription_name)) return invalid(goal)

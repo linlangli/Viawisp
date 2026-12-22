@@ -67,6 +67,61 @@ class Home(unittest.TestCase):
         self.api_call("POST","/subscriptions/"+self.sid+"/routers",
                       dict(router_id=rid, token_hash=digest(token), digest=digest(doc or self.base),source_version=0))
 
+    def test_passive_video_network(self):
+        self.add_groups()
+        for age in (900,600,300):
+            self.report(age, observing_since=self.now-1800,
+                        traffic=[dict(device="b"*16,topic="youtube",protocol="tcp",exit=3,
+                                      download=15000000,upload=0,observations=5)])
+        self.switch(True)
+        self.switch(True, kind="youtube")
+        report = self.switch(True, layout="flat")["business"]["youtube"]
+        self.assertEqual(report["published_network"], [3])
+        self.assertEqual(report["network"][0]["windows"], 3)
+        self.assertFalse(report["published"])
+        self.assertEqual(self.groups()["YouTube"][0], "C")
+        self.assertEqual(self.groups()["PS5"][0], "自动切换")
+
+    def test_remote_priority_requires_confirmation_and_live_revision(self):
+        self.add_groups()
+        self.seed()
+        access = secrets.token_urlsafe(32)
+        self.api_call("PUT","/remote-access",dict(confirm=True,token_hash=digest(access)))
+        with self.public as api:
+            def rpc(name, **args):
+                reply = api.post("/api/v2/mcp",headers={"Authorization":"Bearer "+access,
+                    "Accept":"application/json, text/event-stream"},
+                    json=dict(jsonrpc="2.0",id=1,method="tools/call",
+                              params=dict(name="viawisp_"+name,arguments=args)))
+                return reply.json()["result"]["structuredContent"]
+            op = dict(router_id=self.rid,goal="prioritize")
+            plan = rpc("plan",operation=op)
+            self.assertEqual(plan["status"],"ready")
+            self.assertFalse(self.view()["enabled"])
+            self.report(300)
+            self.assertEqual(rpc("execute",confirm=True,**plan["next"]["arguments"])["status"],"blocked")
+            for params in (op,dict(op,kind="youtube"),dict(op,layout="flat")):
+                plan = rpc("plan",operation=params)
+                self.assertEqual(rpc("execute",confirm=True,**plan["next"]["arguments"])["status"],"done")
+            self.assertEqual(self.view()["layout"],"flat")
+
+    def test_active_video_network_and_failed_probe(self):
+        self.add_groups()
+        pulse = dict(protocol=1, applied=0, queued=0, dropped=0, recovered=0, failures=0,
+                     error="none", last_error=0, last_ack=0)
+        self.api_call("POST","/router-heartbeat",pulse,self.token)
+        self.api_call("PUT","/routers/"+self.rid+"/collection",
+                      dict(mode="standard",seconds=300,confirm=True,generation=0,video_probe=True))
+        for age in (1200,900,600,300,0):
+            checks = [dict(node=1,ms=25),dict(node=3,ms=0 if age==0 else 40)] if age in (1200,0) else []
+            ack = self.report(age,generation=1,video_checks=checks)
+        self.assertEqual(ack["video_nodes"], [2,3,1])
+        self.switch(True)
+        info = self.switch(True, kind="youtube")["business"]["youtube"]
+        self.assertEqual(info["published_network"], [1])
+        self.assertEqual(info["network"][0]["delay_ms"], 25)
+        self.assertEqual(self.groups()["视频优选"][0], "A")
+
     def report(self, age, delays=(90,30,65), group=2, body=None, **updates):
         end = self.now-age
         points = [dict(node=i+1, group=group, at=end-1, ms=d, selected=False) for i,d in enumerate(delays)]

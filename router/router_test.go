@@ -32,6 +32,11 @@ func TestController(t *testing.T) {
 			t.Error("bad authorization")
 		}
 		switch r.URL.Path {
+		case "/proxies/private-node/delay":
+			if r.URL.Query().Get("url") != "https://www.youtube.com/generate_204" {
+				t.Error("unexpected target")
+			}
+			fmt.Fprint(w, `{"delay":76}`)
 		case "/configs":
 			fmt.Fprint(w, `{"mode":"rule"}`)
 		case "/connections":
@@ -74,6 +79,11 @@ func TestController(t *testing.T) {
 		w.Traffic[0].Topic != "youtube" || w.Traffic[0].Exit != 1 || w.Traffic[0].Download != 25 ||
 		len(w.Points) != 1 || w.Points[0].MS != 34 || !w.Points[0].Selected || w.Incomplete {
 		t.Fatalf("unexpected window %+v %v", w, err)
+	}
+	before := count.Load()
+	lat, problem := d.observe(time.Millisecond, collection{Mode: "latency"}, nil)
+	if problem != nil || lat.Incomplete || len(lat.Traffic) > 0 || len(lat.Points) != 1 || count.Load() != before {
+		t.Fatal("latency-only collection touched connection data", problem)
 	}
 	data, _ := json.Marshal(w)
 	for _, secret := range []string{"private", "192.0.2", "googlevideo", "probe.test", "00:00:5e"} {
@@ -125,6 +135,33 @@ func TestController(t *testing.T) {
 	if _, err = d.collect(0); err == nil {
 		t.Error("ignored memory guard")
 	}
+	files["etc/openclash/config/test.yaml"].Data = []byte(fixture)
+	files["etc/openclash/test.yaml"].Data = []byte(strings.Replace(string(files["etc/openclash/test.yaml"].Data),
+		"proxy-groups:", "proxy-groups:\n- {name: YouTube, type: fallback, proxies: [private-node]}", 1))
+	state, _, _, err := d.config(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Snapshots = 20
+	w.Runtime = state.runtime
+	plan := probePlan{w.Digest, w.Runtime, w.Network, w.Finished, w.Generation, []int{1, 2}}
+	active := func() bool { return true }
+	d.checkVideo(w, plan, active)
+	if len(w.VideoChecks) != 0 {
+		t.Fatal("low memory probe")
+	}
+	files["proc/meminfo"].Data = []byte("MemAvailable: 65536 kB")
+	w.busy = true
+	d.checkVideo(w, plan, active)
+	if len(w.VideoChecks) != 0 {
+		t.Fatal("busy probe")
+	}
+	w.busy = false
+	d.checkVideo(w, plan, active)
+	if len(w.VideoChecks) != 1 || w.VideoChecks[0].MS != 76 {
+		t.Fatal("probe membership", w.VideoChecks)
+	}
+
 }
 
 func TestRoutes(t *testing.T) {
@@ -180,7 +217,8 @@ func TestDelivery(t *testing.T) {
 	defer server.Close()
 	httpClient := client(time.Second)
 	httpClient.Transport = server.Client().Transport
-	cloud := uploader{settings{Origin: server.URL, Token: "test"}, httpClient, nil}
+	m := &monitor{}
+	cloud := uploader{settings{Origin: server.URL, Token: "test"}, httpClient, nil, m}
 	for i := int64(1); i <= 14; i++ {
 		cloud.submit(&window{Finished: i * 300})
 	}
@@ -194,7 +232,7 @@ func TestDelivery(t *testing.T) {
 	}
 	status.Store(200)
 	cloud.submit(&window{Finished: 4800})
-	if len(cloud.queue) != 9 {
+	if len(cloud.queue) != 9 || m.status.Recovered != 2 || m.status.Queued != 9 || m.status.Dropped != 4 || m.status.LastAck != 4800 {
 		t.Fatal("did not catch up")
 	}
 	status.Store(401)
@@ -272,7 +310,22 @@ func TestCloud(t *testing.T) {
 	}
 	cl := client(time.Second * 3)
 	cl.Transport.(*http.Transport).TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
-	up := uploader{cfg, cl, nil}
+	m := &monitor{status: heartbeat{Protocol: 1, Error: "none"}}
+	m.poll(cfg, cl)
+	if os.Getenv("VIAWISP_ACK") == "1" {
+		if m.desired.Mode != "latency" || m.desired.Seconds != 360 || m.desired.Generation != 1 {
+			t.Fatal("cloud policy mismatch")
+		}
+		m.status.Applied = &m.desired.Generation
+		m.poll(cfg, cl)
+		return
+	}
+	if m.desired.Mode != "standard" || m.desired.Protocol != 1 {
+		t.Fatal("cloud heartbeat failed")
+	}
+	m.status.Applied = &m.desired.Generation
+	m.poll(cfg, cl)
+	up := uploader{cfg, cl, nil, m}
 	now := time.Now().Unix()
 	for _, age := range []int64{600, 300, 0} {
 		w := captured.Window
@@ -291,5 +344,47 @@ func TestCloud(t *testing.T) {
 		if !ok || len(up.queue) != 0 {
 			t.Fatal("no upload acknowledgement")
 		}
+	}
+}
+
+func TestPulseAndChoices(t *testing.T) {
+	body := `{"protocol":1,"generation":2,"seconds":360,"mode":"latency","report_choices":true}`
+	code := 200
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v2/router-heartbeat" || r.Header.Get("Authorization") != "Bearer test" {
+			t.Error("identity")
+		}
+		w.WriteHeader(code)
+		fmt.Fprint(w, body)
+	}))
+	defer server.Close()
+	m := &monitor{status: heartbeat{Protocol: 1, Error: "none"}}
+	cfg := settings{Origin: server.URL, Token: "test"}
+	cl := server.Client()
+	m.poll(cfg, cl)
+	want := m.desired
+	if want.Mode != "latency" || want.Generation != 2 || !want.ReportChoices {
+		t.Fatal("invalid policy")
+	}
+	body = `{"protocol":1,"generation":3,"seconds":1,"mode":"command"}`
+	m.poll(cfg, cl)
+	if m.desired != want || m.status.Error != "ack" {
+		t.Fatal("unknown policy accepted")
+	}
+	code = 503
+	m.poll(cfg, cl)
+	if m.desired != want || m.status.Failures != 2 {
+		t.Fatal("offline settings lost")
+	}
+	code = 401
+	m.poll(cfg, cl)
+	if !m.revoked {
+		t.Fatal("revocation ignored")
+	}
+	groups := []group{{Name: "YouTube", Proxies: []string{"A", "B"}}, {Name: "PS5", Proxies: []string{"PS5"}}}
+	live := map[string]proxy{"A": {}, "B": {}, "YouTube": {Now: "B", All: []string{"A", "B"}}, "PS5": {Now: "PS5", All: []string{"PS5"}}}
+	choices := serviceChoices(groups, live, map[string]int{"A": 1, "B": 2})
+	if len(choices) != 1 || choices["youtube"] != 2 {
+		t.Fatal("wrong live choice")
 	}
 }

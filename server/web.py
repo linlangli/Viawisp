@@ -1,5 +1,6 @@
 """Compose entry point. Public downloads and credential-free instance check."""
 import os
+from remote_mcp import gateway
 from pathlib import Path
 
 from starlette.applications import Starlette
@@ -24,7 +25,9 @@ def application(store):
     def identity(request):
         return Response(os.environ["INSTANCE"], headers={"Cache-Control": "no-store"})
 
-    return Starlette(routes=[
+    endpoint, lifespan = gateway(store)
+    return Starlette(lifespan=lifespan, routes=[
+        Route("/api/v2/mcp", endpoint, methods=["POST"]),
         Route("/.well-known/viawisp", identity, methods=["GET"]),
         Route("/subscriptions/{token}.yaml", download, methods=["GET", "HEAD"]),
         Mount("/", app=create_app(store)),
