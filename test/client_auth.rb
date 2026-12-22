@@ -135,10 +135,13 @@ class ClientAuthTest < Minitest::Test
     File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))
     @subscriptions = [{id: 'daily', name: '日常', pid: 'default', paused: 0}]
     PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
-      screen = r.expect('5. 诊断与恢复', 5).first
+      screen = r.expect('输入编号', 5).first
       assert_includes screen, '1. 查看运行状态'
-      assert_includes screen, '4. 连接与授权'
-      refute_includes screen, '立即更新'
+      assert_includes screen, '2. 订阅地址与二维码'
+      assert_includes screen, '3. 导出订阅文件'
+      assert_includes screen, '4. 立即更新订阅'
+      assert_includes screen, '5. 检查并更新服务端'
+      refute_match(/授权|MCP|诊断与恢复|管理采集/, screen)
       w.puts 'q'
       r.read
       Process.wait(pid)
@@ -146,24 +149,21 @@ class ClientAuthTest < Minitest::Test
     end
   end
 
-  def test_router_guide_does_not_refresh_or_upgrade
+  def test_empty_admin_dashboard_only_offers_updates
     login('admin', @admin)
     File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))
     @calls.clear
-    @subscriptions = [{id: 'daily', name: '日常', pid: 'default', paused: 0}]
-    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__), 'maintenance') do |r, w, pid|
-      assert r.expect('5. 通过 Agent 接入 OpenClash', 5)
-      w.puts '5'
-      assert r.expect('当前订阅 ID  daily', 5)
-      assert r.expect('按回车继续', 5)
-      w.puts
-      assert r.expect('通过 Agent 接入 OpenClash', 5)
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+      screen = r.expect('输入编号', 5).first
+      assert_includes screen, '暂无订阅，请由 Agent 创建'
+      assert_includes screen, '1. 检查并更新服务端'
+      refute_match(/授权|MCP|管理采集|2\. /, screen)
       w.puts 'q'
       r.read
       Process.wait(pid)
       assert_predicate $?, :success?
     end
-    assert_equal [['/api/v2/subscriptions', :admin]], @calls.uniq
+    assert_equal [['/api/v2/subscriptions', :admin]], @calls
   end
 
   def test_recovery_menu_pauses_without_contacting_cloud
@@ -255,8 +255,10 @@ class ClientAuthTest < Minitest::Test
     RUBY
     @env['PATH'] = "#{@home}:#{ENV.fetch('PATH')}"
     PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__), 'maintenance') do |r, w, pid|
-      assert r.expect('7. 查看 YouTube 和 PS5 当前节点', 7)
-      w.puts '7'
+      screen = r.expect('输入编号', 7).first
+      assert_includes screen, '6. 查看 YouTube 和 PS5 当前节点'
+      refute_match(/授权|管理采集|MCP/, screen)
+      w.puts '6'
       assert r.expect('YouTube  KR04', 7)
       assert r.expect('PS5  DIRECT（直连）', 7)
       assert r.expect('按软路由正在使用的订阅快照核对', 5)
@@ -282,8 +284,8 @@ class ClientAuthTest < Minitest::Test
     @router = {router_id: 'a' * 32, subscription_id: 'daily', state: 'waiting', last_sample: nil,
                available_kib: nil, rss_kib: nil, snapshots: nil, delay_nodes: 0}
     PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__), 'maintenance') do |r, w, pid|
-      assert r.expect('6. 查看软路由云端分析', 5)
-      w.puts '6'
+      assert r.expect('5. 查看软路由云端分析', 5)
+      w.puts '5'
       assert r.expect('1. 查看近 24 小时网页延迟和流量', 8)
       w.puts '1'
       assert r.expect('状态 missing', 8)
@@ -299,7 +301,7 @@ class ClientAuthTest < Minitest::Test
                  ["/api/v2/routers/#{@router[:router_id]}/analysis"], @calls.map(&:first).uniq
   end
 
-  def test_home_ranking_preview_cancel_does_not_change_subscription
+  def test_home_ranking_is_read_only
     File.write(File.join(@home, 'ruby'), "#!/bin/sh\nexec /usr/bin/ruby -r./test/keychain_stub \"$@\"\n", perm: 0700)
     @env['PATH'] = "#{@home}:#{ENV.fetch('PATH')}"
     login('admin', @admin)
@@ -309,17 +311,14 @@ class ClientAuthTest < Minitest::Test
                available_kib: 100000, rss_kib: 12300, snapshots: 21, delay_nodes: 3}
     PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__), 'maintenance') do |r, w, pid|
       assert r.expect('当前下载沿用基础分组', 5)
-      assert r.expect('6. 查看软路由云端分析', 5)
-      w.puts '6'
-      assert r.expect('4. 家庭网络排序', 10)
-      w.puts '4'
+      assert r.expect('5. 查看软路由云端分析', 5)
+      w.puts '5'
+      screen = r.expect('3. 家庭网络排序', 10).first
+      refute_match(/撤销|授权|同步到订阅/, screen)
+      w.puts '3'
       assert r.expect('预览 #2 · 中位 51 ms', 10)
-      assert r.expect('2. 预览开启家庭排序', 5)
-      w.puts '2'
-      assert r.expect('影响此链接的全部客户端', 10)
-      assert r.expect('2. 确认开启家庭排序', 5)
-      w.puts '1'
-      assert r.expect('已取消，订阅未更改', 5)
+      screen = r.expect('按回车继续', 5).first
+      refute_match(/预览开启|预览合并|确认开启/, screen)
       w.puts
       assert r.expect('查看软路由云端分析', 5)
       w.puts 'q'
@@ -330,7 +329,7 @@ class ClientAuthTest < Minitest::Test
     assert_nil @priority_writes
   end
 
-  def test_business_menu_preview_and_cancel
+  def test_business_menu_is_read_only
     File.write(File.join(@home, 'ruby'), "#!/bin/sh\nexec /usr/bin/ruby -r./test/keychain_stub \"$@\"\n", perm: 0700)
     @env['PATH'] = "#{@home}:#{ENV.fetch('PATH')}"
     login('admin', @admin)
@@ -346,20 +345,16 @@ class ClientAuthTest < Minitest::Test
     @business = {youtube: report.merge(cost_aware: true, economy: [{index: 2, cost: cost}]), ps5: report.merge(enabled: true)}
     PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__), 'maintenance') do |r, w, pid|
       assert r.expect('PS5  已开启 · 暂无专项排名', 5)
-      assert r.expect('6. 查看软路由云端分析', 5)
-      w.puts '6'
-      assert r.expect('4. 家庭网络排序', 10)
-      w.puts '4'
+      assert r.expect('5. 查看软路由云端分析', 5)
+      w.puts '5'
+      screen = r.expect('3. 家庭网络排序', 10).first
+      refute_match(/撤销|授权|同步到订阅/, screen)
+      w.puts '3'
       assert r.expect('YouTube · 视频优选 · 已关闭 · 纯观察', 10)
       assert r.expect('家庭测速省流备用 #2 · 0.5 倍 · 余量 12800 MiB', 5)
       assert r.expect('日均可用约 2560 MiB', 5)
-      assert r.expect('3. 预览开启视频优选', 5)
-      assert r.expect('5. 预览合并业务分组，直接显示节点', 5)
-      w.puts '3'
-      assert r.expect('启用「视频优选」', 10)
-      assert r.expect('2. 确认开启视频优选', 5)
-      w.puts '1'
-      assert r.expect('已取消，订阅未更改', 5)
+      screen = r.expect('按回车继续', 5).first
+      refute_match(/预览开启|预览合并|确认开启/, screen)
       w.puts
       assert r.expect('查看软路由云端分析', 5)
       w.puts 'q'
@@ -377,10 +372,10 @@ class ClientAuthTest < Minitest::Test
     @job_states = [{state: 'running'}, {state: 'done', result: {passed: 5, sources: [{state: 'cache'}]}},
                    {state: 'failed', result: {error: 'node_count_guard'}}]
     @calls.clear
-    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__), 'maintenance') do |r, w, pid|
+    PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
       ['可用节点 5', '更新失败，可用节点数低于保留阈值', '已暂停，无法更新'].each_with_index do |expected, index|
         assert r.expect('立即更新订阅', 5)
-        w.puts '3'
+        w.puts '4'
         assert r.expect('服务器正在检测', 5) if index.zero?
         assert r.expect(expected, 6)
         feedback = r.expect('按回车继续', 5)

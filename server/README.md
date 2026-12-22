@@ -103,6 +103,6 @@ Agent 通过完整本机 MCP 管理实例，也可通过可选的远程 MCP 查�
 
 ## 远程 Agent
 
-同一 ASGI 进程通过 `POST /api/v2/mcp` 提供无会话 Streamable HTTP，使用现有 TLS 反向代理。转发 Authorization、Accept 和 MCP 协议头，禁止记录凭证及正文。拒绝带 Origin 的请求，限制请求体 32 KiB。默认拒绝访问。管理员通过本地菜单管理 `/api/v2/remote-access`，云端只存独立随机令牌的 SHA-256。撤销后新请求立即失效，快照恢复保留当前授权。操作票据绑定目标、参数、版本，在单个进程中最多有效五分钟。服务重启或状态变化需要重新预览。不要将该端点作为 SSH、控制器代理或订阅下载入口。
+同一 ASGI 进程通过 `POST /api/v2/mcp` 提供无会话 Streamable HTTP，使用现有 TLS 反向代理。转发 Authorization、Accept 和 MCP 协议头，禁止记录凭证及正文。拒绝带 Origin 的请求，限制请求体 32 KiB。默认拒绝访问。管理员通过本机完整 MCP 的 `server_remote_mcp_status` 和 `server_remote_mcp_configure` 管理 `/api/v2/remote-access`，云端只存独立随机令牌的 SHA-256。撤销后新请求立即失效，快照恢复保留当前授权。操作票据绑定目标、参数、版本，在单个进程中最多有效五分钟。服务重启或状态变化需要重新预览。不要将该端点作为 SSH、控制器代理或订阅下载入口。
 
 视频网络排序复用家庭窗口。额外检查默认关闭，软路由仅接收节点序号，固定目标在 Go 采集器内定义。查看[排序规则](../docs/openclash-plan.md)和[远程任务说明](../skills/viawisp/references/tasks.md)。

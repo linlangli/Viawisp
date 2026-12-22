@@ -90,7 +90,7 @@ module PilotSetup
     persist_npx(command)
     remove = command == 'uninstall'
     if remove && Dir.glob(File.expand_path('~/.config/viawisp/collectors/*/enabled.json')).any?
-      puts '  检测到 OpenClash 后台任务。解除 Agent 集成不会停用它，请在移除软件包前通过 Viawisp 菜单停用。'
+      puts '  检测到 OpenClash 后台任务。解除 Agent 集成不会停用它，请先让 Agent 帮你停用。'
     end
     puts "\n  #{style('Viawisp', '1;36')}  ·  #{remove ? '移除' : '接入'} Agent\n\n"
     clients = CLIENTS.keys.select { |name| installed?(name) }
@@ -226,6 +226,7 @@ module PilotSetup
     puts '  如需 Agent 读取测速结果，请在实际使用的设备和网络上运行插件和 Mihomo。'
     puts '  电脑关机后，服务器仍可定时更新订阅和检测出口 IP 信誉。'
     puts '  在终端运行 viawisp 可查看订阅地址、导出或手动刷新。'
+    puts '  连接、授权和策略配置交给 Agent，例如「帮我检查当前订阅的分组设置」。'
     router_guide if action == :connected
   end
 

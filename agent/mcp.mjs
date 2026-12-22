@@ -38,6 +38,12 @@ tool('subscription remove', '永久删除指定订阅及历史，原链接立即
   id, confirm: z.literal(true)
 }, undefined, { destructiveHint: true })
 tool('auth status', '查看本机服务器地址和两种密钥的配置状态，不联网、不显示密钥', {}, undefined, read)
+tool('server remote_mcp_status', '通过本机 HTTPS 管理员连接查询当前实例的远程 MCP 地址与授权状态，不读取远程凭证', {}, undefined, read)
+tool('server remote_mcp_configure', '管理整个实例的远程 MCP 授权。启用或轮换会覆盖本机剪贴板，轮换和撤销会使所有旧客户端失效。先核对地址并取得明确同意。', {
+  endpoint: z.string().url().startsWith('https://').describe('原样使用 server_remote_mcp_status 返回的 endpoint'),
+  action: z.enum(['enable', 'rotate', 'revoke']),
+  confirm: z.literal(true)
+}, data => ({ data }), { destructiveHint: true })
 tool('doctor', '检查 v2 管理 API 连通性', {}, undefined, read)
 tool('source list', '列出来源 ID 和名称', {}, undefined, read)
 tool('source apply', '新建或替换机场来源。注意工具参数可能被记录。',

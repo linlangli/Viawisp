@@ -43,7 +43,7 @@
 | 回退该组的上次选择并暂停 | rollback | kind=youtube 或 ps5。先报告 current 和 previous |
 | 移除所有专用组并恢复原配置 | remove | 不传 kind。告知影响两项业务，可能短暂中断。卸载采集器前先执行此操作 |
 
-- **只有 status=ready、next.kind=confirm、next.tool=openclash_policy_apply 才可申请执行。** 报告设备、订阅版本、业务范围、初始选择、流量费用、可能中断、恢复方式和 next.message。用户确认该次操作后，复制整个 next.arguments，仅加入 confirm=true。禁止自行构造 revision。其他值、超时、报错先停并复查 status，不自动重试。若用户希望地址只留在本机，可使用终端的智能选路菜单。
+- **只有 status=ready、next.kind=confirm、next.tool=openclash_policy_apply 才可申请执行。** 报告设备、订阅版本、业务范围、初始选择、流量费用、可能中断、恢复方式和 next.message。用户确认该次操作后，复制整个 next.arguments，仅加入 confirm=true。禁止自行构造 revision。其他值、超时、报错先停并复查 status，不自动重试。若用户不希望向 Agent 提供必要地址，停止配置。
 - **准备会立即改变所选业务的出口。** options.youtube 含 nodes、height（1080 或 2160）和 streams（1 或 2）。nodes 是当前路由器源文件的 2–4 个不同节点序号，第一项为初始固定出口。优先用经核对的当前实际出口，无法确认时由用户指定。只接管原 youtube_domain 规则的位置。此时 phase=fixed。纯观察使用 observe。要变更候选或业务，先单独预览移除旧策略。
 - options.ps5 含 nodes、device（已确认的 PS5 固定私网 IPv4）、game、region（各 1–32 位字母、数字、下划线或连字符）、destination 和 port（已确认的特定外服 IPv4 与 UDP 端口）、echo 和 echo_port（同区、获准使用的独立 UDP 原样回显 IPv4 与端口 1024–65535）。只能指定已获授权的回显服务。禁止向游戏服、PSN、任意公网地址发探测，不能把网站、DNS、STUN 或云服务器地址当成回显端点。没有目标就仅报告缺测。游戏规则放在末尾 MATCH 之前，受更早规则约束。先用实际对局确认命中、延迟、掉线、语音与组队，保存相近时段的三组对照。回显结果与实战矛盾时禁止启用。
 - prepared 表示专用组和固定出口已核验。新版默认不探测、不自动切换。明确获准后，test 和 kind=ps5 的 probing 表示已安排空闲探测。启用 PS5 自动切换也会开启探测。YouTube 使用安装 Chrome 或 Chromium 且允许 SSH 回环转发的管理电脑，每路 10 秒预热、45 秒观察。每个 UTC 日每个本机用户合计约 1 GiB 下行预算。提醒用户选择支持目标画质的无广告干扰样片并核对倍率。recorded 后先等下一次云端上报。第二轮复用同一电脑、样片和顺序，且需在一小时内。实播中的主机需要在线，日常采集不用。

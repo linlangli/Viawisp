@@ -10,14 +10,14 @@ const help = `Viawisp · Agent 订阅管理插件
   viawisp setup --ssh 用户@主机  关联已有服务的 SSH 主机
   viawisp setup --local-only   仅配置本机
   viawisp setup --ask          关闭安装时自动同步
-  viawisp             查看状态、订阅地址、导出、连接和诊断
-  viawisp maintenance 高级维护、更新服务端和管理 OpenClash
+  viawisp             查看状态、获取订阅、导出文件和检查更新
+  viawisp maintenance 查看软路由报告、更新订阅和服务端
   viawisp recover     进入本机关联的软路由恢复菜单，无需云端在线
   viawisp uninstall   解除本安装的 Agent 集成，保留订阅与凭证
   viawisp mcp         启动 Agent 的 stdio 服务
   viawisp mcp --guided  仅提供六个软路由任务工具
 
-首次部署或接入请告诉 Agent，例如「帮我连接已有的订阅服务」。`
+部署、连接、授权和策略配置请告诉 Agent，例如「帮我连接已有的订阅服务」。`
 if (action === 'setup') {
   if (args.length === 3 && args[1] === '--ssh' && args[2] && !args[2].startsWith('-')) {
     process.env.VIAWISP_SETUP_SSH = args[2]

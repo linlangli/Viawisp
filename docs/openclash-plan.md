@@ -168,7 +168,7 @@ P0 用独立心跳区分设备联络和测量质量。P1 按 router_id 保存采
 | 1 · 已实现，待实网长测 | `openclash_capabilities`、`openclash_collector`、`openclash_status`、`openclash_rank` | 获得试运行授权后连续观察 48–72 小时，覆盖两个晚高峰，核对一次云端发布与设备版本，确认无额外配置写入和服务重启 |
 | 1B · 已实现，待实机验收 | `openclash_router_plan`、`openclash_router_apply`、`openclash_router_status`、`openclash_router_rank`、`openclash_router_revoke` | 关掉管理电脑后复核云端窗口，压测内存与 CPU，分别验证重启、短暂断网、发布更新、凭证撤销及卸载 |
 | 2 · 临时分流和探测已实现，待实网验收 | `openclash_policy_plan` 展示规则差异、风险和回滚。获准后仅启用隔离探测，扩展视频测量，增加 UDP 测量 | 测试期间实际业务组不变化。验证多设备并发、游戏路径、地址归属和家庭带宽瓶颈 |
-| 3 · 会话级受控应用已实现，持久化待验收 | `openclash_policy_apply` 的 enable、pause、rollback 和 TUI 的预览、暂停、恢复。先手动确认，再按业务分别启用自动选择 | 连续两次发布后覆写仍正确，模拟采集离线、手动选路、节点消失、校验失败和对局中更新，验证不会误切 |
+| 3 · 会话级受控应用已实现，持久化待验收 | `openclash_policy_apply` 的 enable、pause、rollback 和 Agent 的预览、确认。断网时使用 `viawisp recover` 暂停或回退。先手动确认，再按业务分别启用自动选择 | 连续两次发布后覆写仍正确，模拟采集离线、手动选路、节点消失、校验失败和对局中更新，验证不会误切 |
 
 ### 写入和回退
 

@@ -390,14 +390,14 @@ class PilotRemote < PilotMenu
     end
     choice = menu('本地恢复 · 仅访问已关联的软路由', labels)
     return unless choice
-    router_policy(choices.fetch(choice).fetch('connection_id'), labels.fetch(choice), recovery: true)
+    recover_policy(choices.fetch(choice).fetch('connection_id'), labels.fetch(choice))
   end
 
   def router_cloud
     result = router_tool('openclash_router_status', subscription_id: identifier(@selected_subscription_id))
     return puts result.dig('next', 'message') unless result['routers']
     routers = result.fetch('routers')
-    return puts '没有云端登记。请先从「管理采集」预检软路由常驻服务。' if routers.empty?
+    return puts '没有云端登记。请让 Agent 预检软路由常驻服务。' if routers.empty?
     labels = routers.map do |r|
       at = r['last_sample'] ? Time.at(r['last_sample']).getlocal.strftime('%m-%d %H:%M') : '暂无'
       "#{r['router_id'][0, 10]} · #{r['state']} · 最近上报 #{at}"
@@ -415,16 +415,10 @@ class PilotRemote < PilotMenu
         puts "上报积压 #{health['queued']} · 已补传 #{health['recovered']} · 丢弃 #{health['dropped']} · 最近错误 #{health['error']}"
       end
     end
-    choice = menu("设备 #{id}\n#{result['service']}", ['查看近 24 小时网页延迟和流量', '仅撤销云端上报授权', 'YouTube 和 PS5 实测排名与建议', '家庭网络排序 · 同步到订阅'])
+    choice = menu("设备 #{id}\n#{result['service']}", ['查看近 24 小时网页延迟和流量', 'YouTube 和 PS5 实测排名与建议', '家庭网络排序 · 查看排名'])
     return unless choice
-    return router_scenes(id) if choice == 2
-    return router_priority(id) if choice == 3
-    if choice == 1
-      warning = "撤销 #{id} 的上报权限并停用该设备的家庭排序。路由器安装和近 7 天内的历史将保留，恢复需重新安装。"
-      return puts '已取消。' unless menu(warning, ['取消', '确认撤销']) == 1
-      response = router_tool('openclash_router_revoke', router_id: id, confirm: true)
-      return puts response.dig('next', 'message')
-    end
+    return router_scenes(id) if choice == 1
+    return router_priority(id) if choice == 2
     rank = router_task('status', router_id: id, view: 'rank')
     puts rank.dig('next', 'message')
     return unless rank['activity']
@@ -493,58 +487,22 @@ class PilotRemote < PilotMenu
   end
 
   def router_priority(id)
-    state = router_task('status', router_id: id, view: 'priority')
-    puts state.dig('next', 'message')
-    return unless state['status'] == 'priority' && state['subscription_id'] == @selected_subscription_id
-    show = lambda do |report|
-      puts "订阅 #{report['subscription_id']} · #{report['service']} · 家庭排序#{report['enabled'] ? '已开启' : '已关闭'}"
-      puts "网页组#{report['serving'] ? '采用家庭排名' : '沿用基础分组'} · 完整窗口 #{report['windows']} · 合格 #{report['eligible']}"
-      if report['layout'] == 'flat'
-        puts '业务分组直接按节点顺序回退，不自动直连。未校准的 PS5 使用通用候选。'
-      elsif report['serving']
-        puts '辅助组在兼容面板上隐藏。业务组保留手选和直连。'
-      end
-      puts "排名有效至 #{Time.at(report['valid_until']).getlocal.strftime('%m-%d %H:%M:%S')}" if report['serving']
-      puts "当前下载优先顺序 #{report['published'].map { |s| '#' + s['index'].to_s }.join(' → ')}" if report['serving']
-      report['top'].each do |s|
-        puts "预览 ##{s['index']} · 中位 #{s['median_ms']} ms · P95 #{s['p95_ms']} ms · 抖动 #{s['jitter_ms']} ms · 成功 #{s['success']}/#{s['attempts']}"
-      end
-      show_business_priority(report['business'] || {}, flat: report['layout'] == 'flat')
+    report = router_task('status', router_id: id, view: 'priority')
+    puts report.dig('next', 'message')
+    return unless report['status'] == 'priority' && report['subscription_id'] == @selected_subscription_id
+    puts "订阅 #{report['subscription_id']} · #{report['service']} · 家庭排序#{report['enabled'] ? '已开启' : '已关闭'}"
+    puts "网页组#{report['serving'] ? '采用家庭排名' : '沿用基础分组'} · 完整窗口 #{report['windows']} · 合格 #{report['eligible']}"
+    if report['layout'] == 'flat'
+      puts '业务分组直接按节点顺序回退，不自动直连。未校准的 PS5 使用通用候选。'
+    elsif report['serving']
+      puts '辅助组在兼容面板上隐藏。业务组保留手选和直连。'
     end
-    show.call(state)
-    return unless state['enabled'] || state['sample_state'] == 'ready'
-    actions = [[state['enabled'] ? '关闭家庭及专项排序' : '开启家庭排序',
-                {goal: state['enabled'] ? 'unprioritize' : 'prioritize'}]]
-    (state['business'] || {}).each do |kind, scene|
-      next unless scene['enabled'] || scene['supported']
-      next unless BUSINESS.key?(kind)
-      title = BUSINESS[kind]['preferred']
-      actions << [(scene['enabled'] ? '关闭' : '开启') + title,
-                  {goal: scene['enabled'] ? 'unprioritize' : 'prioritize', kind: kind}]
-      if kind == 'ps5' && !scene['calibrated'] && !scene['top'].empty?
-        actions << ['按当前游戏和区服实战校准，发布游戏优选', {goal: 'prioritize', kind: kind, verified: true}]
-      end
+    puts "排名有效至 #{Time.at(report['valid_until']).getlocal.strftime('%m-%d %H:%M:%S')}" if report['serving']
+    puts "当前下载优先顺序 #{report['published'].map { |s| '#' + s['index'].to_s }.join(' → ')}" if report['serving']
+    report['top'].each do |s|
+      puts "预览 ##{s['index']} · 中位 #{s['median_ms']} ms · P95 #{s['p95_ms']} ms · 抖动 #{s['jitter_ms']} ms · 成功 #{s['success']}/#{s['attempts']}"
     end
-    if state['layout'] && (state['business'] || {}).values.any? { |item| item['enabled'] }
-      flat = state['layout'] == 'flat'
-      actions << [flat ? '恢复业务手选组和直连' : '合并业务分组，直接显示节点',
-                  {goal: 'prioritize', layout: flat ? 'nested' : 'flat'}]
-    end
-    choice = menu('家庭网络排序', ['返回'] + actions.map { |name, _| '预览' + name })
-    return unless choice && choice > 0
-    label, fields = actions.fetch(choice - 1)
-    if fields[:verified]
-      return unless menu('当前游戏和区服已实战验证，组队、语音正常，延迟与同区回显一致？',
-                         ['尚未确认，返回', '已实战确认']) == 1
-    end
-    plan = router_task('plan', fields.merge(router_id: id))
-    return puts plan.dig('next','message') unless plan['status'] == 'ready' && plan.dig('next','tool') == 'viawisp_execute' &&
-                                                  plan['subscription_id'] == @selected_subscription_id && plan['service'] == state['service']
-    show.call(plan)
-    return puts '已取消，订阅未更改。' unless menu(plan.dig('next','message'), ['取消', '确认' + label]) == 1
-    result = router_task('execute', plan.dig('next','arguments').merge('confirm' => true))
-    puts result.dig('next','message')
-    show.call(result) if %w[prioritized unprioritized scene_prioritized scene_unprioritized layout_changed current].include?(result['status'])
+    show_business_priority(report['business'] || {}, flat: report['layout'] == 'flat')
   end
 
   def router_scenes(id)
@@ -577,77 +535,39 @@ class PilotRemote < PilotMenu
     end
   end
 
-  def router_candidates
-    ask('按当前运行版本输入 2–4 个节点序号，逗号分隔，第一项为初始出口').split(/[,，]/).map { |n| Integer(n.strip, 10) }
-  end
-
-  def router_options
-    scenes = menu('选择目标业务', ['YouTube', 'PS5', '两项业务'])
-    throw :back unless scenes
-    options = {}
-    if scenes != 1
-      puts 'YouTube · 只接管原 youtube_domain 规则'
-      options[:youtube] = {nodes: router_candidates, streams: Integer(ask('并发路数 1 或 2')),
-                           height: Integer(ask('目标画质 1080 或 2160'))}
-    end
-    if scenes != 0
-      puts 'PS5 · 仅匹配指定主机、目标和 UDP 端口。请核对固定租约和区服，禁止向游戏服发送回显包。'
-      options[:ps5] = {nodes: router_candidates, device: ask('主机固定内网 IPv4'),
-                       game: ask('游戏代号，限英文数字、连字符和下划线'), region: ask('区服代号'),
-                       destination: ask('已验证的游戏目标 IPv4'), port: Integer(ask('游戏 UDP 端口')),
-                       echo: ask('获准使用的同区 UDP 回显 IPv4'), echo_port: Integer(ask('回显 UDP 端口'))}
-    end
-    options
-  end
-
-  def router_policy(id, label, recovery: false)
+  def recover_policy(id, label)
     puts "正在核对 #{label} 的路由策略和程序指纹…"
     state = router_task('recover', connection_id: id, goal: 'status')
     puts state.dig('next', 'message')
     return unless %w[absent configured observing].include?(state['status'])
     puts "#{state['service']} · 设备 #{state['router_id']} · #{router_phase(state)} · 备份 #{state['backup'] || '暂无'}"
     if state['compatibility_recovery']
-      recovery = true
       puts '程序指纹不同，仅提供受限恢复。不会替换采集器，无法据此推断版本新旧。'
     end
     routes = state.fetch('routes', [])
     routes.each do |r|
       puts "#{r['kind']} · #{router_phase(r)} · 当前 #{r['current'].positive? ? r['current'] : '未核验'} · 上次 #{r['previous'].positive? ? r['previous'] : '无'} · 冷却 #{r['cooldown_seconds']} 秒 · #{r['event']}"
     end
-    actions = if state['status'] == 'observing'
-                {'remove' => '结束纯观察，保留常驻采集'}
-              elsif routes.empty?
-                {'observe' => '纯观察，保留现有分流和选择', 'prepare' => '准备专用分组，立即固定到首项'}
-              else
-                {'test' => '启动主动实测', 'enable' => '启用或恢复自动切换', 'pause' => '安全暂停自动切换和定时探测',
-                 'rollback' => '回退上次选择', 'remove' => '移除临时分流并恢复原配置'}
-              end
-    actions.select! { |key, _| %w[pause rollback remove].include?(key) } if recovery
+    actions = {}
+    actions['remove'] = '结束纯观察，保留常驻采集' if state['status'] == 'observing'
+    unless routes.empty?
+      actions = {'pause' => '安全暂停自动切换和定时探测', 'rollback' => '回退上次选择',
+                 'remove' => '移除临时分流并恢复原配置'}
+    end
     return puts '没有可恢复的临时策略。' if actions.empty?
     selected = menu("智能选路 · #{label}", actions.values)
     return unless selected
     action = actions.keys.fetch(selected)
     args = {connection_id: id, goal: action}
-    case action
-    when 'prepare'
-      args[:options] = router_options
-    when 'test', 'enable', 'pause', 'rollback'
+    if %w[pause rollback].include?(action)
       choice = menu('选择专用组', routes.map { |r| r['kind'] })
       return unless choice
       args[:kind] = routes[choice]['kind']
-      if args[:kind] == 'youtube' && action == 'test'
-        args[:videos] = ask('每路一个公开 YouTube 样片 ID，英文逗号分隔').split(',').map(&:strip)
-      end
-      if args[:kind] == 'ps5' && action == 'enable'
-        return puts '保持原状态。' unless menu('确认该区服的实战、语音和组队正常，回显对比符合对局表现', ['未核实', '已核实']) == 1
-        args[:verified] = true
-      end
     end
-    plan = router_task(%w[pause rollback remove].include?(action) ? 'recover' : 'plan', args)
+    plan = router_task('recover', args)
     return puts plan.dig('next', 'message') unless plan['status'] == 'ready' && plan.dig('next', 'tool') == 'viawisp_execute'
-    summary = [actions[action], "目标 #{label} · #{plan['service']} · 备份 #{plan['backup'] || (action == 'prepare' ? '准备时创建' : '无需更改分流')}"]
+    summary = [actions[action], "目标 #{label} · #{plan['service']} · 备份 #{plan['backup'] || '无需更改分流'}"]
     summary << "业务 #{args[:kind]}" if args[:kind]
-    args[:options]&.each { |k, v| summary << "#{k} · 固定到 ##{v[:nodes].first}" }
     summary << "从 ##{plan['current']} 回退到 ##{plan['previous']}" if action == 'rollback'
     summary << plan.dig('next', 'message')
     return puts '已取消，未执行。' unless menu(summary.join("\n"), ['取消', '确认执行']) == 1
@@ -656,47 +576,6 @@ class PilotRemote < PilotMenu
     puts "状态 #{result['status']} · #{router_phase(result)} · 备份 #{result['backup'] || '无'}"
   rescue StandardError
     puts '无法确认智能选路状态。请核对输入、云端及路由器版本，先复查状态再操作。'
-  end
-
-  def router_resident(id, label, action)
-    puts "正在核对 #{label} 的服务归属、运行条件与云端能力…"
-    plan = router_task('plan', connection_id: id, goal: action == 'remove' ? 'uninstall' : action)
-    puts "目标 #{label} · #{plan['service']} · 订阅 #{plan['subscription_id']}"
-    puts "路由器使用历史版本 #{plan['source_version']}，不会更新配置。" if plan['source_version']
-    puts "架构 #{plan['arch']} · 可用内存 #{plan['available_kib']} KiB · 可用存储 #{plan['free_kib']} KiB" if plan['available_kib']
-    puts "设备 #{plan['router_id']} · 服务 #{plan['procd']}" if plan['router_id']
-    if (stats = plan['process'])
-      puts "采集器常驻内存 #{stats['rss_kib']} KiB · 峰值 #{stats['peak_rss_kib']} KiB · 系统可用 #{stats['available_kib']} KiB"
-      puts '运行程序和本机安装包指纹不同，未推断版本新旧。' if stats['binary_matches'] == false
-    end
-    return puts plan.dig('next', 'message') unless plan['status'] == 'ready' && plan.dig('next','tool') == 'viawisp_execute'
-    operation = {'install' => '确认安装和上报', 'remove' => '确认移除和撤销', 'upgrade' => '确认替换采集程序'}
-    summary = "#{label} · #{plan['service']} · 订阅 #{plan['subscription_id']}\n#{plan.dig('next', 'message')}"
-    return puts '已取消，未执行。' unless menu(summary, ['取消', operation.fetch(action)]) == 1
-    puts '正在确认云端连接…'
-    result = router_task('execute', plan.dig('next', 'arguments').merge('confirm' => true))
-    puts result.dig('next', 'message')
-    puts "设备 #{result['router_id']} · #{result['status']}" if result['router_id']
-    puts "首轮状态 #{result.dig('collector', 'state')}" if result['collector']
-    puts "已移除 #{result['removed']} · 已撤销 #{result['revoked']}" if result.key?('removed')
-  end
-
-  def router_sync(id, label, goal)
-    puts "正在核对 #{label} 的活动配置、绑定地址和 OpenClash 原生更新能力…"
-    plan = router_task('plan', connection_id: id, goal: goal)
-    puts plan.dig('next', 'message')
-    return unless plan['subscription_id'] == @selected_subscription_id && plan['connection_id'] == id
-    puts "服务 #{plan['service']} · 订阅 #{plan['subscription_name']} · 其他启用记录 #{plan['others']}" if plan.key?('others')
-    puts "更新设置备份 #{plan['backup']}" if plan['backup']
-    puts "单文件更新 · 每小时第 #{plan['minute']} 分钟 · 最近更新状态 #{plan['refresh_stage']}" if plan['scoped'] && plan['minute']
-    return unless plan['status'] == 'ready' && plan.dig('next', 'kind') == 'confirm' && plan.dig('next', 'arguments', 'goal') == goal
-    return puts '已取消，保留现有设置。' unless menu(label, ['取消', '确认执行']) == 1
-    puts '正在重新核对目标和订阅，执行后将回读验证…'
-    result = router_task('execute', plan.dig('next', 'arguments').merge('confirm' => true))
-    puts result.dig('next', 'message')
-    puts "更新设置备份 #{result['backup']}" if result['backup']
-    puts "运行节点 #{result['nodes']} · 每 #{result['minutes']} 分钟自动更新" if result['status'] == 'synced'
-    puts "单文件更新 · 每小时第 #{result['minute']} 分钟 · 全局开关保持关闭" if result['status'] == 'scheduled'
   end
 
   def router_selection(id)
@@ -724,82 +603,17 @@ class PilotRemote < PilotMenu
     puts '无法核对当前节点，请检查软路由关联和服务连接。'
   end
 
-  def router_menu(selection: false)
+  def current_router_nodes
     list = router_tool('openclash_plan', subscription_id: identifier(@selected_subscription_id))
     choices = list.dig('next', 'connections')
-    if !choices || choices.empty?
-      require_relative 'setup'
-      PilotSetup.router_guide
-      puts "  当前订阅 ID  #{@selected_subscription_id}"
-      return
-    end
+    return puts '未找到已核验的软路由，请让 Agent 检查关联。' if !choices || choices.empty?
     labels = choices.map do |row|
       target = row.fetch('ssh')
       [target['user'], target['host']].compact.join('@') + (target['port'] ? " · 端口 #{target['port']}" : '')
     end
     selected = choices.length == 1 ? 0 : menu('选择已关联的软路由', labels)
     return unless selected
-    id = choices.fetch(selected).fetch('connection_id')
-    return router_selection(id) if selection
-    placement = menu(labels[selected], ['预检或安装软路由常驻采集', '移除软路由常驻采集', '管理此电脑的本地采集', 'YouTube 和 PS5 智能选路', '检查或更新采集程序并保留历史', '开启 OpenClash 订阅自动更新', '恢复原订阅更新设置', '重新安排单文件更新', '立即执行单文件刷新'])
-    return unless placement
-    return router_policy(id, labels[selected]) if placement == 3
-    return router_resident(id, labels[selected], 'upgrade') if placement == 4
-    return router_sync(id, labels[selected], placement == 5 ? 'sync' : 'unsync') if [5, 6].include?(placement)
-    return router_sync(id, labels[selected], 'reschedule') if placement == 7
-    return router_sync(id, labels[selected], 'refresh') if placement == 8
-    return router_resident(id, labels[selected], placement == 0 ? 'install' : 'remove') unless placement == 2
-    result = router_tool('openclash_status', connection_id: id)
-    state = result.fetch('collectors').first
-    last = state['last_sample'] ? Time.at(state['last_sample']).getlocal.strftime('%m-%d %H:%M') : '暂无'
-    states = {'disabled' => '未启用', 'not_running' => '未运行', 'starting' => '等待首轮', 'healthy' => '正常',
-              'partial' => '数据不完整', 'stale' => '数据已过期', 'failed' => '采集失败'}
-    heading = "OpenClash · #{labels[selected]}\n采集状态  #{states.fetch(state['state'])} · 最近样本  #{last}"
-    heading += "\n上次失败  #{state['last_error']}" if state['last_error']
-    configured = state['configured']
-    options = ['查看近期延迟排名', '查看最近连接活动', configured ? '停用后台采集' : '检查能力并启用后台采集']
-    options << '单次采集' unless configured
-    choice = menu(heading, options)
-    return unless choice
-    if choice == 0
-      rank = router_tool('openclash_rank', connection_id: id)
-      puts '近 24 小时 · 网页延迟 · 节点编号按订阅源文件排列'
-      return puts "暂无可用排名（#{rank['status']}）" unless rank['status'] == 'available'
-      rank['groups'].each do |group|
-        puts group['name']
-        group['best'].each do |node|
-          puts "  ##{node['source_index']}  中位数 #{node['median_ms']} ms  P95 #{node['p95_ms']} ms  成功 #{node['success']}/#{node['attempts']}"
-        end
-      end
-      return
-    end
-    if choice == 1
-      activity = state['activity']
-      return puts '暂无样本' unless activity
-      puts "连接快照 #{activity['snapshots']} 次 · #{activity['seconds']} 秒 · #{activity['state']}"
-      activity['topics'].each do |topic, item|
-        puts "  #{topic}  #{item['devices']} 台设备  下载增量 #{item['download_bytes']} B  上传增量 #{item['upload_bytes']} B"
-      end
-      return
-    end
-    if configured
-      args = {'connection_id' => id, 'action' => 'disable'}
-      details = '停止该关联的本机后台服务，保留已有记录。'
-    else
-      puts '正在检查控制端、软路由和订阅版本…'
-      plan = router_tool('openclash_capabilities', connection_id: id, intent: choice == 3 ? 'run' : 'enable')
-      return puts plan.dig('next', 'message') unless plan['status'] == 'ready'
-      args = plan.dig('next', 'arguments')
-      details = "控制端 #{plan.dig('host', 'platform')} · #{plan.dig('host', 'backend')} · 路由器可用内存 #{plan.dig('router', 'available_kib') / 1024} MiB\n#{plan.dig('next', 'message')}"
-    end
-    caption = {'disable' => '确认停用', 'enable' => '确认启用', 'run' => '确认单次采集'}.fetch(args['action'])
-    return puts '已取消，未执行。' unless menu("#{labels[selected]}\n#{details}", ['取消', caption]) == 1
-    puts '正在执行并核对结果…'
-    response = router_tool('openclash_collector', args.merge('confirm' => true))
-    puts response.dig('next', 'message')
-    puts "连接状态  #{response.dig('activity', 'state')}" if response['activity']
-  rescue StandardError
-    puts '采集操作未确认。请通过 Agent 检查 OpenClash 关联与任务状态。'
+    router_selection(choices.fetch(selected).fetch('connection_id'))
   end
 
   def subscription_stats(summary)
@@ -826,44 +640,67 @@ class PilotRemote < PilotMenu
     lines
   end
 
-  def connection_menu(origin, settings, admin, home: false)
-    puts "服务地址  #{origin} · #{menu_role(settings)}"
-    return puts '远程授权需要 HTTPS 管理员连接。更换连接请让 Agent 执行接入向导。' unless admin && origin.scheme == 'https'
-    route = 'remote-access'
-    token = client_token(origin, settings, route)
-    enabled = server_request(origin, token, 'GET', route: route).fetch('enabled')
-    labels = [enabled ? '轮换远程 MCP 凭证' : '启用远程 MCP']
-    labels << '撤销远程 MCP 凭证' if enabled
-    index = menu("远程 Agent 连接  #{origin}/api/v2/mcp", labels, 0, home: home)
-    exit if home && !index
-    return unless index
-    warning = '原凭证将失效。'
-    warning += '新凭证可查看所有订阅的设备报告并修改采集与排序。将复制到系统剪贴板，请避免剪贴板同步，粘贴到客户端的 Bearer 密钥栏后清空。' if index.zero?
-    return puts '已取消。' unless menu(warning, ['取消', labels[index]]) == 1
-    hash = nil
-    if index.zero?
-      secret = SecureRandom.urlsafe_base64(32)
-      clipboard = RUBY_PLATFORM.include?('darwin') ? '/usr/bin/pbcopy' : 'wl-copy'
-      _, _, status = Open3.capture3(clipboard, stdin_data: secret)
-      return puts '复制失败，未修改授权。' unless status.success?
-      hash = Digest::SHA256.hexdigest(secret)
-    end
-    server_request(origin, token, 'PUT', route: route, payload: {'confirm'=>true, 'token_hash'=>hash})
-    checked = server_request(origin, token, 'GET', route: route)
-    raise '未能核验远程授权，请重新检查。' unless checked['enabled'] == index.zero?
-    puts index.zero? ? "已启用并复制凭证。Streamable HTTP  #{origin}/api/v2/mcp" : '已撤销远程授权。'
-  rescue Errno::ENOENT
-    puts '缺少系统剪贴板工具，未修改授权。'
+  # Only the local, full MCP can provision a remote client. Keep the bearer out of JSON.
+  def remote_credential_hash
+    secret = SecureRandom.urlsafe_base64(32)
+    clipboard = RUBY_PLATFORM.include?('darwin') ? '/usr/bin/pbcopy' : 'wl-copy'
+    _, _, status = Open3.capture3(clipboard, stdin_data: secret)
+    raise '复制失败，未修改授权。' unless status.success?
+    Digest::SHA256.hexdigest(secret)
+  rescue SystemCallError
+    raise '无法使用本机剪贴板，未修改授权。'
   end
 
-  def daily_menu(heading, entry, origin, settings, single)
-    labels = ['查看运行状态', '订阅地址与二维码', '导出订阅文件', '连接与授权', '诊断与恢复']
-    choice = menu(heading.first, labels, 0, home: single)
+  def remote_mcp(action, data)
+    settings = publishing_settings
+    raise '请先让 Agent 连接 Viawisp 服务。' unless settings['url']
+    origin = publishing_origin(settings['url'])
+    raise '远程授权需要 HTTPS v2 管理员连接。' if settings['v1'] || origin.scheme != 'https'
+    endpoint = "#{origin}/api/v2/mcp"
+    route = 'remote-access'
+    token = client_token(origin, settings, route)
+    read_enabled = lambda do
+      result = server_request(origin, token, 'GET', route: route)
+      raise '无法核对远程授权状态。' unless result.is_a?(Hash) && [true, false].include?(result['enabled'])
+      result['enabled']
+    end
+    return {endpoint: endpoint, enabled: read_enabled.call} if action == 'remote_mcp_status'
+    unless data.is_a?(Hash) && data['confirm'] == true && data['endpoint'] == endpoint &&
+           %w[enable rotate revoke].include?(data['action'])
+      raise '请核对当前实例地址、操作和用户授权。'
+    end
+    operation = data['action']
+    unless read_enabled.call == (operation != 'enable')
+      raise '远程授权状态与操作不符，请重新查询。'
+    end
+    enabled = operation != 'revoke'
+    hash = remote_credential_hash if enabled
+    begin
+      result = server_request(origin, token, 'PUT', route: route, payload: {'confirm'=>true, 'token_hash'=>hash})
+      raise unless result.is_a?(Hash) && result['enabled'] == enabled && read_enabled.call == enabled
+    rescue StandardError
+      raise '未能核验远程授权结果，请清空剪贴板并重新查询状态，勿自动重试。'
+    end
+    {endpoint: endpoint, enabled: enabled, copied: enabled, action: operation}
+  end
+
+  def subscription_menu(heading, entry, origin, settings, single, admin)
+    reports = ENV['VIAWISP_MAINTENANCE'] == '1'
+    actions = {}
+    actions[:status] = '查看运行状态' unless reports
+    actions[:address] = '订阅地址与二维码'
+    actions[:export] = '导出订阅文件'
+    actions[:refresh] = '立即更新订阅'
+    actions[:upgrade] = SERVICE_UPDATE if admin && single
+    if reports && admin
+      actions[:analysis] = '查看软路由云端分析'
+      actions[:nodes] = '查看 YouTube 和 PS5 当前节点'
+    end
+    choice = menu(heading.join("\n"), actions.values, 0, home: single)
     exit if single && !choice
     return unless choice
-    admin = !settings['v1'] && menu_role(settings) == 'admin'
-    case choice
-    when 0
+    case actions.keys.fetch(choice)
+    when :status
       puts heading
       if admin
         v2('GET', 'routers').each do |r|
@@ -873,15 +710,12 @@ class PilotRemote < PilotMenu
           puts "设备 #{r['router_id'][0,10]} · #{r['state']} · #{state['link']} · #{state.dig('desired','mode')} · #{state['applied'] ? '已回执' : '待确认'}"
         end
       end
-    when 1 then return show_subscription_address(entry_info(entry))
-    when 2 then puts "已导出 #{export(entry)['file']}"
-    when 3 then connection_menu(origin, settings, admin)
-    when 4
-      action = menu('诊断与恢复', ['检查服务连接', '本地恢复临时策略'])
-      return unless action
-      return router_recovery if action == 1
-      puts "服务 #{origin} · API #{v2('GET', 'health').fetch('api')} · #{menu_role(settings)}"
-      puts '请让 Agent 运行 viawisp_diagnose 检查采集回执。云端离线可运行 viawisp recover。'
+    when :address then return show_subscription_address(entry_info(entry))
+    when :export then puts "已导出 #{export(entry)['file']}"
+    when :refresh then update_subscription(entry)
+    when :upgrade then return update_service(origin, settings)
+    when :analysis then router_cloud
+    when :nodes then current_router_nodes
     end
     pause
   end
@@ -891,10 +725,6 @@ class PilotRemote < PilotMenu
     origin = publishing_origin(settings.fetch('url'))
     list = entries
     can_update = !settings['v1'] && menu_role(settings) == 'admin'
-    unless ENV['VIAWISP_MAINTENANCE'] == '1'
-      return connection_menu(origin, settings, true, home: true) if list.empty? && can_update && origin.scheme == 'https'
-      can_update = false
-    end
     if list.empty? && !can_update
       puts "Viawisp · #{origin} · 暂无订阅，请由 Agent 创建。"
       exit
@@ -958,34 +788,7 @@ class PilotRemote < PilotMenu
     if columns.positive?
       heading = heading.flat_map { |line| TerminalTable.wrap(line, [columns - 1, 2].max) }
     end
-    unless ENV['VIAWISP_MAINTENANCE'] == '1'
-      return daily_menu(heading, entry, origin, settings, list.length == 1)
-    end
-    actions = ['查看订阅地址', '导出订阅文件', '立即更新订阅']
-    actions << SERVICE_UPDATE if can_update && list.length == 1
-    actions << '通过 Agent 接入 OpenClash · 管理采集' if can_update
-    actions << '查看软路由云端分析' if can_update
-    actions << '查看 YouTube 和 PS5 当前节点' if can_update
-    action = menu(heading.join("\n"), actions, 0, home: list.length == 1)
-    exit if !action && list.length == 1
-    case action
-    when 0 then show_subscription_address(entry_info(entry))
-    when 1
-      result = export(entry)
-      puts "已导出 #{result['file']}"
-      pause
-    when 2
-      update_subscription(entry)
-      pause
-    when Integer
-      case actions[action]
-      when SERVICE_UPDATE then return update_service(origin, settings)
-      when '查看软路由云端分析' then router_cloud
-      when '查看 YouTube 和 PS5 当前节点' then router_menu(selection: true)
-      else router_menu
-      end
-      pause
-    end
+    subscription_menu(heading, entry, origin, settings, list.length == 1, can_update)
   end
 
   def migrate(local, dry)
@@ -1041,6 +844,8 @@ class PilotRemote < PilotMenu
                else
                  catalog
                end
+             when ['server', 'remote_mcp_status'], ['server', 'remote_mcp_configure']
+               remote_mcp(action, data)
              when ['server', 'connect'] then connect_server(data)
              when ['profile', 'remove'] then v2('DELETE', "profiles/#{identifier(id)}")
              when ['subscription', 'remove'] then v2('DELETE', "subscriptions/#{identifier(id)}")

@@ -11,6 +11,14 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 若 `viawisp_plan` 输入包含 `operation`，使用[远程任务协议](references/tasks.md#远程-https-入口)。只调用此实例公开的六个工具，从空参数 discover 开始。不要索要凭证、SSH、本机路径或启动本机采集。远程 recover 只预览暂停采集。状态查询先辨别网络证据和实播证据，禁止把网络排名说成已验证 4K。以下本地流程仅用于完整插件和本地 guided 模式。
 
+### 管理远程 MCP 授权
+
+仅在本机完整插件中使用，要求已连接 HTTPS v2 且具备管理员权限。远程客户端和 guided 模式不能管理授权。先用 `server_remote_mcp_status` 查询 endpoint 和 enabled。只问状态就到此为止。
+
+- 一个实例共享一枚凭证，可查看全部订阅的设备报告并调整采集和排序。先告知目标、权限范围和操作影响。启用或轮换会覆盖本机剪贴板，建议关闭剪贴板同步。轮换或撤销会使所有旧客户端失效。
+- 获得针对该操作的明确授权后，用 `server_remote_mcp_configure`，原样传入 endpoint、confirm=true 和 action。未开启时用 enable，已开启时按用户意图用 rotate 或 revoke。不能把重复启用自动改为轮换。
+- 成功后报告核验结果。copied=true 时让用户将剪贴板中的凭证粘贴到可信客户端的 Bearer 密钥栏，使用返回的 Streamable HTTP 地址，然后清空剪贴板。不要读取剪贴板，不在聊天中索取或回显密钥。结果不明时清空剪贴板并复查状态，勿自动重试。
+
 ## 软路由优先使用任务入口
 
 用户要求接入软路由、采集、查看 YouTube 或 PS5 表现、测试、切换或恢复时，先读 [任务协议](references/tasks.md)。有 `viawisp_discover` 时按此协议处理，使用 `viawisp_status` 查云端数据、`viawisp_diagnose` 单独检查、`viawisp_plan` 预检变更、`viawisp_recover` 预检本地恢复。仅在用户明确同意本次计划后使用 `viawisp_execute`。精简模式只有这六个工具，已有服务接入用 goal=connect。
@@ -41,7 +49,7 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 - 只有 SSH 地址且用途不明时，先确认它是软路由还是订阅服务主机。不能把默认网关、示例地址或上次机器的主机当作目标。
 - 管理订阅服务时先用 auth_status 确认当前地址和权限。遇到 migration_pending 时核实原地址后使用 auth_migrate。下面的服务器部署流程仅用于订阅服务主机。
 
-服务操作通过 Viawisp MCP 或 TUI 执行。仅使用插件封装的 SSH 和 API 能力，Agent 不直接登录服务器或调用内部接口。缺少工具时先说明缺口并检查插件版本。部署和升级时告知用户目标、版本检查结果、操作影响和最终验证结果，有备份时提供快照编号。
+日常 TUI 只用于查看、复制、导出和更新。连接、授权、采集和策略配置由 Agent 通过 Viawisp MCP 执行。仅使用插件封装的 SSH 和 API 能力，Agent 不直接登录服务器或调用内部接口。缺少工具时先说明缺口并检查插件版本。部署和升级时告知用户目标、版本检查结果、操作影响和最终验证结果，有备份时提供快照编号。
 
 ## 安装后的引导
 
@@ -62,7 +70,7 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 ### 连接方式
 
-- npm 用户先更新已安装的 Viawisp 包（正式版用 `npm install -g viawisp@latest`，预发布版用 `npm install -g viawisp@next`），无需拉取源码。管理员可在 `viawisp maintenance` 选择「检查并更新服务端」，手动确认后用本机包更新整个实例。「立即更新订阅」仅刷新节点。源码用户先更新源码再运行 `bash install.sh`。更新本机后提醒重启 Agent。
+- npm 用户先更新已安装的 Viawisp 包（正式版用 `npm install -g viawisp@latest`，预发布版用 `npm install -g viawisp@next`），无需拉取源码。管理员可在 `viawisp` 选择「检查并更新服务端」，手动确认后用本机包更新整个实例。「立即更新订阅」仅刷新节点。源码用户先更新源码再运行 `bash install.sh`。更新本机后提醒重启 Agent。
 - 通过 SSH 的 server_connect 会记住经验证的主机和实例。已有连接可用 `viawisp setup --ssh 用户@主机` 关联。不要从订阅域名猜测 SSH 目标。安装向导 `viawisp setup` 可为当前实例选择本次升级、以后安装时自动同步或稍后处理。用 `--local-only` 仅配置本机，用 `--ask` 关闭自动同步，源码安装脚本支持同样的参数。自动同步仅适用于该设备上的安装向导，不代表授权 Agent 单独调用 server_upgrade。已同步时不要重复升级。版本不一致时先核对本机包，避免用旧版覆盖新版。
 
 - 优先复用已连接的服务。用 doctor 检查 v2，subscription_list 确认目标。已有链接时不要重新部署、创建或轮换令牌。v1 只支持兼容读取、导出和已配置的本地更新。旧 systemd 服务要切换到 Compose 时使用专门的迁移流程。

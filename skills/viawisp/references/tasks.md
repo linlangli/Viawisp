@@ -6,7 +6,7 @@
 
 仅在工具 schema 使用 `operation` 时执行本节，直接读取 structuredContent。完成后停止，勿继续下面的本机流程。
 
-1. 调用 `viawisp_discover({})`，检查 `data.scope=cloud`。从 subscriptions、routers 匹配订阅及未撤销的 router_id。有多个匹配时请用户选择，不猜测。401 时让管理员在本地 `viawisp` 的「连接与授权」核对远程凭证，勿在聊天收集密钥。
+1. 调用 `viawisp_discover({})`，检查 `data.scope=cloud`。从 subscriptions、routers 匹配订阅及未撤销的 router_id。有多个匹配时请用户选择，不猜测。401 时请管理员通过本机完整插件的 `server_remote_mcp_status` 核对实例与授权状态，勿在聊天收集密钥。
 2. `viawisp_diagnose({router_id})` 检查心跳、积压和版本。用 `viawisp_status({router_id,view})`，view 可为 collection、rank、scenes、priority、selection。仅用户要看名称时对 selection 增加 include_names=true。只报告云端最后一次快照和时间。
 3. 请求变更时调用 `viawisp_plan({"operation":{"goal":"collection","router_id":"替换成选定ID","mode":"standard","video_probe":true}})`。示例仅用于明确要求轻量探测。mode 可选 standard、latency、paused，seconds 可选 300 或 360。省略 report_choices 和 video_probe 保持原设置，离开标准模式自动关闭主动探测。恢复标准采集可能继续已授权任务。
 4. 家庭排序使用 operation 的 goal=prioritize 或 unprioritize，先开家庭排序，再单独传 kind=youtube 或 ps5。仅实战范围已核对并获授权时对 ps5 使用 verified=true。调整布局单独传 goal=prioritize 和 layout=flat 或 nested。每次一项。撤回家庭排序影响全部业务。远程 `viawisp_recover({router_id})` 只预览暂停采集，无法撤销局域网临时策略。

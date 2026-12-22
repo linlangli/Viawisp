@@ -293,3 +293,53 @@ test('MCP uses a fixed SSH operation, bundles only server files and redacts erro
   assert.equal(error.isError, true)
   assert.doesNotMatch(JSON.stringify(error), /sensitive/)
 })
+
+test('full local MCP manages instance access without disclosing the bearer', async t => {
+  const env = sandbox(t)
+  env.RUBYOPT = '-r./test/remote_access_stub'
+  const dir = join(env.HOME, '.config/viawisp')
+  mkdirSync(dir, { recursive: true })
+  const settings = join(dir, 'subscription-server.json')
+  const url = 'https://service.test'
+  const endpoint = url + '/api/v2/mcp'
+  const access = join(env.HOME, 'access')
+  const clipboard = join(env.HOME, 'clipboard')
+  const unavailable = join(env.HOME, 'no-clipboard')
+  const client = new Client({ name: 'test', version: '1' })
+  await client.connect(new StdioClientTransport({ command: cli, args: ['mcp'], env, stderr: 'ignore' }))
+  t.after(() => client.close())
+  const status = () => client.callTool({ name: 'server_remote_mcp_status', arguments: {} })
+  const change = (action, extra = {}) => client.callTool({
+    name: 'server_remote_mcp_configure', arguments: { endpoint, action, confirm: true, ...extra }
+  })
+  writeFileSync(settings, JSON.stringify({ url: 'http://127.0.0.1' }))
+  assert.match((await status()).structuredContent.result.error, /HTTPS/)
+  writeFileSync(settings, JSON.stringify({ url }))
+  assert.deepEqual((await status()).structuredContent.result, { endpoint, enabled: false })
+  for (const args of [{ confirm: false }, { endpoint: 'https://other.test/api/v2/mcp' }, { token: 'fake' }]) {
+    assert.equal((await change('enable', args)).isError, true)
+  }
+  assert.equal((await change('rotate')).isError, true)
+  assert.ok(!existsSync(clipboard))
+  writeFileSync(unavailable, '')
+  assert.equal((await change('enable')).isError, true)
+  assert.ok(!existsSync(access))
+  rmSync(unavailable)
+  let previous = ''
+  for (const action of ['enable', 'rotate']) {
+    const reply = await change(action)
+    assert.deepEqual(reply.structuredContent.result, { endpoint, enabled: true, copied: true, action })
+    const secret = readFileSync(clipboard, 'utf8')
+    assert.ok(secret.length === 43 && secret !== previous)
+    previous = secret
+    const digest = createHash('sha256').update(secret).digest('hex')
+    assert.ok(readFileSync(access, 'utf8') === digest)
+    assert.ok(![secret, digest, 'a'.repeat(43)].some(value => JSON.stringify(reply).includes(value)))
+    assert.equal((await change('enable')).isError, true)
+    assert.ok(readFileSync(clipboard, 'utf8') === secret)
+  }
+  writeFileSync(unavailable, '')
+  assert.deepEqual((await change('revoke')).structuredContent.result,
+    { endpoint, enabled: false, copied: false, action: 'revoke' })
+  assert.deepEqual((await status()).structuredContent.result, { endpoint, enabled: false })
+})

@@ -7,10 +7,8 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 const client = new Client({ name:'viawisp-terminal', version:'1' })
 try {
   const {name, args} = JSON.parse(readFileSync(0,'utf8'))
-  if (!['viawisp_discover','viawisp_status','viawisp_recover','viawisp_plan','viawisp_execute',
-    'openclash_plan','openclash_capabilities','openclash_collector','openclash_status','openclash_rank',
-    'openclash_router_plan','openclash_router_apply','openclash_router_status','openclash_router_rank','openclash_router_revoke',
-    'openclash_router_scenes','openclash_policy_plan','openclash_policy_apply'].includes(name)) {
+  if (!['viawisp_discover','viawisp_status','viawisp_recover','viawisp_execute',
+    'openclash_plan','openclash_router_status'].includes(name)) {
     throw Error()
   }
   await client.connect(new StdioClientTransport({
