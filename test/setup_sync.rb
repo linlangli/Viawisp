@@ -37,7 +37,10 @@ class SetupSyncTest < Minitest::Test
   end
 
   def server_request(*args, route:)
-    route == 'health' ? {'server_digest' => @current, 'pending' => @pending} : []
+    return @rows if route == 'subscriptions' && @rows
+    return {'id'=>'demo', 'token'=>'s' * 43} if route == 'subscriptions/demo'
+    route == 'health' ? {'api'=>2, 'server_version'=>JSON.parse(File.read(File.expand_path('../package.json', __dir__)))['version'],
+                         'server_digest' => @current, 'pending' => @pending} : []
   end
 
   def pick(choices)
@@ -88,6 +91,25 @@ class SetupSyncTest < Minitest::Test
     assert_equal %w[digest verify sync], wizard { true }
     assert_includes @output, '组件和 HTTPS 验证通过'
     assert_equal @local, JSON.parse(File.read(@path))['auto_from']
+  end
+
+  def test_verify_download_checks_yaml_and_skips_paused_during_sync
+    @rows = [{'id'=>'demo','pid'=>'base','paused'=>0}, {'id'=>'off','pid'=>'base','paused'=>1}]
+    client = Struct.new(:use_ssl, :open_timeout, :read_timeout, :body) do
+      def get(_path)
+        Struct.new(:code,:body).new('200',body)
+      end
+    end.new
+    Net::HTTP.stub(:new, client) do
+      client.body = "proxies:\n- {name: test, type: ss}\n"
+      wizard(:once)
+      assert_includes @output, '1 条下载及 YAML 检查通过，跳过暂停 1 条'
+      @local = 'd' * 64
+      client.body = 'proxies: [private-text]'
+      error = assert_raises(PilotSetup::SyncError) { wizard { true } }
+      assert_includes error.message, '订阅验收未通过'
+      refute_includes error.message, 'private-text'
+    end
   end
 
   def test_tui_does_not_create_a_binding_or_enable_auto_sync

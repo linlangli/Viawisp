@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require 'io/console'
+require_relative 'subscription_check'
 
 module PilotSetup
   extend self
@@ -384,6 +385,7 @@ module PilotSetup
     end
     puts '  正在复核管理员权限、服务版本和任务队列…'
     server_request(origin, token, 'GET', route: 'profiles')
+    inventory = SubscriptionCheck.inventory(server_request(origin, token, 'GET', route: 'subscriptions'))
     latest = server_request(origin, token, 'GET', route: 'health')
     raise SyncError, '服务版本已变化，请重新检查。' unless latest['server_digest'] == current
     raise SyncError, '有更新任务排队或运行中，请完成后重试。' unless latest['pending'] == 0
@@ -392,7 +394,25 @@ module PilotSetup
     result = sync_command('sync', target.merge(expected: release, digest: digest))
     puts '  正在核对运行中的服务版本…'
     after = server_request(origin, token, 'GET', route: 'health')
-    raise SyncError, '升级后实例或版本验证失败。' unless result['verified'] && after['server_digest'] == digest
+    unless result['verified'] && after['api'] == 2 && after['server_digest'] == digest && after['server_version'] == version
+      raise SyncError, '升级后实例或版本验证失败。'
+    end
+    puts '  正在核对原订阅、策略绑定及可用订阅的下载内容…'
+    begin
+      rows = SubscriptionCheck.inventory(server_request(origin, token, 'GET', route: 'subscriptions'))
+      raise unless inventory == rows
+      active = rows.reject { |row| [true, 1].include?(row['paused']) }
+      active.each do |row|
+        id = row.fetch('id')
+        raise unless /\A[a-zA-Z0-9_-]{1,64}\z/.match?(id)
+        info = server_request(origin, token, 'GET', route: "subscriptions/#{id}")
+        raise unless info.fetch('id') == id
+        SubscriptionCheck.download(origin, info.fetch('token'))
+      end
+      puts "  ✓ 已核对 #{rows.size} 条订阅及绑定，#{active.size} 条下载及 YAML 检查通过，跳过暂停 #{rows.size - active.size} 条。"
+    rescue StandardError
+      raise SyncError, '版本已切换，订阅验收未通过。请保留备份并让 Agent 核对订阅，勿重复升级。'
+    end
     binding['auto_from'] = digest if auto
     write_private(path, JSON.generate(binding))
     puts "  ✓ #{origin.host} 已同步至本机包 v#{version} · #{digest[0, 10]}，组件和 HTTPS 验证通过。"

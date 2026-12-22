@@ -18,7 +18,7 @@
 
 ## viawisp_status
 
-只读。传 workflow_id 查执行进度。传 intent 查询 subscription、network、router.status 等。空参数列出本机近期任务。
+只读。按 workflow_id 查阶段、备份及验收，超时继续查询原编号。subscription.verify 下载并解析订阅。空参数列出本机近期任务和有效服务计划。
 
 参数 `intent? string, input? object, workflow_id? string`
 
@@ -40,6 +40,7 @@
 | `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string` |
+| `subscription.verify` | `id? string, subscription_name? string` |
 
 ## viawisp_diagnose
 
@@ -64,6 +65,7 @@
 | `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}` |
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string` |
+| `subscription.verify` | `id? string, subscription_name? string` |
 
 ## viawisp_plan
 
@@ -139,6 +141,6 @@
 
 ## viawisp_execute
 
-只执行当前已授权计划。不可修改参数。超时用 status 查原编号，禁止重发。
+只执行已授权计划。服务维护提交到后台，running 时按 next 查询原任务。超时用 status 查原编号，禁止重发。
 
 参数 `workflow_id string, confirm true`

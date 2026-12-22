@@ -3,6 +3,7 @@
 require 'securerandom'
 require 'open3'
 require_relative 'device_probe'
+require_relative 'subscription_check'
 require_relative 'core/extensions'
 
 class PilotRemote < PilotMenu
@@ -957,6 +958,13 @@ class PilotRemote < PilotMenu
              when ['subscription', 'measurements'] then local_measurements(identifier(id))
              when ['profile', 'preview'] then v2('POST', "profiles/#{identifier(id)}/preview")
              when ['subscription', 'list'] then entries
+             when ['subscription', 'verify']
+               origin = publishing_origin(access_settings.fetch('url'))
+               raise '服务目标已变化' unless origin.to_s == data.fetch('origin')
+               entry = server_request(origin, client_token(origin, access_settings, 'subscriptions'), 'GET',
+                                      route: "subscriptions/#{identifier(id)}")
+               raise '订阅不匹配' unless entry.fetch('id') == id
+               SubscriptionCheck.download(origin, entry.fetch('token')).merge('id' => id)
              when ['subscription', 'probe'] then probe_subscription(data)
              when ['subscription', 'device'] then device_action(data)
              when ['subscription', 'router'] then router_action(data)

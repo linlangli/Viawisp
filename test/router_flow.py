@@ -152,6 +152,10 @@ try {
     const catalog=await invoke('status',{intent:'policy.templates'})
     assert.deepEqual(catalog.data.templates.map(t=>t.preset),['basic','performance','privacy'])
     const item=inventory.data.subscriptions[0]
+    const verified=await invoke('status',{intent:'subscription.verify',input:{id:item.id}})
+    assert.equal(verified.data.verified,true)
+    assert.equal(verified.data.nodes,2)
+    assert.ok(!JSON.stringify(verified).includes('private-'))
     const network=await invoke('diagnose',{intent:'network',input:{id:item.id}})
     assert.equal(network.data.diagnosis.read_only,true)
     assert.equal(network.data.diagnosis.probe_started,false)
@@ -434,7 +438,8 @@ def check(folder):
     for path in ("agent/templates.mjs", "server/presets.py", "server/presets.json", "server/diagnosis.json",
                  "skills/viawisp/references/intents.md", "skills/viawisp/references/legacy.md"):
         assert (package / path).exists(), path
-    for file in ("workflow.mjs", "workflow-server.mjs", "workflow-state.mjs"):
+    for file in ("workflow.mjs", "workflow-server.mjs", "workflow-state.mjs", "workflow-worker.mjs",
+                 "workflow-jobs.mjs", "workflow-checks.mjs"):
         assert (package / "agent" / file).exists()
     assert (package / "agent/tasks.mjs").exists()
     assert (package / "agent/management.mjs").exists()

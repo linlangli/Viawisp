@@ -2,6 +2,7 @@ import {z} from 'zod'
 import {endpoint,hostname} from './onboarding.mjs'
 import {ssh} from './ssh.mjs'
 import {digest, key} from './workflow-state.mjs'
+import {inventory,acceptService} from './workflow-checks.mjs'
 
 const target={domain:endpoint.optional(),ssh:ssh.optional()}
 const proxy=z.enum(['external','caddy']).optional()
@@ -41,13 +42,14 @@ export async function serverStep(ctx,intent,input){
     const state=await inspect()
     if(state.blockers.length||state.maintenance_busy||state.proxy!=='external')
       return block('site_conflict','不能安全新增独立站点，已保留现有配置。')
-    return stage('将新增 '+input.service+' 站点并重载反代。'+(input.accept_acme_terms?
+    const plan=stage('将新增 '+input.service+' 站点并重载反代。'+(input.accept_acme_terms?
       '同意 Let’s Encrypt 订户协议并申请及自动续期证书。':'沿用已有证书，不申请证书。'),input,async signal=>{
       if(digest(state)!==digest(await inspect(signal)))return block('server_changed','主机状态变化，请重新预览。')
       const result=await service('proxy_configure',{...input,confirm:true},signal)
       if(!result.configured)return block('unverified','未核实代理配置。')
       return done(result,'已核实站点配置，请继续预览服务接入。')
     })
+    return {...plan,guard:digest(state)}
   }
   if(intent==='server.setup'){
     if(current===domain){
@@ -72,19 +74,22 @@ export async function serverStep(ctx,intent,input){
     if(state.blockers.length===1&&state.blockers[0]==='dependencies_missing'&&state.environment.root &&
       ['debian','ubuntu'].includes(state.environment.os)){
       const guard=stable(state)
-      return stage('仅限确认是全新主机。将安装缺少的 Python、Docker 官方源、Engine 和 Compose，并启用服务。',{domain,ssh,missing:state.missing},async signal=>{
+      const plan=stage('仅限确认是全新主机。将安装缺少的 Python、Docker 官方源、Engine 和 Compose，并启用服务。',{domain,ssh,missing:state.missing},async signal=>{
         if(stable(await inspect(signal))!==guard)return block('server_changed','主机状态变化，请重新预览。')
         await service('server_prepare',{ssh,confirm:true},signal)
         const checked=await inspect(signal)
         if(checked.missing.length)return block('unverified','依赖安装未核实。')
         return done({domain},'依赖已核验，部署仍需单独预览。')
       },{intent,input})
+      return {...plan,guard,background:true}
     }
     if(state.blockers.length||!['deploy','migrate'].includes(state.plan?.action))
       return block('server_not_ready','请核对 DNS、依赖、端口与已有安装。保留原实例，不覆盖现有反代。',state)
     const action='server.'+state.plan.action
     const plan=await manage({action,domain,ssh,...(action==='server.deploy'&&proxy?{proxy}:{})})
     if(plan.apply){
+      plan.background=true
+      plan.guard=stable(state)
       plan.message+=(state.https==='external'?' 外部反代需单独配置并验证。':' 需同意 Let’s Encrypt 订户协议，申请和续期证书。')+
         (action==='server.migrate'?' 迁移保留原数据和令牌，到期任务可能立即执行。':' 将下载并启动服务。')
       plan.continuation={intent:'server.connect',input:{domain,method:'service_ssh',service_ssh:ssh}}
@@ -111,29 +116,36 @@ export async function serverStep(ctx,intent,input){
   const identity=intent==='server.repair'?null:await verify()
   // Scheduled jobs may republish while the image builds. Compare the stable
   // subscription identity and binding, not timestamps or measured node counts.
-  const inventory=async signal=>(await call('subscription list',signal))
-    .map(({id,pid,name,paused})=>({id,pid,name,paused})).sort((a,b)=>a.id.localeCompare(b.id))
-  const before=intent==='server.upgrade'?await inventory():null
+  const before=intent==='server.upgrade'?await inventory(call):null
   const plan=await manage({action:intent,...input,domain,ssh:host})
   if(plan.apply){
-    if(before)plan.message+=' 将核对 '+before.length+' 条原订阅及绑定。只更新服务端，软路由保持不变。'
+    plan.background=true
+    const preview=plan.data.preview
+    plan.guard=digest([saved,identity,expected,before])
+    if(intent!=='server.backup'){
+      plan.check={target:preview.target,instance:digest(identity??expected),binding:digest(saved),
+        build:before?preview.target_digest:preview.inspect.active_digest,
+        version:before?preview.version:preview.inspect.active_version,
+        inventory:before?digest(before):undefined,snapshot:intent!=='server.repair'}
+    }
+    if(before)plan.message+=' 将核对 '+before.length+' 条原订阅及绑定，并下载检查未暂停的订阅。只更新服务端，软路由保持不变。'
+    if(intent==='server.restore')plan.message+=' 将覆盖当前数据，快照之后的修改可能丢失。完成后验证恢复后的订阅下载。'
     const apply=plan.apply
     plan.apply=async(...args)=>{
       if(identity ? await verify(args[0])!==identity : digest(await call('server binding',args[0]))!==digest(saved))
         return block('instance_mismatch','实例已变化，未执行维护。')
-      if(before && digest(before)!==digest(await inventory(args[0])))
+      if(before && digest(before)!==digest(await inventory(call,args[0])))
         return block('inventory_changed','订阅或绑定已有变化，未执行升级。')
       const result=await apply(...args)
       if(result.status!=='succeeded')return result
+      if(plan.check){
+        await args[1]?.('viawisp:accept')
+        const verified=await acceptService(ctx,plan.check,result.data.result.backup,args[0],
+          counts=>args[1]?.('viawisp:downloads',counts))
+        return {...verified,data:{...result.data,...verified.data}}
+      }
       try{
         if(await verify(args[0])!==(identity??expected))throw Error()
-        if(before){
-          const health=await call('doctor',args[0])
-          if(health.server_digest!==plan.data.preview.target_digest || health.api!==2 ||
-             digest(before)!==digest(await inventory(args[0])))throw Error()
-          result.data.subscriptions_verified=before.length
-          result.message+=' 已核对服务构建及 '+before.length+' 条原订阅和绑定。'
-        }
         return result
       }catch{
         return {status:'recoverable',reason:'unverified',message:'服务操作已执行，未核实原实例、版本或订阅。请保留快照编号，勿重复操作。',data:result.data}

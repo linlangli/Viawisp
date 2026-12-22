@@ -24,6 +24,7 @@
     "lib/probe_output.rb",
     "lib/measurements.rb",
     "lib/remote.rb",
+    "lib/subscription_check.rb",
     "lib/device_probe.rb",
     "lib/ai_ranking.rb",
     "lib/auto_ranking.rb",

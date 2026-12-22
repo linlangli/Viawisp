@@ -12,6 +12,7 @@ import { scheduler } from './openclash-scheduler.mjs'
 import { endpoint } from './onboarding.mjs'
 import { bundle } from './servers.mjs'
 import {templateErrors,templateGroups} from './templates.mjs'
+import {verifyDownload} from './workflow-checks.mjs'
 import { ssh } from './ssh.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -58,6 +59,7 @@ export const queries = z.discriminatedUnion('action',[
   ...['source','subscription','profile','monitor','device','history'].map(k=>operation(k,
     k==='source'||k==='profile'?{id:id.optional()}:bySubscription)),
   operation('policy.compile',{...bySubscription,groups:templateGroups}),
+  operation('subscription.verify',{...bySubscription}),
   operation('network',{...bySubscription,router_id:z.string().regex(/^[a-f0-9]{32}$/).optional()}),
   operation('receipt',{id:handle}),operation('job',{id}),operation('client',{}),
   operation('server',{domain:endpoint.optional(),ssh:ssh.optional()})
@@ -81,7 +83,7 @@ function binaryDigest(arch) {
 }
 function fingerprints() {
   const agent=packagedFiles(join(root,'agent'),/\.(mjs|sh|rb|py)$/).map(f=>'agent/'+f)
-  const local=['bin/viawisp','bin/viawisp.rb','lib/remote.rb','lib/device_probe.rb','lib/client_auth.rb',
+  const local=['bin/viawisp','bin/viawisp.rb','lib/remote.rb','lib/subscription_check.rb','lib/device_probe.rb','lib/client_auth.rb',
     'router/catalog.json','router/viawisp.init','server/compose/manage.py','server/presets.json','server/diagnosis.json']
   return {
     version:JSON.parse(readFileSync(join(root,'package.json'))).version,
@@ -278,12 +280,14 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
           checking?'将在目标主机安装服务并启动计划，请核对反代、数据卷和证书协议。':
           '先备份，升级或恢复将重启整个实例，所有订阅可能短暂中断。',{guard})
         if(guard!==saved.guard) return stop('server_changed','部署状态有变化，请重新检查。')
-        await notify?.('已复核主机和预览，正在执行服务操作…')
+        await notify?.('已复核主机和预览，正在执行服务操作…',undefined,'executing')
         const result=await service(verb,{...target,...(proxy?{proxy}:{}),...(backup?{backup}:{}),confirm:true})
-        await notify?.('正在核验运行版本、快照和服务状态…')
+        if(result.backup)await notify?.('viawisp:snapshot:'+result.backup)
+        await notify?.('正在核验运行版本、快照和服务状态…',undefined,'verify')
         const verified=await service('inspect',target).catch(()=>null)
         if(!verified?.managed || verified.maintenance_busy || verified.blockers.length || (checking || verb==='upgrade') && verified.active_digest!==loaded.server ||
-           verb==='upgrade' && !result.backup || result.backup && !verified.snapshots.includes(result.backup) ||
+           ['upgrade','backup','restore'].includes(verb)&&!result.backup || verb==='restore'&&result.restored!==backup ||
+           result.backup && !verified.snapshots.includes(result.backup) ||
            verb!=='backup' && !(await service('verify',target).catch(()=>null))?.verified)
           return stop('unverified','服务变更尚未验证，请检查服务状态，保留快照编号。',{result})
         return done({result,verified},'已复核目标主机与操作结果。')
@@ -338,6 +342,12 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             next:{kind:'ask',field:'id',choices:(matches.length?matches:list).map(summary),message:'请指定唯一的订阅 ID。'}}
         entry=matches[0]
         if(!executing) {task.id=entry.id; delete task.subscription_name}
+        if(action==='subscription.verify'){
+          if(entry.paused)return stop('paused','订阅已暂停，跳过下载。')
+          const report=await verifyDownload(run,auth.url,entry.id,signal)
+          if(!report)return stop('download_unverified','下载或 YAML 检查未通过，请核对发布和订阅状态。')
+          return done(report,'已下载并解析订阅，未启动节点测速。')
+        }
         if(area==='policy'&&!executing){
           task.action='policy.apply'
           task.values={groups:task.groups}

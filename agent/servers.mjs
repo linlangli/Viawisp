@@ -21,7 +21,7 @@ const token = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
 
 // All server sources and shared engine code count, including when npm's version stays the same.
 const clientOnly = new Set(['package.json', 'lib/setup.rb', 'lib/remote.rb', 'lib/menu.rb',
-  'lib/navigation.rb', 'lib/workspace_menu.rb', 'lib/subscription_address_menu.rb', 'lib/schedule.rb', 'lib/device_probe.rb'])
+  'lib/navigation.rb', 'lib/workspace_menu.rb', 'lib/subscription_address_menu.rb', 'lib/schedule.rb', 'lib/device_probe.rb','lib/subscription_check.rb'])
 
 export function serverDigest(files) {
   const hash = createHash('sha256')
@@ -142,8 +142,8 @@ export function registerServers(server, run, services = new Map()) {
     restore: '短暂停服并恢复指定快照，拒绝改变订阅令牌集合'
   })) {
     register(action, description, { ...target, confirm, ...(action === 'deploy' ? { proxy } : {}), ...(action === 'restore' ? { backup: snapshot } : {}) },
-      async (args, signal) => {
-        const result = await remote(action, args, signal)
+      async (args, signal, notify) => {
+        const result = await remote(action, args, signal,notify)
         const schema = action === 'migrate' ? { installed: z.literal(true), legacy }
           : action === 'restore' ? { restored: snapshot, backup: snapshot }
           : action === 'backup' ? { backup: snapshot } : { installed: z.literal(true), backup: snapshot.nullable() }

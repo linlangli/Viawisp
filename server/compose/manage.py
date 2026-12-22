@@ -407,6 +407,7 @@ def main(op, domain, snapshot_id="", requested="auto"):
         if op == "restore" and re.fullmatch("[a-f0-9]{24}", snapshot_id):
             with (BACKUPS / (snapshot_id + ".db")).open("rb") as src:
                 saved = backup()
+                print("viawisp:snapshot:" + saved, file=sys.stderr, flush=True)
                 try:
                     compose(CURRENT, "stop", "worker", "scheduler", "api", stdout=QUIET)
                     compose(CURRENT, "run", "--rm", "--no-deps", "-T", "api", "python",
@@ -420,7 +421,7 @@ def main(op, domain, snapshot_id="", requested="auto"):
                 raise ValueError("release_changed")
             return install(domain, request["files"], True, progress=True)
         if op == "upgrade":
-            return install(domain, json.load(sys.stdin), True)
+            return install(domain, json.load(sys.stdin), True, progress=True)
         if creating:
             if CURRENT.exists():
                 raise ValueError("already_deployed")
@@ -435,7 +436,7 @@ def main(op, domain, snapshot_id="", requested="auto"):
             else:
                 if staged.is_symlink():
                     staged.unlink()
-                result = install(domain, files, False, state["proxy"], op == "migrate")
+                result = install(domain, files, False, state["proxy"], op == "migrate", progress=True)
             pending.unlink()
             if op == "migrate":
                 result["legacy"] = state["legacy"]

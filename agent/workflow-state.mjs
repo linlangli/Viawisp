@@ -1,21 +1,40 @@
-// Only bounded, non-executable metadata survives restart. No task bodies,
-// private import handle, execution ticket or credentials in execution records.
+// Only allowlisted server targets and non-secret checks survive restart.
+// No private import handles, closures, execution tickets or credentials.
 // Terminal approval prompts include the visible target and expire separately.
 import {randomBytes,createHash} from 'node:crypto'
 import {homedir} from 'node:os'
 import {join} from 'node:path'
-import {lstatSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync} from 'node:fs'
+import {linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync} from 'node:fs'
 import {createInterface} from 'node:readline/promises'
 import {z} from 'zod'
+import {ssh} from './ssh.mjs'
 
 export const key=z.string().regex(/^[a-f0-9]{32}$/)
 export const nonce=()=>randomBytes(16).toString('hex')
 export const digest=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex')
 const hash=z.string().regex(/^[a-f0-9]{64}$/)
+const domain=z.string().max(253).regex(/^[a-zA-Z0-9.-]+$/)
+const snapshot=z.string().regex(/^[a-f0-9]{24}$/)
+const serverInput=z.strictObject({domain:domain.optional(),ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),
+  backup:snapshot.optional(),service:z.enum(['nginx','caddy']).optional(),accept_acme_terms:z.boolean().optional()})
+const pending=z.strictObject({
+  intent:z.enum(['server.upgrade','server.restore','server.backup','server.repair','server.setup','server.site','server.pair']),
+  origin:hash,input:serverInput,expires:z.number().int(),binding:hash,terminal:z.boolean()
+})
+const counts=z.strictObject({identity:z.boolean(),build:z.boolean(),inventory:z.boolean(),
+  total:z.int().nonnegative(),downloads:z.int().nonnegative(),failed:z.int().nonnegative(),skipped:z.int().nonnegative()})
+const check=z.strictObject({target:z.strictObject({domain,ssh}),instance:hash,binding:hash,build:z.string().max(64).optional(),
+  version:z.string().max(80).optional(),inventory:hash.optional(),snapshot:z.boolean()})
 const record=z.strictObject({
   workflow_id:key, intent:z.string().regex(/^[a-z_.0-9]{1,64}$/),
   status:z.enum(['running','recoverable','succeeded','failed','blocked']),
-  origin:hash, at:z.number().int(), receipt:key.optional(), backup:z.string().regex(/^[a-f0-9]{24}$/).optional()
+  origin:hash, at:z.number().int(), receipt:key.optional(), backup:snapshot.optional(),
+  stage:z.enum(['queued','checking','executing','build','backup','restart','rollback','verify','accept','downloads']).optional(),
+  heartbeat:z.number().int().optional(),reason:z.string().regex(/^[a-z_]{1,64}$/).optional(),
+  job:pending.optional(),check:check.optional(),verification:counts.optional(),applied:z.boolean().optional(),
+  follow:z.strictObject({intent:z.enum(['server.setup','server.connect']),input:z.strictObject({
+    domain,ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),service_ssh:ssh.optional(),
+    method:z.literal('service_ssh').optional()})}).optional()
 })
 const challenge=z.strictObject({expires:z.number().int(),prompt:z.string().max(1600),binding:hash})
 const ttl=86400000
@@ -34,9 +53,15 @@ export function journal(home=homedir(),clock=Date.now) {
     return schema.parse(JSON.parse(readFileSync(path,'utf8')))
   }
   function write(id,kind,value,replace=false) {
-    const path=file(id,kind), tmp=replace?file(nonce(),'tmp'):path
-    writeFileSync(tmp,JSON.stringify(value),{mode:0o600,flag:'wx'})
+    const path=file(id,kind), tmp=file(nonce(),'tmp')
+    const data=JSON.stringify(value)
+    if(Buffer.byteLength(data)>8192)throw Error('record_too_large')
+    writeFileSync(tmp,data,{mode:0o600,flag:'wx'})
     if(replace)renameSync(tmp,path)
+    else try{linkSync(tmp,path)}finally{unlinkSync(tmp)}
+  }
+  function drop(id,kind){
+    try{unlinkSync(file(id,kind));return true}catch(e){if(e.code!=='ENOENT')throw e;return false}
   }
   function get(id) {
     const row=read(id,'json',record)
@@ -46,11 +71,11 @@ export function journal(home=homedir(),clock=Date.now) {
     file(nonce(),'tmp')
     const rows=[]
     for(const name of readdirSync(dir)){
-      if(!/^[a-f0-9]{32}\.(json|tmp|request|approved)$/.test(name))continue
+      if(!/^[a-f0-9]{32}\.(json|tmp|request|approved|plan|claim)$/.test(name))continue
       const path=join(dir,name)
       const st=lstatSync(path,{throwIfNoEntry:false})
       if(!st?.isFile())continue
-      if(Date.now()-st.mtimeMs>(name.endsWith('.json')?ttl:600000)){
+      if(Date.now()-st.mtimeMs>(/\.(json|claim)$/.test(name)?ttl:600000)){
         try{unlinkSync(path)}catch{}
       }else if(name.endsWith('.json')){
         const row=get(name.slice(0,32))
@@ -60,16 +85,35 @@ export function journal(home=homedir(),clock=Date.now) {
     return rows.sort((a,b)=>b.at-a.at)
   }
   return {get,list,
+    savePlan(id,data){list();write(id,'plan',pending.parse(data))},
+    plan:id=>read(id,'plan',pending),
+    pending(){
+      list()
+      return readdirSync(dir).filter(n=>/^[a-f0-9]{32}\.plan$/.test(n)).flatMap(n=>{
+        const id=n.slice(0,32),p=read(id,'plan',pending)
+        return p&&p.expires>clock()?[{...p,workflow_id:id}]:[]
+      })
+    },
+    take(id){
+      if(!drop(id,'plan'))return false
+      drop(id,'request')
+      drop(id,'approved')
+      return true
+    },
+    claim:id=>write(id,'claim',{}),
     start(row){list();write(row.workflow_id,'json',record.parse(row))},
     finish:row=>write(row.workflow_id,'json',record.parse(row),true),
     challenge:(id,data)=>write(id,'request',challenge.parse(data)),
     request:id=>read(id,'request',challenge),
     accept:(id,data)=>write(id,'approved',challenge.parse(data)),
+    approved(id,binding){
+      const data=read(id,'approved',challenge)
+      return Boolean(data&&data.expires>clock()&&data.binding===binding)
+    },
     consume(id,binding){
       const data=read(id,'approved',challenge)
       if(!data || data.expires<=clock() || data.binding!==binding)return false
-      unlinkSync(file(id,'approved'))
-      return true
+      return drop(id,'approved')
     }
   }
 }

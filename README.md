@@ -59,9 +59,13 @@ viawisp setup
 
 更新默认安装后请重启 Agent。自己编写的旧 MCP 客户端如仍传 goal、task 或直接调用 server_upgrade 等分项工具，请显式使用 `--full`。兼容入口保留原有权限和确认机制，不要在默认工作流受阻后切换入口执行。
 
-默认模式用 `viawisp_discover({})` 查看权限与意图列表，传 intent 查看单项输入格式。例如用 `viawisp_plan({"intent":"server.upgrade"})` 预览当前实例升级。插件核对部署关联、SSH 主机与 HTTPS 实例，备份并复查版本。不会同时升级软路由。高风险操作优先通过 MCP 客户端弹窗确认，客户端不支持时本人在终端按提示执行 `viawisp approve 编号`。单次预览最长五分钟，过期、重启或切换实例后须重新预览。请勿代批或向 Agent 发送私钥。
+默认模式用 `viawisp_discover({})` 查看权限与意图列表，传 intent 查看单项输入格式。例如用 `viawisp_plan({"intent":"server.upgrade"})` 预览当前实例升级。插件核对部署关联、SSH 主机与 HTTPS 实例，备份并复查版本。不会同时升级软路由。高风险操作优先通过 MCP 客户端弹窗确认，客户端不支持时本人在终端按提示执行 `viawisp approve 编号`。单次预览最长五分钟。服务部署和维护计划可在本机重启 MCP 后按原编号恢复。插件会重新核对权限、目标和计划。过期、切换实例或构建变化后须重新预览。请勿代批或向 Agent 发送私钥。
 
-执行超时可让 Agent 按原 workflow_id 查询。执行摘要在本机私有目录保留 24 小时，重启不会恢复旧授权。换机可通过 receipts 查询当前服务最近 24 小时的配置回执。服务部署、软路由安装等没有云端配置回执的操作若中途失联，需重新只读核验目标，不自动重放。新增来源支持 source.add 原子追加和 source.detach 单独解绑，需新版服务。详见[工作流示例](skills/viawisp/references/management.md#意图工作流)。
+默认本机 MCP 会把部署、迁移、安装依赖、升级、备份、修复及快照恢复交给本机独立进程。可关闭 Agent，但执行期间请保持电脑运行。让 Agent 按原 workflow_id 查看阶段、备份和结果。编号丢失时可列出待确认计划及最近 24 小时的执行摘要。超时后按原编号复查，不会重放操作。私密导入及其他配置预览依赖原进程，换机可通过 receipts 查询当前服务最近 24 小时的配置回执。
+
+升级后插件会核对实例、构建、原订阅及绑定，并下载未暂停的订阅，检查 YAML 格式、节点、分组及规则。可单独告诉 Agent「验证日常订阅能否正常下载」。检查只提供统计，不启动测速。下载验证失败时可在网络恢复后按原任务编号重新验收。详见[服务任务与验收](skills/viawisp/references/management.md#服务任务与验收)。
+
+新增来源支持 source.add 原子追加和 source.detach 单独解绑，需新版服务。详见[工作流示例](skills/viawisp/references/management.md#意图工作流)。
 
 兼容完整插件使用 [统一管理任务](skills/viawisp/references/management.md) 检查本机版本、Skill 文件、服务端兼容性、依赖、订阅和软路由。默认工作流支持配对、依赖准备和站点配置的单独确认。远程 HTTPS 入口仅开放云端任务。日常终端菜单不提供策略或授权设置。
 

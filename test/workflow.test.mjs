@@ -48,8 +48,12 @@ function fixture(t){
     state.reads.push(op)
     switch(op){
       case 'auth status':return reply(state.auth)
-      case 'doctor':return reply({api:2,task_protocol:1,source_workflows:1,server_digest:state.active})
+      case 'doctor':return reply({api:2,task_protocol:1,source_workflows:1,server_version:state.version??'v',server_digest:state.active})
       case 'subscription list':return reply(state.subscriptions)
+      case 'subscription verify one':
+      case 'subscription verify two':
+        if(state.badDownload===cmd[2])return reply({verified:false})
+        return reply({id:cmd[2],verified:true,nodes:3,groups:2,rules:4})
       case 'capability catalog':return reply({capabilities:[],scenes:[]})
       case 'server binding':return reply({domain:'example.test',ssh:{host:'host'},instance:'a'.repeat(32)})
       case 'server task_plan':{
@@ -69,7 +73,7 @@ function fixture(t){
   const clock=()=>state.now
   const services=state.services
   services.set('identity',async()=>state.instance)
-  services.set('server_inspect',async()=>reply({managed:true,active_digest:state.active,blockers:[],snapshots:['c'.repeat(24)]}))
+  services.set('server_inspect',async()=>reply({managed:true,active_version:'v',active_digest:state.active,blockers:[],snapshots:['c'.repeat(24)]}))
   services.set('server_verify',async()=>reply({verified:true}))
   services.set('server_upgrade',async input=>{
     state.writes.push(input)
@@ -78,9 +82,9 @@ function fixture(t){
     return reply({backup:'c'.repeat(24)})
   })
   state.store=journal(state.home,clock)
-  state.start=(terminal=false)=>{
+  state.start=(terminal=false,launch)=>{
     const manager=management({run,services,clock,dependencies:()=>({}),versions:()=>({server:'target',router:{},version:'v'})})
-    return workflows({run,services,clock,store:state.store,manager,authorize:terminal?undefined:async()=>state.approve})
+    return workflows({run,services,clock,store:state.store,manager,launch,authorize:terminal?undefined:async()=>state.approve})
   }
   state.flow=state.start()
   state.execute=plan=>state.flow('execute',plan.next.arguments)
@@ -253,4 +257,196 @@ test('publication failure offers a recovery preview without issuing another job'
   assert.equal(result.status,'recoverable')
   assert.deepEqual(result.next,{tool:'viawisp_recover',arguments:{intent:'undo',input:{id:s.receipt}}})
   assert.equal(s.writes.length,1)
+})
+
+test('resume a terminal-approved upgrade after restart, poll independently and recover a failed download',async t=>{
+  const s=fixture(t)
+  const jobs=[]
+  const restart=()=>s.start(true,async id=>jobs.push(id))
+  s.subscriptions[1].paused=1
+  s.badDownload='one'
+  const plan=await restart()('plan',{intent:'server.upgrade'})
+  const id=plan.workflow_id, query={workflow_id:id}
+  assert.equal((await restart()('status',{})).data.pending[0].workflow_id,id)
+  assert.equal((await restart()('status',query)).approval.command,plan.approval.command)
+  assert.equal((await restart()('execute',plan.next.arguments)).status,'needs_confirmation')
+  s.store.accept(id,s.store.request(id))
+  s.now+=2000
+  assert.equal((await restart()('status',query)).authorized,true)
+  assert.equal((await restart()('plan',{intent:'server.upgrade'})).workflow_id,id)
+  const queued=await restart()('execute',plan.next.arguments)
+  assert.equal(queued.status,'running',JSON.stringify(queued))
+  assert.deepEqual(queued.next.arguments,query)
+  assert.deepEqual(jobs,[id])
+  assert.equal(s.writes.length,0)
+  assert.equal((await restart()('execute',plan.next.arguments)).stage,'queued')
+  assert.equal((await restart()('plan',{intent:'server.upgrade'})).workflow_id,id)
+  assert.deepEqual(jobs,[id])
+  const worker=restart()
+  await worker.runJob(id)
+  const failed=await restart()('status',query)
+  assert.equal(failed.reason,'download_unverified',JSON.stringify(failed))
+  assert.equal(failed.execution_state,'partial')
+  assert.equal(failed.data.verification.failed,1)
+  assert.equal(failed.data.verification.skipped,1)
+  assert.equal(failed.backup,'c'.repeat(24))
+  assert.ok(!s.reads.includes('subscription verify two'))
+  s.badDownload=null
+  const success=await restart()('status',query)
+  assert.equal(success.status,'succeeded')
+  assert.equal(success.execution_state,'verified')
+  assert.equal(success.data.verification.downloads,1)
+  await worker.runJob(id)
+  assert.equal((await restart()('execute',plan.next.arguments)).status,'succeeded')
+  assert.equal(s.writes.length,1)
+  assert.equal(s.store.request(id),undefined)
+})
+
+test('lost upgrade reply is reconciled from snapshot, build, service identity and downloads without another write',async t=>{
+  const s=fixture(t)
+  const flow=s.start(false,async()=>{})
+  const plan=await flow('plan',{intent:'server.upgrade'})
+  const job=await flow('execute',plan.next.arguments)
+  const status=()=>s.start()('status',job.next.arguments)
+  s.services.set('server_upgrade',async(input,signal,notify)=>{
+    s.writes.push(input)
+    notify('viawisp:build')
+    assert.equal((await status()).stage,'build')
+    notify('viawisp:snapshot:'+'c'.repeat(24))
+    notify('viawisp:restart')
+    s.active='target'
+    throw Error('network_error')
+  })
+  await flow.runJob(job.workflow_id)
+  assert.equal(s.store.get(job.workflow_id).status,'recoverable')
+  s.instance='d'.repeat(32)
+  assert.equal((await status()).reason,'instance_mismatch')
+  s.instance='a'.repeat(32)
+  s.version='other'
+  assert.equal((await status()).reason,'build_unverified')
+  s.version='v'
+  const result=await status()
+  assert.equal(result.status,'succeeded',JSON.stringify(result))
+  assert.equal(result.backup,'c'.repeat(24))
+  assert.equal(result.data.verification.downloads,2)
+  assert.equal(s.writes.length,1)
+})
+
+test('restored plans remain bound to instance, inventory, expiry and trusted client approval',async t=>{
+  const s=fixture(t)
+  const plan=await s.flow('plan',{intent:'server.upgrade'})
+  const run=()=>s.start()('execute',plan.next.arguments)
+  assert.equal((await s.start(true)('execute',plan.next.arguments)).reason,'client_required')
+  s.subscriptions[0].pid='other'
+  assert.equal((await run()).reason,'plan_changed')
+  s.subscriptions[0].pid='p'
+  s.instance='d'.repeat(32)
+  assert.equal((await run()).reason,'plan_changed')
+  s.instance='a'.repeat(32)
+  s.now+=300001
+  assert.equal((await run()).reason,'expired')
+  assert.equal(s.writes.length,0)
+})
+
+test('worker detects changed intent guard before writing, launch failure and stale worker never replay',async t=>{
+  const s=fixture(t)
+  const flow=s.start(false,async()=>{})
+  const plan=await flow('plan',{intent:'server.upgrade'})
+  await flow('execute',plan.next.arguments)
+  s.subscriptions.pop()
+  await flow.runJob(plan.workflow_id)
+  const read=()=>flow('status',{workflow_id:plan.workflow_id})
+  assert.equal((await read()).status,'blocked')
+  const failed=s.start(false,async()=>{throw Error()})
+  const p=await failed('plan',{intent:'server.upgrade'})
+  assert.equal((await failed('execute',p.next.arguments)).reason,'worker_unavailable')
+  const stale=await flow('plan',{intent:'server.upgrade'})
+  await flow('execute',stale.next.arguments)
+  s.now+=61000
+  assert.equal((await flow('status',{workflow_id:stale.workflow_id})).status,'recoverable')
+  await flow.runJob(stale.workflow_id)
+  assert.equal(s.writes.length,0)
+})
+
+test('restore verifies requested snapshot and current downloads before reporting success',async t=>{
+  const s=fixture(t)
+  let wrong=true
+  s.services.set('server_restore',async args=>{
+    s.writes.push(args)
+    return {structuredContent:{result:{backup:'c'.repeat(24),restored:wrong?'d'.repeat(24):args.backup}}}
+  })
+  const flow=s.start(false,async()=>{})
+  async function restore(){
+    const p=await flow('recover',{intent:'server.restore',input:{backup:'c'.repeat(24)}})
+    const start=await flow('execute',p.next.arguments)
+    await flow.runJob(start.workflow_id)
+    return flow('status',{workflow_id:start.workflow_id})
+  }
+  assert.equal((await restore()).status,'recoverable')
+  wrong=false
+  const result=await restore()
+  assert.equal(result.status,'succeeded',JSON.stringify(result))
+  assert.equal(result.data.verification.downloads,2)
+  assert.equal(s.writes.length,2)
+})
+
+test('detached setup worker finishes after MCP disconnect and exposes the next preview on restart',{timeout:30000},async t=>{
+  const {writeFileSync,existsSync}=await import('node:fs')
+  const {ElicitRequestSchema}=await import('@modelcontextprotocol/sdk/types.js')
+  const dir=home(t)
+  // Only the simulated dependency-preparation path is available. No DNS or network.
+  writeFileSync(join(dir,'ssh'),`#!/bin/sh
+set -eu
+cat >/dev/null
+case "$*" in
+  *'sh -s -- prepare') sleep 1; echo prepared >> "$HOME/installed" ;;
+  *'sh -s -- inspect') ;;
+  *' inspect '*) echo '{"domain":"8.8.8.8","managed":false,"resume":false,"blockers":[],"action":"deploy","proxy":"caddy","snapshots":[]}'; exit ;;
+  *) exit 1 ;;
+esac
+docker=false
+if test -e "$HOME/installed"; then docker=true; fi
+cat <<DATA
+root=true
+python=true
+os=debian
+arch=amd64
+docker=$docker
+compose=$docker
+daemon=$docker
+nginx=false
+caddy=false
+ufw=false
+memory_kib=999
+disk_kib=888
+DATA
+`,{mode:0o700})
+  const connect=async()=>{
+    const client=new Client({name:'test',version:'1'},{capabilities:{elicitation:{form:{}}}})
+    client.setRequestHandler(ElicitRequestSchema,async()=>({action:'accept',content:{approve:true}}))
+    await client.connect(new StdioClientTransport({command:resolve('bin/viawisp'),args:['mcp'],
+      env:{HOME:dir,PATH:dir+':'+process.env.PATH},stderr:'ignore'}))
+    t.after(()=>client.close())
+    return client
+  }
+  const invoke=async(c,tool,args)=>(await c.callTool({name:'viawisp_'+tool,arguments:args})).structuredContent.result
+  const first=await connect()
+  const plan=await invoke(first,'plan',{intent:'server.setup',input:{domain:'8.8.8.8',ssh:{host:'simulator'}}})
+  assert.equal(plan.status,'needs_confirmation',JSON.stringify(plan))
+  await first.close()
+  const second=await connect()
+  const job=await invoke(second,'execute',plan.next.arguments)
+  assert.equal(job.status,'running',JSON.stringify(job))
+  await second.close()
+  const third=await connect()
+  let value
+  for(let i=0;i<30;i++){
+    value=await invoke(third,'status',job.next.arguments)
+    if(value.status!=='running')break
+    await new Promise(resolve=>setTimeout(resolve,120))
+  }
+  assert.equal(value.status,'succeeded',JSON.stringify(value))
+  assert.equal(value.next.arguments.intent,'server.setup')
+  assert.ok(existsSync(join(dir,'installed')))
+  assert.equal(readFileSync(join(dir,'installed'),'utf8'),'prepared\n')
 })
