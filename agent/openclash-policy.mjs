@@ -107,7 +107,6 @@ const local=z.object({
 const stop=(reason,message=errors[reason],extra={})=>({status:'blocked',reason,...extra,next:{kind:'stop',message}})
 const done=(status,message,fields={})=>({status,...fields,next:{kind:'done',message}})
 const plans={
-  observe:'仅在原采集器登记观察起点，统计 YouTube、PSN 和游戏线索。保留现有规则和节点选择，不重载、不主动探测、不自动切换。只记录业务活动，无法推断播放质量或游戏延迟。',
   prepare:'保存选择和原配置指纹，再临时重载 Mihomo，连接可能短暂中断。所选业务将立即固定到候选第一项，创建专用组及回环监听。不会启动实测或自动切换。失败尝试恢复，不改写订阅。',
   enable:'仅开启所选专用组的自动切换。达到门槛并确认空闲后选择候选，保留上次选择，冷却 30 分钟。新连接出口可能变化。',
   pause:'暂停该业务的自动切换和定时探测，保留当前出口和规则。',
@@ -117,7 +116,7 @@ const plans={
 }
 const messages={
   observing:'软路由处于纯观察模式。保留原分流和出口，不主动探测或切换。用 openclash_router_scenes 核对下一次上报。',
-  configured:'请核对实时分组、备份、手动覆盖和冷却状态。',absent:'当前没有临时业务策略。',
+  configured:'请核对实时分组、备份、手动覆盖和冷却状态。',absent:'当前没有临时业务策略。标准采集自带被动观察，请用云端 scenes 核对最近窗口。',
   prepared:'已核对专用分组和规则，出口固定到首项。主动实测和自动切换均未启动。',
   probing:'已启用 PS5 空闲时的同区回显测量。保持原选择，不自动切换。等待新样本。',
   paused:'已暂停自动选路，保留当前选择。',auto:'已启用该业务的受控切换，等待新窗口。此结果不表示已换节点。',
@@ -150,6 +149,7 @@ export async function policyRequest({args,operation,info,home,signal,notify,quer
   if (!info.process?.binary_matches && !(compat && info.process?.binary_matches===false && binding && recoveryActions.includes(action))) {
     return stop('collector_version','程序指纹不同或无法核验。可用 viawisp_recover 检查和恢复。更换程序需单独授权。')
   }
+  if (action==='observe') return stop('standard_collection','标准采集自带被动业务统计，请查询 router.status 的 scenes。')
   const videoTest=action==='test' && scene==='youtube'
   if ((action==='prepare')!==!!options || options && !options.youtube && !options.ps5 ||
       (['enable','pause','rollback','test'].includes(action))!==!!scene ||
@@ -173,7 +173,7 @@ export async function policyRequest({args,operation,info,home,signal,notify,quer
   const identity={ssh:info.ssh,service:info.service,router_id:info.router_id,subscription_id:info.subscription_id,connection_id,compatibility_recovery:compat}
   const issue=r=>stop(r.reason||'runtime',undefined,{...identity,backup:r.backup})
   if (check.status==='blocked') return issue(check)
-  if (check.status==='observing' && ['observe','status'].includes(action) && check.passive && check.mode==='observe' && check.since) {
+  if (check.status==='observing' && action==='status' && check.passive && check.mode==='observe' && check.since) {
     return done(check.status,messages.observing,{...identity,...stateOf(check)})
   }
   if (action==='status' && ['configured','absent'].includes(check.status)) return done(check.status,messages[check.status],{...identity,...stateOf(check)})
@@ -192,7 +192,7 @@ export async function policyRequest({args,operation,info,home,signal,notify,quer
   const fields={connection_id,action,kind:scene,options,verified,videos}
   const revision=hash([hostname(),identity,fields,check.revision,binding,video_costs])
   if (!apply) {
-    const message=action==='remove' && check.passive ? '仅结束本次纯观察，保留常驻采集、历史、原分流和出口，不重载。':
+    const message=action==='remove' && check.passive ? '仅清除旧版观察标记，保留常驻采集、历史和分流，不重载。标准采集的业务统计仍保留。':
       action==='test' && scene==='ps5'?'保持当前出口，开启空闲时同区授权 UDP 回显实测，每节点每轮 100 包共 3 轮。云端保留 7 天摘要。可暂停，不启用自动切换。':
       plans[action]+(action==='enable' && scene==='ps5'?'空闲时会向已授权的同区端点定时发送回显包。':'')
     const charges=(video_costs??[]).map(({index,cost})=>{
@@ -203,7 +203,7 @@ export async function policyRequest({args,operation,info,home,signal,notify,quer
       return '#'+index+' '+[rate,balance,expiry,warning].filter(Boolean).join('，')
     }).join('。')
     const billing=charges?' 实播也消耗套餐流量，建议避开多倍和预算紧张的节点。'+charges+'。':''
-    const planned_phase={observe:'passive',prepare:'fixed',test:'testing',enable:'auto',pause:'fixed',rollback:'fixed',remove:'none'}[action]
+    const planned_phase={prepare:'fixed',test:'testing',enable:'auto',pause:'fixed',rollback:'fixed',remove:'none'}[action]
     return {status:'ready',...identity,...(video_costs && {video_costs}),backup:check.backup,current:check.current,previous:check.previous,nodes:check.nodes,planned_phase,
       streams:check.streams,height:check.height,next:{kind:'confirm',tool:'openclash_policy_apply',
         arguments:{...fields,revision},message:(compat?'程序指纹不同，将使用本机包的受限恢复程序，不替换采集器。':'')+message+billing}}
@@ -224,7 +224,7 @@ export async function policyRequest({args,operation,info,home,signal,notify,quer
     }
   }
   if (response.status==='blocked') return issue(response)
-  const expected={observe:'observing',prepare:'prepared',enable:'auto',pause:'paused',remove:'removed',rollback:'rolled_back',test:videoTest?'recorded':'probing'}
+  const expected={prepare:'prepared',enable:'auto',pause:'paused',remove:'removed',rollback:'rolled_back',test:videoTest?'recorded':'probing'}
   if (response.status!==expected[action]) return stop('runtime')
   const state=await call({action:'status'})
   if (state.status==='blocked') return issue(state)
@@ -233,11 +233,7 @@ export async function policyRequest({args,operation,info,home,signal,notify,quer
       return stop('changed')
     }
   } else {
-    if (action==='observe') {
-      if (state.status!=='observing' || !state.passive || state.mode!=='observe' || !state.since || state.since!==response.since) return stop('runtime')
-      return done('observing',messages.observing,{...identity,...stateOf(state)})
-    }
-    if (action==='remove' && check.passive && state.status==='absent') return done('removed','已结束纯观察，原采集器和分流保留。',{...identity,phase:'none'})
+    if (action==='remove' && check.passive && state.status==='absent') return done('removed','已清除旧版观察标记，原采集器和分流保留。',{...identity,phase:'none'})
     const route=state.routes?.find(r=>r.kind===scene)
     if (action==='remove' ? state.status!=='absent' :
       state.status!=='configured' || state.backup!==response.backup || state.state!=='ready' && action!=='pause' ||
@@ -262,7 +258,7 @@ export function registerPolicy({register,request,response}) {
   }
   register('scenes','查看同一台软路由的 YouTube 并发实播与 PS5 同区 UDP 实测排名、改善建议及保护状态。无需 SSH。',
     {router_id:rid,include_names:z.boolean().default(false)},handle('scenes'),'openclash_router')
-  register('plan','只读预览。observe 纯观察，prepare 固定首项，test 传 youtube 和样片或 ps5 开启同区回显。恢复不依赖云端。',fields,
+  register('plan','只读预览。标准采集自带被动统计，prepare 固定首项，test 传 youtube 和样片或 ps5 开启同区回显。恢复不依赖云端。',fields,
     handle('policy_plan'),'openclash_policy')
   register('apply','用户确认后，原样使用 openclash_policy_plan 的 next.arguments 并确认。准备或移除将临时重载 Mihomo。',
     {...fields,revision:connectionKey,confirm:z.literal(true)},handle('policy_apply'),'openclash_policy')

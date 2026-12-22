@@ -267,6 +267,10 @@ def describe(store, rid, video_nodes=None):
         if not first or first["finished"] != row["last_sample"] or first["finished"] > now:
             return dict(data, state="stale")
         last = unpack(store, first)
+        desired = row["collection"]["desired"]
+        # Do not present observations from before a pause or settings change as current.
+        if desired["mode"] != "standard" or (last.get("generation") or 0) != desired["generation"]:
+            return data
         costs = None
         if video_nodes:
             costs = router_costs(store, db, rid, last["digest"], now)
@@ -281,6 +285,8 @@ def describe(store, rid, video_nodes=None):
         for rec in windows(db, rid, now-86400, now+1):
             w = unpack(store, rec)
             if any(w[k] != last[k] for k in ("digest", "runtime", "network")):
+                break
+            if (w.get("generation") or 0) != desired["generation"]:
                 break
             if w["incomplete"]:
                 continue

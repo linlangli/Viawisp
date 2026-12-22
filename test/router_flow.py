@@ -83,21 +83,8 @@ elif command.endswith(" viawisp policy"):
     assert sys.stdin.readline().strip()==owner.read_text()
     assert sys.stdin.readline().strip()==hashlib.sha256((Path.cwd()/"router/bin/linux-arm64").read_bytes()).hexdigest()
     data=json.load(sys.stdin)
-    marker = home / "passive"
-    status = dict(status="observing", mode="observe", passive=True, since=123)
-    if data["action"]=="status":
-        print(json.dumps(status if marker.exists() else dict(status="absent")))
-    elif data["action"] in {"observe","remove"} and "revision" not in data:
-        print(json.dumps(dict(status="ready",passive=True,revision="b"*24,
-             digest=json.loads((home/"window.json").read_text())["window"]["digest"])))
-    elif data.get("revision")=="b"*24 and data["action"]=="observe":
-        marker.touch()
-        print(json.dumps(status))
-    elif data.get("revision")=="b"*24 and data["action"]=="remove":
-        marker.unlink()
-        print('{"status":"removed","passive":true}')
-    else:
-        raise RuntimeError("unexpected change")
+    assert data["action"] == "status", "standard observation must not create a policy"
+    print(json.dumps(dict(status="absent")))
 elif command.endswith(" viawisp install"):
     tag, checksum, config, binary = sys.stdin.buffer.read().split(b'\n',3)
     assert not owner.exists() and binary == (Path.cwd()/'router/bin/linux-arm64').read_bytes()
@@ -301,27 +288,36 @@ try {
     assert.equal((await inspect()).data.collection.applied,true)
     assert.equal((await other('viawisp_execute',args)).reason,'plan_changed')
     assert.equal((await other('viawisp_plan',settings)).outcome,'current')
+    const standard=await other('viawisp_plan',{...settings,mode:'standard',seconds:300})
+    assert.equal((await other('viawisp_execute',{...standard.next.arguments,confirm:true})).outcome,'collection_saved')
+    // Keep the synthetic window outside the preceding upload's deduplication interval.
+    const remaining=((await inspect()).data.last_sample+61)*1000-Date.now()
+    if(remaining>0) await new Promise(resolve=>setTimeout(resolve,remaining))
+    execFileSync(process.env.HOME+'/simulator',['-test.run','^TestCloud$'],{
+      env:{...process.env,VIAWISP_TEST_CLOUD:process.env.HOME,VIAWISP_ACK:'standard'}})
+    const passive=await other('viawisp_status',{router_id,view:'scenes'})
+    assert.equal(passive.phase,'passive')
+    assert.equal(passive.data.observation.windows,1)
+    assert.equal(passive.data.observation.youtube,1)
+    assert.equal(passive.data.observation.covered_seconds,300)
+    assert.deepEqual(passive.data.scenes,[])
     assert.equal((await other('viawisp_recover',{goal:'status',connection_id})).reason,'unknown_connection')
     assert.equal((await other('viawisp_execute',{...link.next.arguments,confirm:true})).reason,'plan_changed')
     assert.equal((await other('viawisp_discover',{local_only:true})).data.connections.length,0)
   } finally {await second.close()}
   const state=await call('openclash_policy_plan',{connection_id,action:'status'})
   assert.equal(state.status,'absent')
-  const policy=await call('viawisp_plan',{connection_id,goal:'observe'})
-  assert.equal(policy.planned_phase,'passive')
-  const passive=await confirm(policy)
-  assert.equal(passive.phase,'passive')
-  assert.equal(passive.data.passive,true)
+  const policy=await client.callTool({name:'viawisp_plan',arguments:{connection_id,goal:'observe'}})
+  assert.equal(policy.structuredContent.result.reason,'standard_collection')
+  const assessment=await call('viawisp_plan',{connection_id,goal:'optimize_youtube'})
+  assert.equal(assessment.phase,'passive')
+  assert.equal((await call('viawisp_status',{connection_id})).phase,'none')
   const timer=await call('viawisp_plan',{connection_id,goal:'sync'})
   assert.equal(timer.data.scoped,true)
   assert.equal((await confirm(timer)).outcome,'scheduled')
   assert.equal((await call('viawisp_plan',{connection_id,goal:'sync'})).outcome,'current')
   assert.equal((await confirm(await call('viawisp_plan',{connection_id,goal:'reschedule'}))).outcome,'scheduled')
   assert.equal((await confirm(await call('viawisp_plan',{connection_id,goal:'unsync'}))).outcome,'restored')
-  assert.equal((await call('viawisp_status',{connection_id})).phase,'passive')
-  const stop=await call('viawisp_recover',{connection_id,goal:'remove'})
-  assert.equal(stop.next.tool,'viawisp_execute')
-  assert.equal((await confirm(stop)).phase,'none')
   const rejected=await client.callTool({name:'openclash_policy_apply',arguments:{connection_id,action:'enable',kind:'ps5'}})
   assert.ok(rejected.isError)
   assert.equal((await confirm(await call('viawisp_plan',{connection_id,goal:'uninstall'}))).outcome,'removed')

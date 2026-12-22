@@ -67,6 +67,7 @@ function fixture(t){
 test('request returns a bounded read-only shortlist, gates permissions and does not echo private text',async t=>{
   const s=fixture(t)
   const suggest=request=>s.flow('discover',{request})
+  assert.deepEqual((await suggest('开启纯观察')).data.candidates.map(c=>c.intent),['router.status'])
   const upgrade=await suggest('请升级服务端，软路由暂时不用升级。https://secret.invalid/hidden')
   assert.deepEqual(upgrade.data.candidates.map(c=>c.intent),['server.upgrade'])
   assert.equal((await s.next(upgrade)).data.tool,'viawisp_plan')

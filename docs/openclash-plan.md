@@ -8,7 +8,7 @@
 
 - `agent/tasks.mjs` 注册 discover、diagnose、status、plan、execute 和 recover 六个带 `viawisp_` 前缀的入口。完整版和 `viawisp mcp --guided` 共用这些工具。协议 v1 只接受 input/ask、ready/confirm、blocked/stop、done/done。工具提供输出 schema，outcome 保留具体操作结果，data 保留结构化证据。缺少参数时按 next.field 逐项补充。
 - 服务接入和路由器关联分开。提交只经过 execute，底层复用原来的预检、授权、目标核验、回读和备份。接入、关联、安装、观察、固定出口、实测和自动切换逐项授权。程序不同不推断版本前后关系。
-- phase 由证据归一化。纯观察为 passive，准备分组后为 fixed。测试会话或单独授权的 PS5 空闲测量为 testing，启用切换为 auto。多业务分别报告，test_state 和 auto_enabled 同时保留。云端从已有窗口推导，实时测试标记由本地控制器读取。查询历史成绩不会改变 phase。
+- phase 由证据归一化。标准采集无临时选路时自动生成 passive 业务统计，观察起点仅驻留内存，启动短窗口不计入。仅延迟和暂停模式不统计业务，准备分组后为 fixed。测试会话或单独授权的 PS5 空闲测量为 testing，启用切换为 auto。多业务分别报告，test_state 和 auto_enabled 同时保留。云端从已有窗口推导，实时测试标记由本地控制器读取。查询历史成绩不会改变 phase。
 - 恢复仅使用本机 v2 管理身份、私有关联、SSH 信任和服务归属，跳过云端健康、登记和评分接口。指纹不同使用安装包内同架构程序，临时传入路由器 /tmp，校验后以 recover 子命令运行，完成后清理。只支持查询、暂停、回退和移除策略。文件格式未知或进程与磁盘不符时停止。暂停只写入已确认策略并提高代次，不依赖 Mihomo 在线，回退和恢复分流仍检查状态、空闲和规则。
 - 协议测试包括隔离 HOME、真实 stdio 注册与工具返回、模拟不同版本和失联、终端交互、隔离 HTTPS 服务和 Mihomo 测试内核。模型实际完成率需要另做真实模型回放。
 

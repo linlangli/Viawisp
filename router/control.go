@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path"
 	"slices"
@@ -94,7 +96,13 @@ func (m manager) control(c command, now int64) result {
 	// A passive session has no selectors, listeners, measurement targets or probes.
 	if p.ObservingSince > 0 {
 		if c.Action == "status" || c.Action == "observe" {
-			return result{"status": "observing", "mode": "observe", "passive": true, "since": p.ObservingSince}
+			// Only a canonical marker can be retired automatically at upgrade.
+			out := result{"status": "observing", "mode": "observe", "passive": true, "since": p.ObservingSince}
+			marker := policy{ID: p.ID, ObservingSince: p.ObservingSince}
+			if encode(p) == encode(marker) {
+				out["marker_sha256"] = fmt.Sprintf("%x", sha256.Sum256([]byte(encode(marker))))
+			}
+			return out
 		}
 		if c.Action != "remove" {
 			return blocked("passive_only")
@@ -112,28 +120,7 @@ func (m manager) control(c command, now int64) result {
 		return result{"status": "removed", "passive": true}
 	}
 	if c.Action == "observe" {
-		if !absent {
-			return blocked("exists")
-		}
-		state, source, active, e := m.config(true)
-		if e != nil || state.network == "unknown" || !m.ruleMode(active) {
-			return blocked("runtime")
-		}
-		if _, e := align(source, active); e != nil {
-			return blocked("changed")
-		}
-		rev := alias(m.salt, "observe", state.digest+state.runtime+state.network+state.pid)[:24]
-		if c.Revision == "" {
-			return result{"status": "ready", "revision": rev, "digest": state.digest, "passive": true}
-		}
-		if c.Revision != rev {
-			return blocked("plan_changed")
-		}
-		marker := policy{ID: randomID(), ObservingSince: now}
-		if marker.ID == "" || m.save(marker) != nil {
-			return blocked("storage")
-		}
-		return result{"status": "observing", "mode": "observe", "passive": true, "since": now}
+		return blocked("standard_collection")
 	}
 	if absent && c.Action == "status" {
 		return result{"status": "absent"}
@@ -364,7 +351,9 @@ func (m manager) switchTo(s snapshot, p *policy, r *routeState, target int, now 
 	return blocked("switch_unverified")
 }
 
-func (m manager) attach(w *window) {
+// Only standard collection calls attach. Keep the start in RAM, independent
+// of temporary routing policies. Never count the one-second startup sample.
+func (m manager) attach(w *window, since *int64) {
 	m.remember(w)
 	if w.Incomplete {
 		return
@@ -375,6 +364,16 @@ func (m manager) attach(w *window) {
 	}
 	defer lock.Close()
 	p, err := m.load()
+	if errors.Is(err, os.ErrNotExist) {
+		if w.Finished-w.Started >= 300 && w.Snapshots >= 20 {
+			if *since == 0 {
+				*since = w.Started
+			}
+			w.ObservingSince = *since
+		}
+		return
+	}
+	*since = 0
 	if err != nil {
 		return
 	}

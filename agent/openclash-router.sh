@@ -36,15 +36,25 @@ remove() {
     rmdir "$dir" && clean
 }
 
+unchanged_policy() {
+    if [ "$marker" = - ]; then
+        ! exists "$dir/routing.json"
+    else
+        [ -f "$dir/routing.json" ] && [ ! -L "$dir/routing.json" ] &&
+            [ "$(sha256sum "$dir/routing.json" | awk '{print $1}')" = "$marker" ]
+    fi
+}
+
 case "$1" in
 upgrade)
     IFS= read -r owner
     IFS= read -r previous
     IFS= read -r expected
+    IFS= read -r marker
     owned && [ "$(cat "$dir/owner")" = "$owner" ] && running || exit 1
     [ -f "$dir/collector" ] && [ ! -L "$dir/collector" ] || exit 1
     [ "$(sha256sum "$dir/collector" | awk '{print $1}')" = "$previous" ] || exit 1
-    ! exists "$dir/routing.json" && ! exists "$dir/previous" || exit 1
+    unchanged_policy && ! exists "$dir/previous" || exit 1
     mkdir "$dir/staging"
     changed=no
     rollback_upgrade() {
@@ -61,7 +71,7 @@ upgrade)
     cat >"$dir/staging/collector"
     [ "$(sha256sum "$dir/staging/collector" | awk '{print $1}')" = "$expected" ]
     chmod 700 "$dir/staging/collector"
-    ! exists "$dir/routing.json" || exit 1
+    unchanged_policy || exit 1
     ln "$dir/collector" "$dir/previous"
     changed=yes
     "$init" stop >/dev/null
@@ -78,8 +88,9 @@ commit-upgrade|undo-upgrade)
     IFS= read -r owner
     IFS= read -r previous
     IFS= read -r expected
+    IFS= read -r marker
     owned && [ "$(cat "$dir/owner")" = "$owner" ] || exit 1
-    ! exists "$dir/routing.json" && ! exists "$dir/staging" || exit 1
+    unchanged_policy && ! exists "$dir/staging" || exit 1
     [ -f "$dir/previous" ] && [ ! -L "$dir/previous" ] && [ ! -L "$dir/collector" ] || exit 1
     [ "$(sha256sum "$dir/previous" | awk '{print $1}')" = "$previous" ] || exit 1
     [ "$(sha256sum "$dir/collector" | awk '{print $1}')" = "$expected" ] || exit 1
@@ -92,6 +103,11 @@ commit-upgrade|undo-upgrade)
         echo restored
     else
         running
+        # Leave the marker in place until validation so rollback needs no migration.
+        if [ "$marker" != - ]; then
+            unchanged_policy || exit 1
+            rm "$dir/routing.json"
+        fi
         rm "$dir/previous"
         echo verified
     fi

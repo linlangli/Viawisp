@@ -207,6 +207,7 @@ func main() {
 func runCollector(router device, manager manager, cloud *uploader, m *monitor) {
 	first := true
 	var previous collection
+	var since int64
 	var nextProbe time.Time
 	// A restart must not reset the hourly traffic budget or require a file on flash.
 	nextDownload := time.Now().Add(time.Hour)
@@ -229,6 +230,7 @@ func runCollector(router device, manager manager, cloud *uploader, m *monitor) {
 			cloud.queue = nil
 			m.video = probePlan{}
 			previous = p
+			since = 0
 		}
 		if p.Mode == "paused" {
 			time.Sleep(time.Second)
@@ -277,7 +279,7 @@ func runCollector(router device, manager manager, cloud *uploader, m *monitor) {
 			nextDownload = time.Now().Add(time.Hour)
 		}
 		if p.Mode == "standard" {
-			manager.attach(w)
+			manager.attach(w, &since)
 		}
 		if !active() {
 			continue

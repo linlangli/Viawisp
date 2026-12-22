@@ -37,7 +37,7 @@ for(const [intent,schema] of Object.entries(serverInputs))
     return step
   })
 for(const [goal,schema] of Object.entries(routerSchemas)){
-  if(goal==='connect')continue
+  if(goal==='connect'||goal==='observe')continue
   add(['pause','rollback','remove'].includes(goal)?'recover':'plan','router.'+goal,schema,
     (ctx,input)=>ctx.router(goal,input))
 }

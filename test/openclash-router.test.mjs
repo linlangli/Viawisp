@@ -78,7 +78,10 @@ async function fixture(t) {
       if (!state.stale) state.latest=500
       return 'started'
     }
-    if (op==='commit-upgrade') return 'verified'
+    if (op==='commit-upgrade') {
+      if (input.split('\n')[3]===state.marker) state.probe=state.probe.replace('running-policy ','running ')
+      return 'verified'
+    }
     if (op==='undo-upgrade') {state.binary=state.backup;return 'restored'}
     state.effects.push(op)
     if (op==='install') {
@@ -287,6 +290,21 @@ esac
   assert.notEqual(invoke('recover',header.replace(sha(artifact),'a'.repeat(64))+recovery).status,0)
   assert.deepEqual(readFileSync(join(home,'dir/collector')),artifact)
   assert.notEqual(invoke('install',input).status,0)
+  const marker=join(home,'dir/routing.json')
+  const update='test-owner\n'+sha(artifact)+'\n'+sha(recovery)+'\n'+sha('passive')+'\n'
+  writeFileSync(marker,'changed')
+  assert.notEqual(invoke('upgrade',update+recovery).status,0)
+  writeFileSync(marker,'passive')
+  assert.equal(invoke('upgrade',update+recovery).stdout.trim(),'started')
+  assert.equal(invoke('undo-upgrade',update).stdout.trim(),'restored')
+  assert.equal(readFileSync(marker,'utf8'),'passive')
+  assert.equal(invoke('upgrade',update+recovery).stdout.trim(),'started')
+  writeFileSync(marker,'changed')
+  assert.notEqual(invoke('commit-upgrade',update).status,0)
+  assert.equal(readFileSync(marker,'utf8'),'changed')
+  writeFileSync(marker,'passive')
+  assert.equal(invoke('commit-upgrade',update).stdout.trim(),'verified')
+  assert.equal(existsSync(marker),false)
   assert.notEqual(invoke('remove','other-owner\n').status,0)
   assert.equal(existsSync(join(home,'dir')),true)
   assert.equal(invoke('remove','test-owner\n').stdout.trim(),'removed')
@@ -347,4 +365,31 @@ test('download diagnostic requires compatible cloud and collector, cost preview 
   assert.match(plan.next.message,/2 MiB/)
   assert.equal((await s.task('execute',{...plan.next.arguments,download_probe:false,confirm:true})).reason,'plan_changed')
   assert.ok(!s.requests.some(x=>x.action==='collection'))
+})
+
+test('upgrade binds legacy passive marker, rejects changes, preserves it on rollback',async t=>{
+  const f=await fixture(t)
+  const {request}=f.manager
+  const install=await request('plan',f.idArgs)
+  await request('apply',{...install.next.arguments,confirm:true})
+  f.probe=f.probe.replace('running ','running-policy ')
+  f.binary='f'.repeat(64)
+  f.recover=({action})=>{
+    assert.equal(action,'status')
+    return {status:'observing',mode:'observe',passive:true,since:1,marker_sha256:f.marker}
+  }
+  const plan=()=>request('plan',{...f.idArgs,action:'upgrade'})
+  assert.equal((await plan()).reason,'policy_installed')
+  f.marker='1'.repeat(64)
+  const approval=(await plan()).next.arguments
+  const apply=()=>request('apply',{...approval,confirm:true})
+  f.marker='2'.repeat(64)
+  assert.equal((await apply()).reason,'plan_changed')
+  f.marker='1'.repeat(64)
+  f.stale=true
+  assert.equal((await apply()).reason,'upgrade_restored')
+  assert.ok(f.probe.startsWith('running-policy '))
+  f.stale=false
+  assert.equal((await apply()).status,'upgraded')
+  assert.ok(f.probe.startsWith('running '))
 })

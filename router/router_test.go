@@ -100,21 +100,39 @@ func TestController(t *testing.T) {
 	// This controller rejects every PUT. Observing must not create listeners,
 	// change selectors, ask for UDP targets, or start probing.
 	m := manager{d, filepath.Join(t.TempDir(), "routing.json")}
-	cmd := command{Action: "observe"}
-	preview := m.control(cmd, w.Started)
-	if preview["status"] != "ready" || m.control(command{Action: "status"}, w.Started)["status"] != "absent" {
-		t.Fatal("preview modified the device")
+	var since int64
+	sample := *w
+	m.attach(&sample, &since)
+	if since != 0 || sample.ObservingSince != 0 {
+		t.Fatal("startup counted")
 	}
-	cmd.Revision = "wrong"
-	if m.control(cmd, w.Started)["reason"] != "plan_changed" {
-		t.Fatal("stale authorization accepted")
+	sample.Started = sample.Finished - 300
+	sample.Snapshots = 21
+	m.attach(&sample, &since)
+	if since != sample.Started || sample.ObservingSince != since || len(sample.Scenes) != 0 {
+		t.Fatal("standard observation missing")
 	}
-	cmd.Revision = preview["revision"].(string)
-	if m.control(cmd, w.Started)["status"] != "observing" {
-		t.Fatal("could not observe")
+	sample.Started += 300
+	sample.Finished += 300
+	sample.ObservingSince = 0
+	m.attach(&sample, &since)
+	if sample.ObservingSince != since || since == sample.Started {
+		t.Fatal("lost observation start")
 	}
-	m.attach(w)
-	if len(w.Scenes) != 0 || w.ObservingSince != w.Started {
+	if m.control(command{Action: "observe"}, w.Started)["reason"] != "standard_collection" ||
+		m.control(command{Action: "status"}, w.Started)["status"] != "absent" {
+		t.Fatal("created a temporary policy")
+	}
+	// An old on-disk observation remains readable during a reversible upgrade.
+	if err := m.save(policy{ID: randomID(), ObservingSince: w.Started}); err != nil {
+		t.Fatal(err)
+	}
+	old, err := os.ReadFile(m.file)
+	if err != nil || m.control(command{Action: "status"}, w.Started)["marker_sha256"] != fmt.Sprintf("%x", sha256.Sum256(old)) {
+		t.Fatal("legacy marker")
+	}
+	m.attach(w, &since)
+	if len(w.Scenes) != 0 || w.ObservingSince != w.Started || since != 0 {
 		t.Fatal("unexpected routing")
 	}
 	for _, op := range []string{"prepare", "enable", "test", "rollback"} {
@@ -326,6 +344,23 @@ func TestCloud(t *testing.T) {
 	m.status.Applied = &m.desired.Generation
 	m.poll(cfg, cl)
 	up := uploader{cfg, cl, nil, m}
+	if os.Getenv("VIAWISP_ACK") == "standard" {
+		if m.desired.Generation != 2 {
+			t.Fatal("expected resumed generation")
+		}
+		w := captured.Window
+		w.Finished = time.Now().Unix()
+		w.Started = w.Finished - 300
+		w.Snapshots = 21
+		w.Generation = m.desired.Generation
+		w.Points[0].At = w.Finished - 1
+		manager := manager{device{salt: "test"}, filepath.Join(t.TempDir(), "routing.json")}
+		manager.attach(&w, new(int64))
+		if !up.submit(&w) || len(up.queue) != 0 || w.ObservingSince != w.Started {
+			t.Fatal("no passive report")
+		}
+		return
+	}
 	now := time.Now().Unix()
 	for _, age := range []int64{600, 300, 0} {
 		w := captured.Window

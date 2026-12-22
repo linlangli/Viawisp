@@ -205,6 +205,7 @@ proxy-groups:
         self.assertTrue(read()["applied"])
         self.send(self.window(0,traffic=[]),409)
         self.send(self.window(0,generation=1),409)
+        self.send(self.window(0,generation=1,traffic=[],observing_since=self.now-900),409)
         self.send(self.window(0,generation=1,traffic=[]))
         with patch("router_metrics.time.time",return_value=self.now+1000):
             self.assertEqual(read()["link"],"offline")
@@ -438,6 +439,19 @@ proxy-groups:
         self.assertEqual(result["observation"],dict(mode="observe",passive=True,since=since,windows=2,
                         snapshots=40,covered_seconds=560,youtube=2,psn=0,game=0))
         self.assertEqual(result["activity"][0]["download_bytes"],40)
+
+    def test_standard_observation_stops_across_collection_changes(self):
+        pulse = dict(protocol=1, applied=0, queued=0, dropped=0, recovered=0, failures=0,
+                     error="none", last_error=0, last_ack=0)
+        self.call("POST","/router-heartbeat",pulse,200,self.token)
+        self.send(self.window(300,observing_since=self.now-600))
+        read = lambda: self.call("GET",self.route+"/scenes")
+        self.assertEqual(read()["phase"],"passive")
+        for generation, mode in enumerate(("paused","latency","standard")):
+            self.call("PUT",self.route+"/collection",dict(confirm=True,generation=generation,mode=mode,seconds=300))
+            self.assertNotIn("observation",read())
+        self.send(self.window(0,generation=3,observing_since=self.now-600))
+        self.assertEqual(read()["observation"]["windows"],1)
 
     def test_route_phases_do_not_infer_switch_from_measurements(self):
         path = self.route + "/scenes"

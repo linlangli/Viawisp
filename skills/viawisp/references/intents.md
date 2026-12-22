@@ -92,7 +92,6 @@
 | `router.enable` | `connection_id? string, kind? youtube / ps5, verified? true` |
 | `router.install` | `connection_id? string` |
 | `router.link` | `ssh? {host string, user? string, port? integer, host_key_alias? string}, subscription_id? string, subscription_name? string` |
-| `router.observe` | `connection_id? string` |
 | `router.optimize_ps5` | `connection_id? string` |
 | `router.optimize_youtube` | `connection_id? string` |
 | `router.prepare` | `connection_id? string, options? {youtube? {nodes? [integer], height? 1080 或 2160, streams? integer}, ps5? {nodes? [integer], device? string, game? string, region? string, destination? string, port? integer, echo? string, echo_port? integer}}` |

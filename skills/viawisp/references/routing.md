@@ -23,10 +23,9 @@
 
 ## 用户只要求观察时
 
-- 用 `openclash_policy_plan` 传 connection_id 和 action=status。observing 表示已经在纯观察，无需重新开启。configured 表示已有专用策略，先报告现状，禁止覆盖。
-- 若 absent 且用户要纯观察，预检 action=observe，不传 kind、options 或样片。核实服务支持 router_observe=1。仅登记观察起点，沿用常驻采集，不改变选路、不创建监听、不发起探测。经授权按下方确认流程执行。只在 observing、passive=true、mode=observe 时确认设备状态。
-- 用 `openclash_router_scenes` 核对 observation.since 和本机回读一致。首个跨起点的窗口仅确认模式，等 windows 大于 0 再报告完整窗口、快照和业务活动。youtube、psn、game 是有相关线索的窗口数，不能当作用户数或质量。纯观察不产生实测排名。
-- 结束本次纯观察可预检 remove，确认后只移除观察标记，不改分流。prepare 会立刻固定出口，不能用来代替纯观察。
+- 先只读查询采集设置、心跳和云端 scenes。标准模式没有临时策略时自动统计。没有完整窗口就等待下一轮，不新建临时策略，不重复开启。仅延迟或暂停时不读取业务连接，恢复标准模式前需单独说明并确认。
+- phase=passive 且 observation.windows 大于零时，报告最近 24 小时内同一观察起点、网络、配置和采集代次的完整窗口。youtube、psn、game 是有相关线索的窗口数，不能当作用户数、画质或实战延迟。可选的主动探测另看采集设置。
+- 旧版独立标记在升级验证后自动清理。固定出口、实测、自动切换等策略不会自动删除。不要用 remove 停止标准采集的业务统计，需要时预览仅延迟模式。
 
 ## 需要修改或测试时
 
@@ -44,7 +43,7 @@
 | 移除所有专用组并恢复原配置 | remove | 不传 kind。告知影响两项业务，可能短暂中断。卸载采集器前先执行此操作 |
 
 - **只有 status=ready、next.kind=confirm、next.tool=openclash_policy_apply 才可申请执行。** 报告设备、订阅版本、业务范围、初始选择、流量费用、可能中断、恢复方式和 next.message。用户确认该次操作后，复制整个 next.arguments，仅加入 confirm=true。禁止自行构造 revision。其他值、超时、报错先停并复查 status，不自动重试。若用户不希望向 Agent 提供必要地址，停止配置。
-- **准备会立即改变所选业务的出口。** options.youtube 含 nodes、height（1080 或 2160）和 streams（1 或 2）。nodes 是当前路由器源文件的 2–4 个不同节点序号，第一项为初始固定出口。优先用经核对的当前实际出口，无法确认时由用户指定。只接管原 youtube_domain 规则的位置。此时 phase=fixed。纯观察使用 observe。要变更候选或业务，先单独预览移除旧策略。
+- **准备会立即改变所选业务的出口。** options.youtube 含 nodes、height（1080 或 2160）和 streams（1 或 2）。nodes 是当前路由器源文件的 2–4 个不同节点序号，第一项为初始固定出口。优先用经核对的当前实际出口，无法确认时由用户指定。只接管原 youtube_domain 规则的位置。此时 phase=fixed。只观察时保留标准采集。要变更候选或业务，先单独预览移除旧策略。
 - options.ps5 含 nodes、device（已确认的 PS5 固定私网 IPv4）、game、region（各 1–32 位字母、数字、下划线或连字符）、destination 和 port（已确认的特定外服 IPv4 与 UDP 端口）、echo 和 echo_port（同区、获准使用的独立 UDP 原样回显 IPv4 与端口 1024–65535）。只能指定已获授权的回显服务。禁止向游戏服、PSN、任意公网地址发探测，不能把网站、DNS、STUN 或云服务器地址当成回显端点。没有目标就仅报告缺测。游戏规则放在末尾 MATCH 之前，受更早规则约束。先用实际对局确认命中、延迟、掉线、语音与组队，保存相近时段的三组对照。回显结果与实战矛盾时禁止启用。
 - prepared 表示专用组和固定出口已核验。新版默认不探测、不自动切换。明确获准后，test 和 kind=ps5 的 probing 表示已安排空闲探测。启用 PS5 自动切换也会开启探测。YouTube 使用安装 Chrome 或 Chromium 且允许 SSH 回环转发的管理电脑，每路 10 秒预热、45 秒观察。每个 UTC 日每个本机用户合计约 1 GiB 下行预算。提醒用户选择支持目标画质的无广告干扰样片并核对倍率。recorded 后先等下一次云端上报。第二轮复用同一电脑、样片和顺序，且需在一小时内。实播中的主机需要在线，日常采集不用。
 - auto 仅开启所选业务的写入许可。YouTube 要求连续两轮当前未达标且同一候选达标。PS5 每节点 3 轮各 100 包，按丢包、抖动筛选，再看 P95 和中位数，只描述该区回显。两项仅在完整空闲窗口后切换，冷却 30 分钟。pause 结果为 paused，rollback 结果为 rolled_back，remove 结果为 removed。报告备份编号和回读结果。

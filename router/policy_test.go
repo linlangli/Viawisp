@@ -289,7 +289,7 @@ rules:
 	if atomicWrite(m.scratch(video.Scope), []byte(encode(videoEvidence{batch: measurements, Prior: prior}))) != nil {
 		t.Fatal("scratch")
 	}
-	m.attach(&w)
+	m.attach(&w, new(int64))
 	body, _ := json.Marshal(w)
 	if !strings.Contains(string(body), `"media_kbps":32000`) || len(w.Scenes) != 2 || w.Scenes[0].Guard != "idle" || strings.Contains(string(body), "192.168") || strings.Contains(string(body), "private") || strings.Contains(string(body), "8.8.8.8") {
 		t.Fatal("bad window", string(body))
@@ -320,7 +320,7 @@ rules:
 	g := batch{At: now - 20, Samples: []sampleSet{{Node: 1, UDP: udpSamples(90)}, {Node: 2, UDP: udpSamples(65)}}}
 	atomicWrite(m.scratch(ps.Scope), []byte(encode(g)))
 	w.Scenes = nil
-	m.attach(&w)
+	m.attach(&w, new(int64))
 	m.decide(&w, []advice{{ps.Scope, 2, 1, now - 20}}, now)
 	s, _ = m.inspectPolicy()
 	if s.live[videoGroup].Now != "A" || s.live[gameGroup].Now != "B" {
@@ -330,7 +330,7 @@ rules:
 		t.Fatal("manual override")
 	}
 	w.Scenes = nil
-	m.attach(&w)
+	m.attach(&w, new(int64))
 	if w.Scenes[1].Mode != "paused" || w.Scenes[1].Guard != "manual" {
 		t.Fatal("manual override lost")
 	}
@@ -347,7 +347,7 @@ rules:
 		t.Fatal("external reload")
 	}
 	w.Scenes = nil
-	m.attach(&w)
+	m.attach(&w, new(int64))
 	if w.Scenes[0].Guard != "changed" || w.Scenes[0].Mode != "paused" {
 		t.Fatal("not disarmed after external reload")
 	}

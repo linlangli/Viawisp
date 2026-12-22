@@ -446,7 +446,7 @@ def ingest(store, identity, data):
         if binding(db, rid, key) != context:
             raise HTTPException(409, "subscription_changed")
         policy = collection(db, rid)["desired"]
-        if (policy["mode"] == "paused" or policy["mode"] == "latency" and (data.traffic or data.scenes)
+        if (policy["mode"] == "paused" or policy["mode"] == "latency" and (data.traffic or data.scenes or data.observing_since)
                 or data.download and (not policy["download_probe"] or policy["mode"] != "standard")
                 or data.video_checks and not policy["video_probe"]
                 or data.choices and not policy["report_choices"]

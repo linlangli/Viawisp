@@ -536,7 +536,7 @@ class PilotRemote < PilotMenu
     puts "设备 #{id} · #{result['state']} · #{result['service']} · 最近上报 #{router_phase(result)}"
     puts '以下活动仅供识别业务，无法判断实际卡顿或对局延迟。'
     if (obs = result['observation'])
-      puts "纯观察 · #{obs['windows']} 个完整窗口 · #{obs['snapshots']} 次采样 · 覆盖 #{obs['covered_seconds']} 秒"
+      puts "被动业务统计 · #{obs['windows']} 个完整窗口 · #{obs['snapshots']} 次采样 · 覆盖 #{obs['covered_seconds']} 秒"
       puts "活动窗口 · YouTube #{obs['youtube']} · PSN #{obs['psn']} · 游戏 #{obs['game']}"
     end
     result['activity'].each do |item|
@@ -573,7 +573,7 @@ class PilotRemote < PilotMenu
       puts "#{r['kind']} · #{router_phase(r)} · 当前 #{r['current'].positive? ? r['current'] : '未核验'} · 上次 #{r['previous'].positive? ? r['previous'] : '无'} · 冷却 #{r['cooldown_seconds']} 秒 · #{r['event']}"
     end
     actions = {}
-    actions['remove'] = '结束纯观察，保留常驻采集' if state['status'] == 'observing'
+    actions['remove'] = '清除旧版观察标记，保留常驻采集' if state['status'] == 'observing'
     unless routes.empty?
       actions = {'pause' => '安全暂停自动切换和定时探测', 'rollback' => '回退上次选择',
                  'remove' => '移除临时分流并恢复原配置'}

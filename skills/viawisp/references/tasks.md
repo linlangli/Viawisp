@@ -28,9 +28,10 @@
 | 接入软路由 | `viawisp_plan` 传 goal=link、ssh 和用户指定的订阅编号或名称 |
 | 常驻采集、换程序、卸载 | `viawisp_plan` 传 goal=install、upgrade 或 uninstall 和 connection_id |
 | OpenClash 定时拉取订阅、恢复更新设置 | `viawisp_plan` 传 goal=sync 或 unsync 和 connection_id |
-| 只观察、自定义业务、测试、自动切换 | `viawisp_plan` 传 goal=observe、prepare、test 或 enable 和 connection_id |
+| 被动观察 | 标准采集自动统计，用 `viawisp_status` 查询 view=collection 和 view=scenes |
+| 自定义业务、测试、自动切换 | `viawisp_plan` 传 goal=prepare、test 或 enable 和 connection_id |
 | 询问怎样优化 | 先读云端状态。需核实本机策略时 `viawisp_plan` 传 goal=optimize_youtube 或 optimize_ps5 和 connection_id。仅评估 |
-| 检查当前路由、暂停、回退、结束观察或恢复原分流 | `viawisp_recover` 传 goal=status、pause、rollback 或 remove。已知 connection_id 就传。暂停和回退加 kind=youtube 或 ps5 |
+| 检查当前路由、暂停、回退、清理旧版标记或恢复原分流 | `viawisp_recover` 传 goal=status、pause、rollback 或 remove。已知 connection_id 就传。暂停和回退加 kind=youtube 或 ps5 |
 
 只读问题在查询后结束。云端 router_id 和控制电脑的 connection_id 不能互换。多台设备、重名或目标不明时让用户选择。没有授权管理路径时只看云端。不要扫描地址或猜测主机。
 
@@ -133,7 +134,7 @@ download_probe 默认关闭。用户明确需要时核对服务 router_download 
 使用 phase 和每个业务的 phase。planned_phase 只描述计划的影响。mixed 逐项报告，unknown 无法核验，none 暂无专用策略证据。云端状态为上次上报，本机实时检查用 connection_id。
 
 - passive 是纯观察。保留分组和入口，活动窗口及字节只说明经过的流量。没有画质、卡顿或游戏延迟结论。只有健康、观察起点一致且 windows 大于零才有完整样本。
-- fixed 是固定出口。prepare 立即重载临时配置、创建组并固定首项，可能中断。按 options.youtube 和 options.ps5 分别填写，允许先传空对象后按提示逐项补齐。候选为已核验的运行版本 2–4 个节点。当前处于纯观察时，单独确认 remove 后再预检 prepare。
+- fixed 是固定出口。prepare 立即重载临时配置、创建组并固定首项，可能中断。按 options.youtube 和 options.ps5 分别填写，允许先传空对象后按提示逐项补齐。候选为已核验的运行版本 2–4 个节点。标准采集无须清除标记。旧版标记单独处理。
 - testing 是主动实测。test_state=scheduled 表示等待空闲的计划，running 表示有测试会话。YouTube 需 kind=youtube 和 videos，每路一个不同的公开样片 ID，管理电脑需要 Chrome 和 SSH 回环转发。有流量费用，每个本地用户每天约 1 GiB 下行预算。PS5 需 kind=ps5，必须是经授权的独立同区 UDP 回显目标。不得使用游戏服、PSN、DNS 或未经授权地址。回显仅描述该路径。
 - auto 是已开启受保护切换。auto_enabled 表示写入许可，和正在测试可并存。PS5 开启前须用户核对实战和同区回显，确认后才传 verified=true。切换需要空闲和冷却条件。仅在路由器回读 event 为 switched 或 rolled_back 且 current 匹配时确认切换。
 - 具体业务阈值和游戏参数见 [选路说明](routing.md)。禁止把网页排名当作最佳游戏或视频节点。历史发布仅使用 source_version 对应节点序号。
@@ -142,4 +143,4 @@ download_probe 默认关闭。用户明确需要时核对服务 router_download 
 
 服务接入方法 saved 复用该地址已有凭证，file 读取用户自行在本机准备的私有接入文件，service_ssh 使用已核验的服务主机 service_ssh 对象。文件必须是本机权限 0600 的 ~/.config/viawisp/connect.json，含 url 和 token。由插件读取，Agent 不接触内容，不索要密码或私钥。不要把订阅下载地址、软路由 ssh 对象当作服务主机。更换服务要先确认原地址和目标。
 
-云端异常时，使用 `viawisp_discover({"local_only":true})` 查本机记录。恢复依赖本机已接入的 v2 管理员身份、受信 SSH 和运行中的自有采集器。指纹不同只能通过兼容恢复执行 status、pause、rollback、remove，不能推断版本新旧。必要时用户可在相同管理电脑运行 `viawisp recover`。pause 保留当前分流且停用指定业务的自动切换和定时探测。rollback 仅回退上次选择并暂停。remove 若是纯观察仅结束标记，否则影响所有临时组并可能重载。uninstall 另需授权，会停止采集并撤销上报权限。主机信任、程序归属、文件格式或回读存在异常一律停止。
+云端异常时，使用 `viawisp_discover({"local_only":true})` 查本机记录。恢复依赖本机已接入的 v2 管理员身份、受信 SSH 和运行中的自有采集器。指纹不同只能通过兼容恢复执行 status、pause、rollback、remove，不能推断版本新旧。必要时用户可在相同管理电脑运行 `viawisp recover`。pause 保留当前分流且停用指定业务的自动切换和定时探测。rollback 仅回退上次选择并暂停。remove 对旧版观察仅清除标记，否则影响所有临时组并可能重载。uninstall 另需授权，会停止采集并撤销上报权限。主机信任、程序归属、文件格式或回读存在异常一律停止。

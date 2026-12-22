@@ -21,7 +21,7 @@ const rules=[
   ['server.upgrade',/升级|更新版本|更新.*服务|服务.*更新/],
   ['server.connect',/接入|连接|复用/],['server.setup',/部署|安装服务/],['server',/检查|状态|版本/],
   ['router.upgrade',/升级|更新/],['router.setup',/接入|安装|关联/],
-  ['router.collection',/调整|设置|开启|关闭|暂停/],['router.status',/查看|状态|心跳/],
+  ['router.status',/纯观察|被动观察|业务活动/],['router.collection',/调整|设置|开启|关闭|暂停/],['router.status',/查看|状态|心跳/],
   ['router.discover',/登记|设备列表/],
   ['subscription.verify',/验证.*(下载|订阅)|订阅.*(下载|验证)|下载.*正常|检查.*下载/],
   ['network',/测速|延迟|质量|失败|卡顿|丢包|不稳定|网络异常|诊断|慢/],
@@ -51,7 +51,7 @@ export function recommend(request,env,lookup){
     const clause=part.trim()
     if(!clause||/不要|不需要|暂不|不用|无需|禁止|别升级|先不|不更新|不升级|不动|保持不变/.test(clause))continue
     const server=/服务器|服务端|云端|服务|部署|实例|主机|快照/.test(clause)
-    const router=/软路由|路由器|采集器|openclash/.test(clause)
+    const router=/软路由|路由器|采集器|openclash|纯观察|被动观察|业务活动/.test(clause)
     for(const [intent,match] of rules){
       if(!match.test(clause))continue
       if(intent.startsWith('server.')||intent==='server'){

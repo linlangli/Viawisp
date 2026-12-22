@@ -161,7 +161,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
     const revision=hash([service,router_id,subscription_id,state.desired,mode,seconds,report_choices,video_probe,download_probe])
     if (args.confirm && (args.revision!==revision || signal?.aborted)) return fail('plan_changed','设备或采集计划已变化，请重新预览。',info)
     if (mode===state.desired.mode && seconds===state.desired.seconds && report_choices===state.desired.report_choices && video_probe===state.desired.video_probe && download_probe===state.desired.download_probe) return done('current','云端设置已一致，设备执行情况见回执。',info)
-    const effect={standard:'恢复标准采集和已授权的专项任务',latency:'仅采集延迟，跳过连接统计和专项任务',paused:'暂停采集和专项任务，仅保留心跳'}[mode]
+    const effect={standard:'标准采集会统计业务活动，并可恢复已授权的专项任务',latency:'仅采集延迟，跳过连接统计和专项任务',paused:'暂停采集和专项任务，仅保留心跳'}[mode]
     if (!args.confirm) return {status:'ready',...info,next:{kind:'confirm',tool:'viawisp_execute',
       arguments:{action:'collection',router_id,mode,seconds,report_choices,video_probe,download_probe,revision},
       message:effect+(download_probe?'。采集器启动满一小时后，按当前代理规则每小时最多下载一次 2 MiB，消耗套餐流量，仅供诊断':'。下载探测关闭')+(video_probe?'。YouTube 轻量探测开启，每轮最多三条线路，间隔至少 15 分钟，消耗少量流量':'。YouTube 轻量探测关闭')+'。业务节点序号上报'+(report_choices?'开启，管理员可核对节点名':'关闭')+'。采集窗口 '+seconds+' 秒，切换时丢弃旧队列和未完成窗口。可能影响家庭排名。离线设备重连后接收，不改变订阅链接或刷新计划。'}}
@@ -296,7 +296,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
       if (action==='upgrade') {
         if (!process || process.stats.binary_matches===null) return blocked('missing_artifact','无法确认正在运行的程序或本机安装包。')
         if (process.stats.binary_matches) return {result:done('current','路由器程序与本机包一致，无需更换。',info)}
-        if (routing) return blocked('policy_installed','程序指纹不同。先用 viawisp_recover 单独预览 remove，核实结束观察或恢复原分流后再预检更新。')
+
         if (found.collection?.desired.mode==='paused') return blocked('paused','采集已暂停，请先核实能否恢复采样以验证更新。')
         if (!['healthy','stale'].includes(found.state) || process.stats.available_kib<32768) return blocked('inactive','请先核查上报状态和可用内存。')
         if (Date.now()/1000-found.last_sample<65) return blocked('recent_upload','上次上报不足 65 秒。待去重时间结束再预检，以便核验新进程的首条上报。')
@@ -305,9 +305,23 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
         info.free_kib=process.free_kib
         info.binary_kib=Math.ceil(bytes.length/1024)
         if (!info.free_kib || info.free_kib<info.binary_kib+2048) return blocked('low_storage','需要保留旧程序和至少 2 MiB 空闲空间。')
-        return ready(hash([service,ssh,action,connection_id,router_id,process.checksum,sha(bytes)]),
+        // Only the verified, restricted helper may identify an old passive marker.
+        // Bind its exact bytes into both confirmation and the on-device checks.
+        let marker = '-'
+        if (routing) {
+          const header = [router_id+':'+scope,process.checksum,sha(bytes),JSON.stringify({action:'status'}),''].join('\n')
+          const payload=Buffer.concat([Buffer.from(header),bytes])
+          let state
+          try {state=JSON.parse(await remote(ssh,'recover',payload,signal))} catch {}
+          if (state?.status!=='observing' || state.passive!==true || state.mode!=='observe' ||
+              state.routes?.length || !/^[a-f0-9]{64}$/.test(state.marker_sha256))
+            return blocked('policy_installed','存在临时选路或无法确认旧观察标记。请先核对策略，未更换程序。')
+          marker=state.marker_sha256
+        }
+        return ready(hash([service,ssh,action,connection_id,router_id,process.checksum,sha(bytes),marker]),
+          (routing?'仅在更新验证通过后清理旧纯观察标记。':'')+'标准采集已包含被动业务统计，无需恢复观察。'+
           (found.state==='stale'?'旧样本过期，若新进程仍无有效上报将尝试恢复旧程序。':'')+'程序指纹不同，无法判断版本新旧。将备份并替换为本机包中的采集程序，短暂停止采集，保留设备编号、配置和历史。不会重启 OpenClash。首条上报验证后清理临时备份，失败尝试恢复。',
-          {router_id,bytes,previous:process.checksum,last:found.last_sample})
+          {router_id,bytes,marker,previous:process.checksum,last:found.last_sample})
       }
       return {checksum:process?.checksum,arch:process?.arch,result:done('configured','已有常驻服务。请按云端最近样本判断采集状态。',{...info,process:process?.stats??null,collector:found})}
     }
@@ -344,7 +358,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
       publication_current:facts.source_matches})
     const revision=hash([action,connection_id,context.revision,obs.runtime,obs.path_digest,obs.network,arch,sha(bytes),sha(init)])
     const source_version=context.pin ? (publication.version ?? 0) : undefined
-    return ready(revision,'在所选软路由新建 procd 开机服务，读取现有连接和网页延迟，约每 5 分钟向所选服务上报设备代号、业务、协议、出口、流量增量、内存和延迟。云端保留 7 天。不会改动 OpenClash 或现有订阅。首次安装无旧版备份，验证失败会尝试撤销并清理。',{bytes,digest:publication.digest,pathDigest:obs.path_digest,source_version})
+    return ready(revision,'在所选软路由新建 procd 开机服务，标准采集自动统计 YouTube、PSN 和游戏活动，读取现有连接和网页延迟，约每 5 分钟向所选服务上报设备代号、业务、协议、出口、流量增量、内存和延迟。云端保留 7 天。不会改动 OpenClash 或现有订阅。首次安装无旧版备份，验证失败会尝试撤销并清理。',{bytes,digest:publication.digest,pathDigest:obs.path_digest,source_version})
   }
   async function apply(service,args,signal,notify) {
     if (!args.confirm) return fail('confirmation_required','需要确认安装或移除及数据范围。')
@@ -368,18 +382,20 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
     }
     if (args.action==='remove') return cleanup(false)
     if (args.action==='upgrade') {
-      const header=owner+p.previous+'\n'+sha(bytes)+'\n'
+      const header=owner+p.previous+'\n'+sha(bytes)+'\n'+p.marker+'\n'
       await notify('正在核对旧程序、暂存备份并重启采集器…')
       try {
         if (await remote(ssh,'upgrade',Buffer.concat([Buffer.from(header),bytes]),signal)!=='started') throw Error()
         await notify('正在核对运行程序指纹、开机状态和新进程首条上报…')
         const proc=await resources(ssh,owner.trim(),signal)
-        if (!proc?.stats.binary_matches || await remote(ssh,'probe','',signal)!=='running '+owner.trim()) throw Error()
+        if (!proc?.stats.binary_matches || await remote(ssh,'probe','',signal)!== (p.marker==='-'?'running ':'running-policy ')+owner.trim()) throw Error()
         for(let n=0;n<10;n++) {
           await wait(2000,undefined,{signal})
           const found=(await list(service,signal)).find(v=>v.router_id===router_id && v.subscription_id===subscription_id)
           if (found?.state==='healthy' && found.last_sample>p.last) {
             if (await remote(ssh,'commit-upgrade',header)!=='verified') throw Error()
+            if (p.marker!=='-' && await remote(ssh,'probe','',signal)!=='running '+owner.trim())
+              return fail('upgrade_unverified','已更新，请复查旧观察标记清理状态。',info)
             return done('upgraded','已核对新进程和上报，设备登记与历史保留，临时程序备份已清理。',{...info,collector:found})
           }
         }

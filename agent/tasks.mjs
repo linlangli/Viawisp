@@ -52,7 +52,7 @@ const descriptions = {
   discover:'软路由起点。列出当前服务、已登记设备和本机关联。cloud_only 仅查云端登记与心跳，无需本机关联。local_only 仅读本机，适用于云端离线。',
   diagnose:'只读检查。仅传 router_id 从云端诊断心跳、采集与补传。传已信任的 ssh 单独诊断 OpenClash，或传 connection_id 复核订阅及节点映射。',
   status:'用 view=collection 和 router_id 查云端心跳、队列和策略回执。查看 YouTube 和 PS5 当前分组最终节点用 view=selection 和 connection_id 实时读取，或只传 router_id 读取云端最后一次样本。云端上报和业务实测用 router_id，网页排名及网络质量报告用 view=rank，订阅家庭排序用 view=priority。本机实时策略只传 connection_id。不会切换。',
-  plan:'只读预览。collection 仅传 router_id、mode、seconds，云端持久化采集设置。prioritize/unprioritize 用 router_id 启停家庭排序，另传 kind 可单独管理 youtube 或 ps5 的订阅优选。prioritize 单独传 layout=flat 将已开启业务合并为直接列出节点的分组，layout=nested 恢复手选与直连。sync/unsync 用 connection_id 设置或恢复 OpenClash 订阅自动更新，reschedule 调整单文件更新时间，refresh 立即执行单文件刷新。connect 复用服务，link 关联，install/upgrade/uninstall 管理采集器，observe 观察，prepare 固定，test 实测，enable 自动。optimize_youtube/optimize_ps5 仅评估。',
+  plan:'只读预览。collection 仅传 router_id、mode、seconds，云端持久化采集设置。prioritize/unprioritize 用 router_id 启停家庭排序，另传 kind 可单独管理 youtube 或 ps5 的订阅优选。prioritize 单独传 layout=flat 将已开启业务合并为直接列出节点的分组，layout=nested 恢复手选与直连。sync/unsync 用 connection_id 设置或恢复 OpenClash 订阅自动更新，reschedule 调整单文件更新时间，refresh 立即执行单文件刷新。connect 复用服务，link 关联，install/upgrade/uninstall 管理采集器，标准采集自带业务观察，prepare 固定，test 实测，enable 自动。optimize_youtube/optimize_ps5 仅评估。',
   recover:'独立本地恢复预检。status 仅查看，pause 暂停某业务，rollback 回退并暂停，remove 结束观察或恢复两组原分流。无需云端在线。',
   execute:'唯一写入入口。用户明确授权当前计划后，复制 next.arguments 并加 confirm=true。执行前复核，执行后回读。'
 }
@@ -285,16 +285,15 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
       const business=goal.slice('optimize_'.length)
       const route=state.routes?.find(r=>r.kind===business)
       const {next,...data}=state
-      if (state.status==='observing') {
+      if (state.status==='observing' || state.status==='absent') {
         const cloud=await router('scenes',{router_id:state.router_id},signal)
         if (cloud.status==='blocked') return normalize(goal,cloud)
         if (cloud.service!==state.service || cloud.router_id!==state.router_id || cloud.state!=='healthy' ||
-            cloud.observation?.since!==state.since || !cloud.observation.windows) return stop(goal,'waiting_observation','等待同一观察起点的完整上报，保留分流。',data)
-        return finish(goal,'observing','纯观察只识别活动。准备固定出口前需单独确认结束观察。',{...data,
+            (state.status==='observing' && cloud.observation?.since!==state.since) || !cloud.observation?.windows) return stop(goal,'waiting_observation','未取得完整业务窗口。请核对标准采集、设备版本和心跳，保留分流。',data)
+        return finish(goal,'observing','被动统计仅说明业务活动。主动实测和切换需单独授权。',{...data,phase:'passive',
           observation:cloud.observation,activity:cloud.activity,source_version:cloud.source_version,
           publication_current:cloud.publication_current,measured_at:cloud.measured_at})
       }
-      if (state.status==='absent') return ask(goal,'choose_mode','请选择纯观察或立即固定首个候选。后者会重载分流。','goal','plan',{connection_id},['observe','prepare'],data)
       if (!route || state.state!=='ready') return stop(goal,'review_required','所选业务未准备或运行状态已变化。请复查既有分组，未覆盖。',data)
       return finish(goal,'configured','可用 viawisp_status 查询云端实测。实测、开启切换及恢复分别预检。',{...data,business})
     }

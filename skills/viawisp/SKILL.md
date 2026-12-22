@@ -11,6 +11,10 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 先看 viawisp_plan 的参数。含 intent 使用下方工作流。含 operation 使用[远程 HTTPS 协议](references/tasks.md#远程-https-入口)，只操作该实例公开的六个工具，不索要 SSH 或凭证。含 goal 使用[兼容指南](references/legacy.md)。同一任务不切换入口，不直接 SSH、调用内部 API 或绕过拒绝。
 
+## 标准采集自带业务观察
+
+用户要求观察或恢复纯观察时，先用 `viawisp_status` 的 `router.status` 查询 view=collection 和 view=scenes。标准采集且无临时分流时无需写操作。云端 phase=passive 且 observation.windows 大于零表示已取得完整业务窗口。仅延迟或暂停时说明当前模式，改回 standard 须单独预览 router.collection 并说明既有专项任务可能恢复。若有固定出口、实测或自动切换，先报告状态，不能代为移除。旧设备不支持时先核实采集器版本，升级需另行授权。
+
 ## 本机工作流
 
 1. 支持 request 时，先用 `viawisp_discover({"request":"验证订阅下载"})` 传简短目标，保留用户排除项，去掉链接、凭证和私密编号。按 candidates 和原话核对范围。推荐不会授权操作。无匹配或需要完整环境时用 `viawisp_discover({})`。只查格式时传 `{"intent":"server.upgrade"}`。按需查[自动生成的参数表](references/intents.md)和[示例](references/management.md#意图工作流)。指定名称或 ID 必须原样传入。未指定时可省略唯一目标，有歧义请用户选择。
