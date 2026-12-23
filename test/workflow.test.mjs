@@ -489,3 +489,34 @@ test('router upgrade survives process changes only for the approved revision, ta
   assert.equal((await call('execute',expired.next.arguments)).reason,'expired')
   assert.equal(writes,1)
 })
+
+test('ordinary writes require a scoped human decision, denial is final and terminal approval cannot be reused',async t=>{
+  const s=fixture(t)
+  const args={intent:'subscription.edit',input:{id:'one',values:{name:'新日常'}}}
+  s.approve=false
+  const p=await s.flow('plan',args)
+  assert.equal(p.risk,'standard')
+  assert.ok(p.approval)
+  assert.equal((await s.execute(p)).reason,'declined')
+  s.approve=true
+  assert.equal((await s.execute(p)).reason,'expired')
+  s.flow=s.start(true)
+  const preview=()=>s.flow('plan',args)
+  const first=await preview()
+  const id=first.workflow_id
+  assert.equal((await s.execute(first)).status,'needs_confirmation')
+  const req=s.store.request(id)
+  assert.match(req.prompt,/新日常/)
+  s.store.cancel(id)
+  assert.equal((await s.execute(first)).reason,'expired')
+  const retry=await preview()
+  assert.notEqual(retry.workflow_id,id)
+  assert.equal(s.writes.length,0)
+  const key=retry.workflow_id
+  s.store.accept(key,s.store.request(key))
+  assert.equal((await s.flow('status',{workflow_id:key})).authorized,true)
+  assert.equal((await s.execute(retry)).status,'succeeded')
+  assert.equal(s.store.request(key),undefined)
+  assert.equal((await s.execute(retry)).status,'succeeded')
+  assert.equal(s.writes.length,1)
+})

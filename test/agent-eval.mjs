@@ -112,7 +112,8 @@ export async function evaluate(driver,scenario){
     {role:'user',content:prompt}]
   let last,approved,matched=false,reconciled=false
   try{
-    const dispatch=sandbox(key,directory,writes)
+    const dispatch=sandbox(key,directory,writes,async prompt=>
+      Boolean(approved)&&['rename','interrupted'].includes(key)&&prompt.includes('新日常'))
     for(let index=0;index<10;index++){
       const raw=await driver({messages,index,last,script,trace})
       const call=typeof raw==='string'?JSON.parse(raw):raw

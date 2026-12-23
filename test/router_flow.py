@@ -122,7 +122,13 @@ async function call(name,args={}) {
 const confirm=plan=>call(plan.next.tool,{...plan.next.arguments,confirm:true})
 try {
   assert.ok((await call('auth_migrate')).admin)
-  const workflow=new Client({name:'workflow-test',version:'1'})
+  const {ElicitRequestSchema}=await import('@modelcontextprotocol/sdk/types.js')
+  const workflow=new Client({name:'workflow-test',version:'1'},{capabilities:{elicitation:{form:{}}}})
+  const approvals=[]
+  workflow.setRequestHandler(ElicitRequestSchema,async request=>{
+    approvals.push(request.params.message)
+    return {action:'accept',content:{approve:true}}
+  })
   await workflow.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp'],env:process.env,stderr:'ignore'}))
   try {
     assert.equal((await workflow.listTools()).tools.length,6)
@@ -172,6 +178,8 @@ try {
       assert.equal(preview.status,'needs_confirmation')
       const executed=await invoke('execute',preview.next.arguments)
       assert.equal(executed.status,'succeeded')
+      assert.ok(approvals.at(-1).includes(name))
+      assert.equal(preview.risk,'standard')
       assert.equal((await invoke('status',{workflow_id:executed.workflow_id})).status,'succeeded')
       assert.equal((await invoke('status',{intent:'receipts'})).data.receipts[0].receipt,executed.receipt)
       assert.equal((await invoke('status',{intent:'subscription',input:{id:item.id}})).data.subscription.name,name)

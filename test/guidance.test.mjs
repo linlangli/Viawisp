@@ -70,9 +70,9 @@ test('request returns a bounded read-only shortlist, gates permissions and does 
   assert.deepEqual((await suggest('开启纯观察')).data.candidates.map(c=>c.intent),['router.status'])
   const upgrade=await suggest('请升级服务端，软路由暂时不用升级。https://secret.invalid/hidden')
   assert.deepEqual(upgrade.data.candidates.map(c=>c.intent),['server.upgrade'])
-  assert.equal((await s.next(upgrade)).data.tool,'viawisp_plan')
+  assert.deepEqual(upgrade.next,{tool:'viawisp_plan',arguments:plan('server.upgrade')})
   assert.doesNotMatch(JSON.stringify(upgrade),/secret|hidden|subscriptions|intents/)
-  assert.equal((await suggest('检查订阅下载')).next.arguments.intent,'subscription.setup')
+  assert.equal((await suggest('检查订阅下载')).next.arguments.intent,'subscription')
   assert.equal((await suggest('不要升级软路由')).next,undefined)
   assert.equal((await suggest('未知操作')).data.candidates.length,0)
   assert.equal((await s.flow('discover',{intent:'server.setup',request:'升级'})).reason,'invalid_request')
@@ -214,4 +214,102 @@ test('router previews inherit current window and mode, distinguish local connect
   rows.push({...row,router_id:'b'.repeat(32)})
   assert.equal((await change()).status,'needs_selection')
   assert.ok(calls.every(([op])=>!op.includes('apply')))
+})
+
+test('colloquial requests retain exclusions, distinguish a version question and never suggest execution',async t=>{
+  const s=fixture(t)
+  s.subscriptions.push({id:'sub',name:'日常',pid:'p'})
+  const suggest=request=>s.flow('discover',{request})
+  for(const [request,tool,intent,input={}] of [
+    ['服务端升级一下软路由先不动','plan','server.upgrade'],
+    ['只升级服务器不升级软路由','plan','server.upgrade'],
+    ['不要升级服务端，只升级软路由','plan','router.upgrade'],
+    ['只查一下服务器有没有更新，不要升级','status','versions',{scope:'server'}],
+    ['软路由是否需要升级？','status','versions',{scope:'router'}],
+    ['帮我看看上次升级到底完成没有','status','workflow.latest',{scope:'all',upgrade:true}],
+    ['软路由心跳离线，检查一下能否连接服务端','diagnose','router.diagnose',{check_service:true}],
+    ['帮我看看日常的延迟','diagnose','network',{id:'sub'}],
+    ['验证「日常」的订阅下载','status','subscription.verify',{id:'sub'}],
+    ['验证「不存在」的订阅下载','status','subscription'],
+    ['更新订阅，不要动日常','status','subscription']
+  ]){
+    const r=await suggest(request)
+    assert.deepEqual(r.next,{tool:'viawisp_'+tool,arguments:plan(intent,input)},request)
+  }
+  assert.equal((await suggest('服务端和软路由都升级')).next,undefined)
+  assert.equal((await suggest('不要升级软路由')).next,undefined)
+  const versions=await s.next(await suggest('服务器有没有更新'))
+  assert.equal(versions.data.scope,'server')
+  assert.equal(versions.data.collectors,undefined)
+  assert.equal(versions.data.server.state,'unknown')
+  const verified=await s.next(await suggest('检查刚才的订阅下载情况'))
+  assert.equal(verified.data.verified,true)
+  assert.equal(s.writes.length,0)
+})
+
+test('suggestions carry a verified id through scoped questions, receipt loss and latest-task lookup',async t=>{
+  const s=fixture(t)
+  s.subscriptions.push({id:'sub',name:'日常',pid:'p'},{id:'b',name:'旅行',pid:'q'})
+  const request=()=>s.flow('discover',{request:'帮我把日常换个名字'})
+  const r=await request()
+  assert.deepEqual(r.next.arguments,plan('subscription.edit',{id:'sub'}))
+  const q=await s.next(r)
+  assert.equal(q.field,'values')
+  assert.equal(q.data.schema.properties.name.type,'string')
+  assert.equal((await s.next(q,{id:'b',values:{name:'新日常'}})).reason,'context_changed')
+  const p=await s.next(q,{values:{name:'新日常'}})
+  assert.equal(p.status,'needs_confirmation')
+  assert.equal(p.data.preview.id,'sub')
+  assert.equal(s.writes.length,0)
+  s.lost=true
+  const result=await s.next(p)
+  assert.equal(result.status,'recoverable')
+  assert.equal(result.recovery.evidence.receipt_state,'done')
+  assert.equal(result.next.tool,'viawisp_status')
+  assert.equal(result.next.arguments.workflow_id,p.workflow_id)
+  s.start()
+  const last=await s.flow('status',plan('workflow.latest'))
+  assert.equal(last.next.arguments.workflow_id,p.workflow_id)
+  assert.equal((await s.next(last)).status,'succeeded')
+  assert.equal((await s.flow('status',plan('workflow.latest',{scope:'server',upgrade:true}))).data.found,false)
+  s.auth.url='https://another.example.test'
+  assert.equal((await s.flow('status',plan('workflow.latest'))).data.found,false)
+  assert.equal(s.writes.length,1)
+})
+
+test('download failure runs only a bounded read and returns safe evidence and a history query',async t=>{
+  const s=fixture(t)
+  s.subscriptions.push({id:'sub',name:'日常',pid:'p',summary:{sources:[{state:'offline',name:'private-data'}]}})
+  s.bad=true
+  const result=await s.flow('status',plan('subscription.verify'))
+  assert.equal(result.status,'blocked')
+  assert.equal(result.recovery.read_only,true)
+  assert.equal(result.recovery.check,'diagnose')
+  assert.deepEqual(result.recovery.evidence.issues,['source_degraded'])
+  assert.deepEqual(result.next,{tool:'viawisp_status',arguments:plan('history',{id:'sub'})})
+  assert.doesNotMatch(JSON.stringify(result),/private-data/)
+  assert.match(result.summary.next_step,/来源异常/)
+  assert.equal(s.writes.length,0)
+})
+
+test('router service diagnosis uses only a unique trusted local association on explicit follow-up',async t=>{
+  const s=fixture(t)
+  const connections=[{connection_id:'a'.repeat(24)}],calls=[]
+  s.start(async(tool,args)=>{
+    calls.push([tool,args])
+    return {status:'done',data:tool==='discover'?{connections,service}:{reachable:true},next:{message:'只读'}}
+  })
+  const suggestion=await s.flow('discover',{request:'软路由心跳离线，检查一下能否连接服务端'})
+  assert.equal(calls.length,0)
+  assert.equal((await s.next(suggestion)).data.reachable,true)
+  assert.deepEqual(calls,[['discover',{local_only:true}],['diagnose',{connection_id:'a'.repeat(24),check_service:true}]])
+  connections.push({connection_id:'b'.repeat(24)})
+  const q=await s.next(suggestion)
+  assert.equal(q.status,'needs_selection')
+  assert.equal(q.field,'connection_id')
+  assert.equal(q.next.arguments.input.check_service,true)
+  connections.length=0
+  const missing=await s.next(suggestion)
+  assert.equal(missing.next.tool,'viawisp_status')
+  assert.equal(calls.filter(([k])=>k==='diagnose').length,1)
 })

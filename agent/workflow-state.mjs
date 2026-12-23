@@ -117,6 +117,11 @@ export function journal(home=homedir(),clock=Date.now) {
     finish:row=>write(row.workflow_id,'json',record.parse(row),true),
     challenge:(id,data)=>write(id,'request',challenge.parse(data)),
     request:id=>read(id,'request',challenge),
+    cancel(id){
+      drop(id,'request')
+      drop(id,'approved')
+      drop(id,'plan')
+    },
     accept:(id,data)=>write(id,'approved',challenge.parse(data)),
     approved(id,binding){
       const data=read(id,'approved',challenge)
@@ -125,7 +130,8 @@ export function journal(home=homedir(),clock=Date.now) {
     consume(id,binding){
       const data=read(id,'approved',challenge)
       if(!data || data.expires<=clock() || data.binding!==binding)return false
-      return drop(id,'approved')
+      if(!drop(id,'approved'))return false
+      return drop(id,'request')
     }
   }
 }
@@ -139,7 +145,10 @@ export async function approve(id) {
     console.log('Viawisp · 单次授权',id)
     console.log(data.prompt.replace(/[\p{Cc}\p{Cf}]/gu,' '))
     const answer=await terminal.question('同意上述具体操作请输入 YES，其他输入取消  ')
-    if(answer!=='YES'||data.expires<=Date.now())throw Error()
+    if(answer!=='YES'||data.expires<=Date.now()){
+      store.cancel(id)
+      throw Error()
+    }
     store.accept(id,data)
     console.log('已授权此计划，请返回 Agent 继续。')
   }finally{terminal.close()}

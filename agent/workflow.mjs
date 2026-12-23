@@ -8,6 +8,7 @@ import {acceptService} from './workflow-checks.mjs'
 import {followStep,executionState,launchJob,reportProgress,running,serverBinding,outcome} from './workflow-jobs.mjs'
 import {templates} from './templates.mjs'
 import {serverInputs,serverStep} from './workflow-server.mjs'
+import {assessFailure} from './workflow-recovery.mjs'
 import {recommend,summarize} from './workflow-guide.mjs'
 import {createSubscription,setupInput,setupSubscription} from './workflow-subscription.mjs'
 
@@ -51,6 +52,20 @@ add('plan','router.setup',routerSchemas.link,async(ctx,input)=>{
 for(const [name,schema] of Object.entries(routerQueries))
   add(name==='diagnose'?'diagnose':'status','router.'+name,schema,(ctx,input)=>ctx.readRouter(name,input))
 
+const componentScope=z.enum(['server','router','all']).default('all')
+add('status','versions',z.strictObject({scope:componentScope}),async(ctx,{scope})=>{
+  const env=await ctx.environment()
+  if(env.status!=='succeeded')return env
+  const {service,server_check,components={},inventory_incomplete}=env.data
+  const data={service,scope,server_check,incomplete:!!inventory_incomplete}
+  if(scope!=='router')data.server=components.server
+  if(scope!=='server'&&!inventory_incomplete&&['compatible','upgrade_required'].includes(server_check))
+    data.collectors=components.collectors
+  return ctx.done(data,'已检查可读取的组件信息。指纹不同不能推断新旧，未执行升级。')
+})
+add('status','workflow.latest',z.strictObject({scope:componentScope,upgrade:z.boolean().optional()}),
+  (ctx,input)=>ctx.latest(input))
+
 add('status','policy.templates',z.strictObject({}),async ctx=>ctx.done({templates},
   '本机内置模板。编译时核对服务端实际能力，不自动启动探测。'))
 add('status','receipts',z.strictObject({}),async ctx=>{
@@ -74,8 +89,8 @@ const input=z.record(z.string(),z.unknown()).optional().describe('只传此意�
 const operation={intent:intent.optional(),input,workflow_id:key.optional()}
 const tools={
   discover:[{intent:intent.optional(),local_only:z.boolean().optional(),request:z.string().trim().min(1).max(300).optional()},
-    '起点。request 传简短目标推荐意图，勿传地址或凭证。空参数发现服务和全部意图。传 intent 只查该项格式。'],
-  status:[operation,'只读。按 workflow_id 查阶段、备份及验收，超时继续查询原编号。subscription.verify 下载并解析订阅。空参数列出本机近期任务和有效服务计划。'],
+    '起点。request 传简短目标推荐意图，勿传地址或凭证。按 next 查询、预览或补充字段，多个候选先核对。空参数发现服务和全部意图。传 intent 只查该项格式。'],
+  status:[operation,'只读。versions 查版本，workflow.latest 按范围查最近任务。按 workflow_id 查阶段、备份及验收，超时继续查询原编号。subscription.verify 下载并解析订阅。空参数列出本机近期任务和有效服务计划。'],
   diagnose:[{intent,input},'只读诊断。network 按 input.subscription_name 查询已有采集，不启动探测。'],
   plan:[operation,'预览单个意图。subscription.setup 引导接入、导入、建策略、发布和验证。server.setup 优先复用，server.upgrade 仅升级当前服务，router.upgrade 单独预览。按 next 补充字段。'],
   recover:[operation,'预览恢复。undo 用回执，subscription.rollback 用版本，server.restore 用快照。'],
@@ -130,7 +145,15 @@ function summary(intent,input,result){
   const details=[result.data?.action,result.data?.service,target.domain,ssh&&[ssh.user,ssh.host,ssh.port,ssh.sudo?'sudo':''].filter(Boolean).join(' '),
     p.id,p.client,input.id,input.subscription_name,input.subscription_id,input.connection_id,input.router_id,input.kind,input.mode,input.layout,input.method,input.values?.profile,input.values?.version,
     p.backup,p.role,p.days,p.version,p.target_digest?.slice(0,12),p.inspect?.active_version,p.inspect?.active_digest?.slice(0,12),
-    p.source_name,p.source_id,p.changed?.join(','),p.affected_names?.join(',')].filter(Boolean)
+    input.values?.source_id,p.source_name,p.source_id,p.changed?.join(','),p.affected_names?.join(',')].filter(Boolean)
+  const after=p.after
+  const name=typeof after==='string'?after:after?.name??input.values?.name??input.source_name
+  if(name)details.push('名称 '+name)
+  if(Array.isArray(after?.sources))details.push('来源 '+after.sources.join(','))
+  for(const k of ['paused','ai_monitor','auto_monitor','auto_monitor_ms','interval_hours']){
+    const value=after?.[k]??input.values?.[k]
+    if(value!==undefined)details.push(k+'='+String(value))
+  }
   for(const g of input.groups??[]){
     details.push((g.create?'新增 ':'')+g.name+' → '+g.preset+(g.allowed_regions?' '+g.allowed_regions.join(','):''))
     if(g.include)details.push('引用 '+(g.include.join(',')||'清空'))
@@ -139,9 +162,10 @@ function summary(intent,input,result){
   if(input.seconds)details.push(input.seconds+' 秒')
   for(const k of ['report_choices','download_probe','video_probe','verified'])
     if(input[k]!==undefined)details.push(k+'='+input[k])
-  return [intent,...details,result.message].join(' · ').replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/https?:\/\/[^\s/]+\/\S+/g,'[地址已隐藏]')
+  return [intent,...details,result.message].join(' · ').replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/https?:\/\/[^\s/]+\/\S+/gi,'[地址已隐藏]')
+    .replace(/\b[a-f0-9]{32,}\b/gi,'[长编号已隐藏]')
 }
-function needsTrusted(intent,preview,input){
+function highRisk(intent,preview,input){
   return /^(policy\.|auth\.|server\.|client\.|router\.|.*\.remove$|subscription\.(rollback|unbind|bind)$|undo$)/.test(intent) ||
     Boolean(preview?.clears_device_history||preview?.replaces||intent==='device.enable'||intent==='subscription.edit'&&input.values.paused!==undefined)
 }
@@ -159,13 +183,14 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
   manager=management({run,services,mode:'workflow',clock}),router=taskManager({run}),authorize,launch}){
   const plans=new Map(), questions=new Map(), active=new Set()
   function pendingView(plan){
-    if(!plan.terminal||!plan.persistent||!store.approved(plan.public.workflow_id,plan.binding))return plan.public
+    if(!plan.terminal||!store.approved(plan.public.workflow_id,plan.binding))return plan.public
     const {approval,...view}=plan.public
     return {...view,authorized:true,message:'本人已完成此计划的单次授权。按 next 执行原计划，无需再次授权。'}
   }
   function existing(scope){
     for(const plan of plans.values()){
-      if(plan.scope===scope&&plan.expires>clock()&&(!plan.persistent||store.plan(plan.public.workflow_id)))
+      if(plan.scope===scope&&plan.expires>clock()&&(!plan.persistent||store.plan(plan.public.workflow_id))&&
+        (!plan.terminal||store.request(plan.public.workflow_id)))
         return pendingView(plan)
     }
   }
@@ -201,12 +226,22 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         const {service,permission,server_check,restart_required}=env.data
         const guidance=recommend(args.request,env.data,name=>catalog.get(name)?.tool)
         const result=done({service,permission,server_check,restart_required,...guidance},guidance.message)
-        if(guidance.candidates.length===1)result.next=next('discover',{intent:guidance.candidates[0].intent})
+        if(guidance.candidates.length===1){
+          const [{intent,input,needs_target,tool:targetTool}]=guidance.candidates
+          const entry=catalog.get(intent)
+          // No writes or hand-built host arguments from free text. The normal
+          // dispatcher validates this again and issues a scoped question if incomplete.
+          if(needs_target)result.next=next('status',{intent:'subscription',input:{}})
+          else if(entry.schema.partial().safeParse(input).success)
+            result.next={tool:targetTool,arguments:{intent,input}}
+          else result.next=next('discover',{intent})
+        }
         return result
       }
       env.data.protocol=2
       env.data.intents=Object.fromEntries(['status','diagnose','plan','recover'].map(k=>[k,list(k)]))
-      env.data.confirmation=authorize?'client':'terminal_for_high_risk'
+      env.data.confirmation=authorize?'client':'terminal'
+      env.data.approval_scope='all_writes'
       return env
     }
     const auth=await call('auth status')
@@ -273,7 +308,8 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         try{plan=await rebuild(id,saved,signal)}
         catch{return block('plan_changed','无法复核原计划、实例或构建。未执行，请核对目标状态。')}
       }
-      if(!plan||plan.expires<=clock()||plan.origin!==origin||plan.persistent&&saved?.binding!==plan.binding){
+      if(!plan||plan.expires<=clock()||plan.origin!==origin||plan.persistent&&saved?.binding!==plan.binding||
+        plan.terminal&&!store.request(id)){
         plans.delete(id)
         return block('expired','预览已失效或实例已变化，请重新预览。')
       }
@@ -281,18 +317,14 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       if(active.has(id))return running({workflow_id:id,intent:plan.intent})
       active.add(id)
       try{
-        if(plan.trusted){
-          if(!plan.terminal){
-            if(!authorize)return block('client_required','请使用支持本人确认的客户端继续原计划。')
-            plans.delete(id)
-            if(plan.persistent&&!store.take(id))return block('expired','该计划已被处理。')
-            if(!await authorize(plan.prompt,signal))return block('declined','未获批准，计划已取消。')
-          }else{
-            if(!store.consume(id,plan.binding))return plan.public
-            if(plan.persistent&&!store.take(id))return block('expired','该计划已被处理。')
-          }
-        }
+        // confirm is a request to consume one approval, never proof of consent.
+        if(plan.terminal){
+          if(!store.consume(id,plan.binding))return plan.public
+        }else if(!authorize)return block('client_required','请使用支持本人确认的客户端继续原计划。')
         plans.delete(id)
+        if(plan.persistent&&!store.take(id))return block('expired','该计划已被处理。')
+        if(!plan.terminal&&await authorize(plan.prompt,signal)!==true)
+          return block('declined','未获批准，计划已取消。')
         const current=await manager('discover',{environment:true,local_only:true},signal)
         if(current.status!=='done'||current.data.restart_required||plan.expires<=clock()||signal?.aborted||
           digestAuth(await call('auth status'))!==origin)return block('expired','授权、实例或插件已变化，请重新预览。')
@@ -342,6 +374,14 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     const parsed=entry.schema.safeParse(input)
     if(!parsed.success){
       const fields=parsed.error.issues.map(i=>i.path.join('.')||'input')
+      if(tool!=='diagnose'&&entry.schema.partial().safeParse(input).success){
+        const field=fields[0],workflow_id=nonce()
+        save(questions,workflow_id,{intent,input,tool,origin,expires:clock()+300000,field})
+        const schema=describe(intent).data.input.properties[field]
+        return {status:'needs_input',intent,workflow_id,field,fields,data:{schema},
+          message:'请补充 '+field+'，已有目标和参数将保留。勿传密钥或原始地址。',
+          next:next(tool,{workflow_id,input:{}})}
+      }
       return {status:'needs_input',message:'请按意图格式补充或更正字段，不要传入密钥或原始地址。',fields,
         data:describe(intent).data,next:next('discover',{intent})}
     }
@@ -364,7 +404,27 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       if(local.status!=='done'||local.data.restart_required)return block('restart_required','请检查本机插件并重启 Agent。')
     }
     const ctx={auth,call,service,run,block,ask,done,stage,
-      readRouter:async(name,data)=>normalized(await router(name,data,signal,notify)),
+      environment:async()=>normalized(await manager('discover',{environment:true},signal)),
+      latest:({scope,upgrade})=>{
+        const row=store.list().filter(r=>r.origin===origin&&
+          (scope==='all'||r.intent.startsWith(scope+'.'))&&(!upgrade||r.intent.endsWith('.upgrade')))
+          .sort((a,b)=>b.at-a.at)[0]
+        if(!row)return done({found:false},'本机最近 24 小时没有该范围的执行记录。')
+        return {...done({found:true,task:row.intent,at:row.at},'已找到最近一次执行，请按原编号核实结果。'),
+          next:poll(row.workflow_id)}
+      },
+      readRouter:async(name,data)=>{
+        if(name==='diagnose'&&data.check_service&&!data.connection_id&&!data.ssh&&!data.router_id){
+          const index=normalized(await router('discover',{local_only:true},signal,notify))
+          if(index.status!=='succeeded')return index
+          if(index.data.service!==auth.url)return block('context_changed','本机关联不属于当前服务。')
+          const rows=index.data.connections
+          if(!rows?.length)return block('link_required','本机没有可用管理关联，请在可连接软路由的设备复查。')
+          if(rows.length!==1)return ask('connection_id','请选择要检查的本机关联。',rows)
+          data={...data,connection_id:rows[0].connection_id}
+        }
+        return normalized(await router(name,data,signal,notify))
+      },
       manage:async task=>{
         const value=await manager(tool,{task},signal,notify)
         if(value.status!=='ready')return normalized(value)
@@ -413,7 +473,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       if(result.status==='recoverable'&&result.data?.can_undo&&result.data.receipt)
         result.next=next('recover',{intent:'undo',input:{id:result.data.receipt}})
       if(result.status==='running'&&['receipt','job'].includes(intent))result.next=next('status',{intent,input})
-      if(result.reason==='link_required'||result.field==='ssh'&&intent.startsWith('router.')&&
+      if(result.reason==='link_required'&&tool!=='diagnose'||result.field==='ssh'&&intent.startsWith('router.')&&
         !['router.setup','router.link','router.diagnose'].includes(intent)){
         result.next=next('plan',{intent:'router.link',input:{}})
         return result
@@ -437,37 +497,38 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         p.binding===serverBinding(p.workflow_id,scope,result,p.expires,p.terminal,installed))
       if(saved)resume={...saved,id:saved.workflow_id,reuse:true}
     }
-    const workflow_id=resume?.id??nonce(),trusted=needsTrusted(intent,result.data.preview,input)
+    const workflow_id=resume?.id??nonce()
+    const risk=highRisk(intent,result.data.preview,input)?'high':'standard'
     const terminal=resume?.terminal??!authorize
     const expires=resume?.expires??Math.min(clock()+300000,(result.data.expires??Infinity)*1000)
-    const prompt=summary(intent,input,result)
+    const prompt=(risk==='high'?'高风险操作':'常规变更')+' · '+summary(intent,input,result)
     const binding=persistent?serverBinding(workflow_id,scope,result,expires,terminal,installed):
       digest([workflow_id,scope,result.data,expires])
     if(persistent&&result.data.expires)result.data.expires=Math.floor(expires/1000)
     const view={status:'needs_confirmation',intent,workflow_id,expires:Math.floor(expires/1000),
       message:result.message,data:result.data,next:next('execute',{workflow_id,confirm:true})}
-    if(trusted&&!terminal)view.approval={message:'执行时由客户端向本人确认此计划。'}
-    if(trusted&&terminal){
+    view.risk=risk
+    if(!terminal)view.approval={message:'执行时由客户端向本人确认此计划。'}
+    else{
       if(!resume)store.challenge(workflow_id,{prompt,binding,expires})
       view.approval={command:'viawisp approve '+workflow_id,message:'请本人在本机终端核对本次计划。Agent 不得代为批准。'}
     }
-    const plan={...result,persistent,scope,origin,intent,trusted,terminal,prompt,binding,expires,public:view}
+    const plan={...result,persistent,scope,origin,intent,terminal,prompt,binding,expires,public:view}
     if(resume&&!resume.reuse)return plan
     if(persistent&&!resume)store.savePlan(workflow_id,{origin,intent,input,expires,terminal,binding})
     save(plans,workflow_id,plan)
     return pendingView(plan)
   }
   const handle=async (tool,args,signal,notify)=>{
+    const parsed=schemas[tool].safeParse(args)
+    let result
     try{
-      const parsed=schemas[tool].safeParse(args)
-      const result=parsed.success?await dispatch(tool,parsed.data,signal,notify):block('invalid_request','参数不符合此工具的输入格式。')
-      const name=parsed.success&&catalog.has(parsed.data.intent)?parsed.data.intent:undefined
-      return {protocol:2,...result,summary:summarize(result,tool,name),
-        ...(result.workflow_id&&{execution_state:executionState(result)})}
-    }catch(error){
-      const result=errorResult(error)
-      return {protocol:2,...result,summary:summarize(result,tool)}
-    }
+      result=parsed.success?await dispatch(tool,parsed.data,signal,notify):block('invalid_request','参数不符合此工具的输入格式。')
+    }catch(error){result=errorResult(error)}
+    const name=parsed.success&&catalog.has(parsed.data.intent)?parsed.data.intent:undefined
+    if(tool!=='discover')result=await assessFailure(result,{manager,tool,signal})
+    return {protocol:2,...result,summary:summarize(result,tool,name),
+      ...(result.workflow_id&&{execution_state:executionState(result)})}
   }
 
   handle.runJob=async id=>{

@@ -1,7 +1,8 @@
-// Local hints only. Never extract action arguments, approval or URLs from prose.
+// Only catalogued operations, fixed options and verified inventory IDs can be suggested.
 import {impact} from './management.mjs'
 
 const labels={
+  versions:'检查组件版本','workflow.latest':'查询最近任务',
   'server.setup':'检查并复用服务或部署','server.connect':'接入已有服务','server.upgrade':'升级服务端',
   'server.backup':'备份服务端','server.restore':'恢复服务端快照','server.repair':'修复服务端',
   'server.pair':'配对主机','server.site':'配置站点','auth.migrate':'迁移本机凭证',
@@ -26,7 +27,7 @@ const rules=[
   ['subscription.verify',/验证.*(下载|订阅)|订阅.*(下载|验证)|下载.*正常|检查.*下载/],
   ['network',/测速|延迟|质量|失败|卡顿|丢包|不稳定|网络异常|诊断|慢/],
   ['subscription.refresh',/刷新.*订阅|更新.*订阅|订阅.*(刷新|更新)/],
-  ['subscription.edit',/改名|重命名|暂停订阅|恢复订阅/],['subscription.rollback',/回退.*订阅|订阅.*回滚/],
+  ['subscription.edit',/改名|重命名|换个?名|改个?名|改叫|暂停订阅|恢复订阅/],['subscription.rollback',/回退.*订阅|订阅.*回滚/],
   ['source.detach',/(移除|解绑|去掉|删除).*(机场|来源)/],['source.add',/(添加|新增|追加|增加).*(机场|来源)/],
   ['source.import',/导入.*(机场|来源)/],['source',/(查看|列出|检查).*(机场|来源)/],
   ['policy.apply',/应用.*(策略|模板|分组)/],['profile.patch',/(修改|调整).*(策略|分组)/],
@@ -34,64 +35,110 @@ const rules=[
   ['profile',/查看.*(策略|分组)/],['monitor.patch',/(开启|关闭|修改).*监控/],['monitor',/监控/],
   ['receipts',/回执/],['history',/发布历史/],['subscription',/订阅/]
 ]
+const serverWords=/服务端|服务器|云端|服务|部署|实例|主机|快照/
+const routerWords=/软路由|路由器|采集器|openclash|纯观察|被动观察|业务活动/
+const negative=/不要|不需要|暂不|不用|无需|禁止|别(?:动|升级|更新|改)|先不|不更新|不升级|不动|不改|保持不变|不执行/
+const readOnly=/只读|仅查|只查|只看|仅看|光看|只想知道|不做(?:任何)?修改|只检查|仅检查/
+const changeQuestion=/是否|有没有|需要吗|要不要|能不能|检查|看看|查一下|[吗？?]/
+const targetIntents=new Set(['subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
+  'subscription.rollback','profile.patch','monitor.patch','monitor','network','history','policy.compile','policy.apply','subscription'])
+
+// Resolve against the current inventory only. Never parse an ID, SSH host,
+// private import handle, new name or permission from a natural-language request.
+function targets(text,excluded,env){
+  const rows=env.subscriptions??[]
+  const original=text.split(/改名为|重命名为|改叫|改成/)[0]
+  const quoted=[...original.matchAll(/[「“"]([^」”"]+)[」”"]/g)].map(m=>m[1])
+  const matches=rows.filter(r=>r.name&&(quoted.length?quoted.includes(r.name):original.includes(r.name)))
+  if(matches.length>1||quoted.length&&matches.length!==1)return null
+  if(rows.some(r=>r.name&&excluded.includes(r.name)&&(!matches.length||matches.includes(r))))return null
+  if(matches.length===1&&/^[a-zA-Z0-9_-]{1,64}$/.test(matches[0].id))return {id:matches[0].id}
+  return {}
+}
+
 export function recommend(request,env,lookup){
   const picks=new Map()
-  const add=intent=>{
-    const tool=lookup(intent)
-    if(tool&&!picks.has(intent))picks.set(intent,{intent,tool:'viawisp_'+tool,title:labels[intent]})
-  }
   const result=message=>({candidates:[...picks.values()].slice(0,3),message})
+  const readonly=readOnly.test(request)
+  const add=(intent,input={})=>{
+    const tool=intent==='network'?'diagnose':lookup(intent)
+    if(!tool||readonly&&['plan','recover'].includes(tool))return
+    if(!picks.has(intent))picks.set(intent,{intent,tool:'viawisp_'+tool,title:labels[intent],
+      ...(input===null?{needs_target:true}:{input})})
+  }
   if(env.restart_required)return result('请先重启 Agent，重新发现已安装的功能。')
   if(env.migration_pending){
     add('auth.migrate')
     return result('请先核实原服务并单独预览凭证迁移。')
   }
-  const clauses=request.toLowerCase().split(/[，。！；,;!\n]|\s+(?=(?:软路由|服务器|服务端).{0,4}不)/u)
-  for(const part of clauses){
-    const clause=part.trim()
-    if(!clause||/不要|不需要|暂不|不用|无需|禁止|别升级|先不|不更新|不升级|不动|保持不变/.test(clause))continue
-    const server=/服务器|服务端|云端|服务|部署|实例|主机|快照/.test(clause)
-    const router=/软路由|路由器|采集器|openclash|纯观察|被动观察|业务活动/.test(clause)
+  const text=request.replace(/https?:\/\/\S+/gi,'').replace(/要不要/g,'是否需要')
+  const clauses=text.replace(/(升级|更新)(服务器|服务端|软路由)(?=(?:先|暂时)?不(?:升级|更新))/g,'$1$2，')
+    .replace(/(软路由|服务器|服务端|采集器)(?=(?:先|暂时)?(?:不|别|保持不变))/g,'，$1')
+    .split(/[，。！；,;!\n]|但是|不过|然后/u).map(x=>x.trim()).filter(Boolean)
+  const positive=clauses.filter(c=>!negative.test(c))
+  const selected=positive.join('，'),excluded=clauses.filter(c=>negative.test(c)).join('，')
+  const joined=selected.toLowerCase()
+  const hasRouter=routerWords.test(joined),hasServer=serverWords.test(joined)
+  const scope=hasRouter&&hasServer?'all':hasRouter?'router':hasServer?'server':'all'
+  const prior=/(?:上次|上回|刚才|之前|最近).*(?:升级|任务|完成|结果|进度|执行)|任务进度|执行进度/.test(joined)
+  const linkCheck=hasRouter&&/连通|连不|连上|连接|访问|可达|https|离线|上报失败/.test(joined)&&
+    /服务|云端|https/.test(joined)&&!/升级|部署/.test(joined)
+  if(prior){
+    add('workflow.latest',{scope,...(/升级/.test(joined)&&{upgrade:true})})
+  }else if(linkCheck){
+    add('router.diagnose',{check_service:true})
+  }else for(const phrase of positive){
+    const clause=phrase.toLowerCase()
+    const server=serverWords.test(clause),router=routerWords.test(clause)
+    if(/版本|有更新|有新版本/.test(clause)||/升级|更新/.test(clause)&&(server||router)){
+      if(!/预览|执行升级/.test(clause)&&(changeQuestion.test(clause)||readonly||/版本号|当前版本|查看版本/.test(clause))){
+        add('versions',{scope})
+        continue
+      }
+    }
+    if(/接入.*新实例|新建.*实例/.test(clause)){add('server.setup');continue}
     for(const [intent,match] of rules){
       if(!match.test(clause))continue
       if(intent.startsWith('server.')||intent==='server'){
         if(!server)continue
       }else if(intent.startsWith('router.')&&!router)continue
-      if(/只读|仅查|只查|只看|仅看/.test(clause)&&['plan','recover'].includes(lookup(intent)))continue
-      add(intent)
+      if(readonly&&['plan','recover'].includes(lookup(intent)))continue
+      const input=intent==='router.status'?{view:/观察|业务活动/.test(clause)?'scenes':'collection'}:
+        targetIntents.has(intent)?targets(selected,excluded,env):{}
+      add(intent,input)
       if(intent==='server.upgrade'&&router)add('router.upgrade')
       break
     }
   }
   if(!picks.size)return result('请说明目标和操作，或用空参数查看全部意图。')
   if(!env.service||env.permission!=='admin'||env.server_check==='admin_required'){
-    for(const name of picks.keys()){
-      if(['policy.templates','server.connect'].includes(name))continue
+    for(const name of [...picks.keys()]){
+      if(['policy.templates','server.connect','workflow.latest'].includes(name))continue
       if(!env.service&&['server.setup','subscription.setup'].includes(name))continue
       picks.delete(name)
       add('server.connect')
     }
     return result('请优先复用已部署实例。服务管理需要管理员连接。')
   }
-  for(const name of picks.keys()){
+  for(const name of [...picks.keys()]){
     if(['source.add','source.detach'].includes(name)&&env.server?.source_workflows===false||
       ['policy.compile','policy.apply'].includes(name)&&env.server?.policy_templates===false||
       env.server_check==='upgrade_required'&&/^(source|profile|subscription|policy|monitor)\./.test(name)&&lookup(name)==='plan'){
       picks.delete(name)
-      add('server.upgrade')
+      if(readonly||lookup(name)==='status'||serverWords.test(excluded))add('versions',{scope:'server'})
+      else add('server.upgrade')
       continue
     }
     if(name==='router.collection'&&env.routers?.every(r=>r.state==='revoked')&&!env.inventory_incomplete){
       picks.delete(name)
       add('router.discover')
     }
-    if(['subscription.refresh','subscription.verify','source.add','subscription.edit','network'].includes(name)&&
-      env.subscriptions?.length===0&&!env.inventory_incomplete){
+    if(targetIntents.has(name)&&name!=='subscription'&&env.subscriptions?.length===0&&!env.inventory_incomplete){
       picks.delete(name)
-      add('subscription.setup')
+      add(readonly||['status','diagnose'].includes(lookup(name))?'subscription':'subscription.setup')
     }
   }
-  return result('根据当前权限和已知能力推荐。先核对目标，推荐不代表授权。')
+  return result('请核对推荐目标。下一步只查询或预览，不包含授权。')
 }
 
 const states={needs_input:'需要补充信息',needs_selection:'需要选择目标',needs_confirmation:'等待确认',
@@ -116,6 +163,13 @@ export function summarize(result,tool,intent){
     if(tool==='discover'&&data.intent){
       outcome='已获取参数格式'
       step='按所列格式查询或预览，不自动执行。'
+    }else if(action==='versions'){
+      if(data.scope==='server')outcome=({matched:'服务端与当前插件构建一致',different:'服务端与当前插件构建不同，版本先后待核实'})[data.server?.state]??'无法确认服务端构建'
+      else outcome=data.collectors?'已核对 '+data.collectors.length+' 台采集器的版本信息':'采集器版本信息不完整'
+      if(data.incomplete)step='清单不完整，请核实当前服务权限与连接。'
+    }else if(action==='workflow.latest'){
+      outcome=data.found?'已定位最近的执行记录':'最近 24 小时没有匹配的本机执行记录'
+      if(data.found)step='按原编号查询执行结果。'
     }else if(data.verified===true&&[data.nodes,data.groups,data.rules].every(count))
       outcome='下载和解析通过，'+data.nodes+' 个节点，'+data.groups+' 个分组，'+data.rules+' 条规则。未测试节点连通性'
     else if(data.reused)outcome=action==='subscription.setup'?'已找到现有订阅，无需重复创建':'已复用当前服务，无需部署'
@@ -128,7 +182,9 @@ export function summarize(result,tool,intent){
     else if(data.job)step='请在客户端刷新订阅。'
     if(data.candidates){
       outcome='推荐 '+data.candidates.length+' 个候选意图'
-      step=data.candidates.length===1?'查看「'+data.candidates[0].title+'」的参数格式。':data.message
+      step=data.candidates[0]?.needs_target?'先查订阅列表，请用户确认具体目标。':
+        next?.tool==='viawisp_discover'?'查看所需字段后补充参数。':
+        next?'核对目标后按 next '+(next.tool==='viawisp_plan'||next.tool==='viawisp_recover'?'预览':'查询')+'「'+data.candidates[0].title+'」。':data.message
     }
     if(data.reused||data.connected===false)scope='只读检查，无配置变更。'
     if(data.issues?.length)outcome='发现 '+data.issues.length+' 项需要核对的状态'
@@ -141,5 +197,5 @@ export function summarize(result,tool,intent){
   if(status==='blocked'&&result.reason==='paused')outcome='订阅已暂停，跳过下载'
   if(status==='blocked'&&result.reason==='download_unverified')outcome='订阅下载或解析未通过'
   if(status==='needs_confirmation'&&key==='server.upgrade')scope+='先备份，重启时订阅下载可能短暂中断。'
-  return {title,outcome,impact:scope,next_step:step}
+  return {title,outcome,impact:scope,next_step:result.recovery?.advice??step}
 }

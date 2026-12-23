@@ -2,11 +2,16 @@
 
 ## 意图工作流
 
-默认本机协议为 2。六个工具按单步意图工作。不要传旧版 goal、task、revision。先用 discover 指定 intent 取该项输入格式，避免把所有工具定义加载进上下文。示例均使用虚构目标。
+默认本机协议为 2。六个工具按单步意图工作。不要传旧版 goal、task、revision。需要查格式时用 discover 指定 intent，避免把所有工具定义加载进上下文。示例均使用虚构目标。
 
-支持 request 时，先把用户目标简化为不含地址、凭证、私密编号的短句。例如 `viawisp_discover({"request":"升级服务端，软路由不用升级"})`。插件按关键词、权限和已知服务能力筛出最多三项 candidates。只有一个匹配时，next 只指向参数说明。request 和 intent 分开传。local_only 跳过云端检查，不能据此判定云端功能缺失。多项或没有匹配时按原需求核对，不擅自扩大操作范围。
+支持 request 时，先把用户目标简化为不含地址、凭证、私密编号的短句。例如 `viawisp_discover({"request":"升级服务端，软路由不用升级"})`。插件按关键词、权限和已知服务能力筛出最多三项 candidates。只有一个匹配时，核对原话、范围和自动识别的目标后按 next 查询或预览。needs_target 时先查询订阅列表并核实目标，禁止猜测。request 和 intent 分开传。local_only 跳过云端检查，不能据此判定云端功能缺失。多项或没有匹配时按原需求核对，不擅自扩大操作范围。
 
 结果中的 summary 提供 title、outcome、impact 和 next_step，供向用户说明进度。流程控制使用 status、reason、approval 和 next。授权前仍须展示实际预览的目标、差异与风险。遇到中断或未核实的结果禁止重发。
+
+- 查询版本用 `viawisp_status({"intent":"versions","input":{"scope":"server"}})`。scope 可选 server、router、all。构建不同无法推断版本先后。查最近一次服务端升级用 `viawisp_status({"intent":"workflow.latest","input":{"scope":"server","upgrade":true}})`，只定位当前实例、本机最近 24 小时内的记录。found=true 之后仍需按 next 查询实际结果。
+- 缺参数时按 field 和 data.schema 补充到 next.arguments.input。保留 workflow_id，不重新拼装原计划。多个候选需先澄清。检查服务连通性时 router.diagnose 的 check_service=true 只可使用已关联设备，唯一关联可以省略 connection_id。
+- 默认本机协议 2 对 standard 和 high 风险的写操作都要求本人单次批准。客户端模式的 execute 会请求本人确认。终端模式须由本人执行 approval.command，拒绝、过期或目标变化后不可执行原预览。普通配置的预览依赖原 MCP 进程。不可把风险等级或模型传入的 confirm 当成授权。
+- recovery.read_only 表示仅对故障做只读检查。evidence 记录核对结果，incomplete=true 表示检查未完成。下载未通过时核对暂停、绑定和来源，再查历史。回执丢失时按原编号复查，不能把只读检查本身当成执行成功。实例身份异常时停止变更。即使建议恢复，也要单独预览并获得本人批准。
 
 | 目的 | 工具与参数 |
 |---|---|

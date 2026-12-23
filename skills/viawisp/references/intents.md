@@ -12,13 +12,13 @@
 
 ## viawisp_discover
 
-起点。request 传简短目标推荐意图，勿传地址或凭证。空参数发现服务和全部意图。传 intent 只查该项格式。
+起点。request 传简短目标推荐意图，勿传地址或凭证。按 next 查询、预览或补充字段，多个候选先核对。空参数发现服务和全部意图。传 intent 只查该项格式。
 
 参数 `intent? string, local_only? boolean, request? string`
 
 ## viawisp_status
 
-只读。按 workflow_id 查阶段、备份及验收，超时继续查询原编号。subscription.verify 下载并解析订阅。空参数列出本机近期任务和有效服务计划。
+只读。versions 查版本，workflow.latest 按范围查最近任务。按 workflow_id 查阶段、备份及验收，超时继续查询原编号。subscription.verify 下载并解析订阅。空参数列出本机近期任务和有效服务计划。
 
 参数 `intent? string, input? object, workflow_id? string`
 
@@ -41,6 +41,8 @@
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string` |
 | `subscription.verify` | `id? string, subscription_name? string` |
+| `versions` | `scope? server / router / all` |
+| `workflow.latest` | `scope? server / router / all, upgrade? boolean` |
 
 ## viawisp_diagnose
 
@@ -66,6 +68,8 @@
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string` |
 | `subscription.verify` | `id? string, subscription_name? string` |
+| `versions` | `scope? server / router / all` |
+| `workflow.latest` | `scope? server / router / all, upgrade? boolean` |
 
 ## viawisp_plan
 

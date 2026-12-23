@@ -19,9 +19,9 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 ## 本机工作流
 
-1. 支持 request 时，先用 `viawisp_discover({"request":"验证订阅下载"})` 传简短目标，保留用户排除项，去掉链接、凭证和私密编号。按 candidates 和原话核对范围。推荐不会授权操作。无匹配或需要完整环境时用 `viawisp_discover({})`。只查格式时传 `{"intent":"server.upgrade"}`。按需查[自动生成的参数表](references/intents.md)和[示例](references/management.md#意图工作流)。指定名称或 ID 必须原样传入。未指定时可省略唯一目标，有歧义请用户选择。
-2. 查询用 viawisp_status。故障用 viawisp_diagnose 的 network，分开报告 diagnosis 中的证据、待核实原因和建议。缺测不等于失败。服务器测量不能代表家庭延迟，网络连通不能证明播放画质。管理电脑无需常驻，不擅自开启测速、监控或切换。
+1. 支持 request 时，先用 `viawisp_discover({"request":"验证订阅下载"})` 传简短目标，保留用户排除项，去掉链接、凭证和私密编号。按 candidates 和原话核对范围。唯一匹配按 next 查询或预览。needs_target 时先确认目标。推荐不会授权操作。无匹配或需要完整环境时用 `viawisp_discover({})`。只查格式时传 `{"intent":"server.upgrade"}`。按需查[自动生成的参数表](references/intents.md)和[示例](references/management.md#意图工作流)。指定名称或 ID 必须原样传入。未指定时可省略唯一目标，有歧义请用户选择。
+2. 查询用 viawisp_status。只查更新用 versions，查上次任务用 workflow.latest，再按原编号查结果。故障用 viawisp_diagnose 的 network，分开报告 diagnosis 中的证据、待核实原因和建议。缺测不等于失败。服务器测量不能代表家庭延迟，网络连通不能证明播放画质。管理电脑无需常驻，不擅自开启测速、监控或切换。
 3. 修改用 viawisp_plan，恢复用 viawisp_recover。从接入到创建新订阅用 subscription.setup，跟随 next。单独部署用 server.setup 优先复用，server.connect 接入。server.upgrade 只升级服务端。软路由另行授权。机场链接由用户本人执行 `viawisp import-source` 私密输入，只接收一次性编号。source.add 追加，source.detach 解绑。分组模板先查 policy.templates，按需 policy.compile 只读验证，再预览 policy.apply。
-4. needs_input 或 needs_selection 按字段提问，将答案填入 next.arguments.input。needs_confirmation 说明目标、差异、中断、数据损失、备份及证书协议。普通任务获明确同意后原样传 next.arguments 到 viawisp_execute。有 approval 时须由本人在客户端确认或执行显示的终端命令，禁止代批。拒绝即停止。
+4. needs_input 或 needs_selection 按字段提问，将答案填入 next.arguments.input。needs_confirmation 说明目标、差异、中断、数据损失、备份及证书协议。默认协议 2 每个写操作都须本人批准，confirm=true 不能代批。客户端模式按 next 调用 execute 触发本人弹窗。终端模式让本人执行 approval.command，保留当前进程，授权后按原编号继续。拒绝即停止。
 5. 软路由升级（router.upgrade）可在同一台管理电脑重启 MCP 后按原 workflow_id 查回，缺失编号用空参数 status 查看 pending。只在原有效期内复用授权。重新预检时核对设备、程序、旧观察标记与配置，变化时停止。过期编号不能批准，其他软路由操作不继承这项能力。服务维护提交后，running 或超时用 viawisp_status 按原 workflow_id 查询。MCP 重启也先查原编号，丢失编号用空参数查 pending 和 workflows。authorized=true 表示本人已批准原计划，按 next 继续。换设备用 receipts 查配置回执。
-6. 按 summary 报告结果、影响和下一步，并保留 message 中的风险和具体要求。只有 succeeded 表示当前步骤完成，仍有 next 时分别预览、授权。遇到 blocked、failed、recoverable 先查[恢复指引](references/management.md#服务任务与验收)，禁止自动重放。区分保存、发布和终端刷新。单独验证下载用 subscription.verify。
+6. 按 summary 报告结果、影响和下一步，并保留 message 中的风险和具体要求。只有 succeeded 表示当前步骤完成，仍有 next 时分别预览、授权。遇到 blocked、failed、recoverable 先看 recovery.evidence 与 advice，检查不完整时说明未知，按需查[恢复指引](references/management.md#服务任务与验收)，禁止自动重放。区分保存、发布和终端刷新。单独验证下载用 subscription.verify。

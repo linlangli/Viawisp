@@ -103,3 +103,17 @@ test('templates require verified bindings and separate trusted approval, reject 
   assert.equal((await approved('execute',accepted.next.arguments)).status,'succeeded')
   assert.deepEqual(writes,[{action:'policy.apply',id:'daily',values:{groups:input.groups}}])
 })
+
+
+test('unmodified scenario prompts recommend the expected first intent without executing anything',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'viawisp-discovery-'))
+  t.after(()=>rmSync(dir,{recursive:true,force:true}))
+  const writes=[]
+  for(const [key,request,script] of scenarios){
+    const flow=sandbox(key,dir,writes)
+    const result=await flow('discover',{request})
+    assert.equal(result.data.candidates[0]?.intent,key==='recommend'?'server.upgrade':script[0].arguments.intent,key)
+    assert.notEqual(result.next?.tool,'viawisp_execute')
+  }
+  assert.equal(writes.length,0)
+})
