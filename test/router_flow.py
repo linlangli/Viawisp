@@ -206,6 +206,10 @@ try {
     assert.equal(skipped.transition.state,'completed')
     assert.equal(skipped.next,undefined)
     assert.deepEqual(skipped.data.sequence.skipped,['subscription.refresh'])
+    const simple=input=>invoke('plan',{input})
+    const safe=await simple({request:'先检查订阅，有问题再刷新'})
+    assert.equal(safe.progress.state,'completed_with_skips')
+    assert.equal(safe.next,undefined)
     const refusal=await workflow.callTool({name:'viawisp_discover',arguments:{request:'清理失效机场，不要重新发布'}})
     assert.equal(refusal.structuredContent.result.reason,'constraint_conflict')
     assert.equal(refusal.structuredContent.result.next,undefined)
@@ -213,6 +217,21 @@ try {
     assert.equal(network.data.diagnosis.read_only,true)
     assert.equal(network.data.diagnosis.probe_started,false)
     if(process.env.TEST_TEMPLATE){
+      const pick=await simple({request:'给订阅加个机场，然后重新发布并验证下载'})
+      assert.equal(pick.field,'addition')
+      const extra=pick.choices.findIndex(c=>c.addition.source_id==='extra')
+      assert.ok(extra>=0)
+      const append=await simple({session_id:pick.session_id,choice:extra+1})
+      assert.equal(append.status,'needs_confirmation')
+      assert.equal(append.data.preview.source_id,'extra')
+      assert.deepEqual(append.progress.steps.map(i=>i.state),['needs_confirmation','included','pending'])
+      const guided=await simple({request:'只编译订阅的 Ai 组，不保存'})
+      const privacy=guided.choices.findIndex(c=>c.preset==='privacy')
+      assert.ok(privacy>=0)
+      const areas=await simple({session_id:guided.session_id,choice:privacy+1})
+      const read=await simple({session_id:areas.session_id,answer:'日本和新加坡'})
+      assert.equal(read.data.preview.compilation.validation,'offline_mihomo_groups')
+      assert.equal(read.approval,undefined)
       const start=await invoke('status',{intent:'policy.compile',input:{id:item.id}})
       assert.equal(start.field,'group')
       const select=async (question,find)=>{
@@ -551,6 +570,7 @@ def check(folder):
     for file in ("workflow.mjs", "workflow-server.mjs", "workflow-state.mjs", "workflow-worker.mjs",
                  "workflow-jobs.mjs", "workflow-checks.mjs", "workflow-business.mjs",
                  "workflow-form.mjs", "workflow-output.mjs", "workflow-drafts.mjs", "workflow-policy.mjs",
+                 "workflow-simple.mjs", "workflow-progress.mjs", "workflow-phrases.mjs",
                  "workflow-diff.mjs", "workflow-context.mjs", "workflow-language.mjs", "workflow-rules.mjs"):
         assert (package / "agent" / file).exists()
     assert (package / "agent/tasks.mjs").exists()
@@ -586,6 +606,7 @@ def check(folder):
             db.execute("INSERT INTO profiles VALUES(?,?,?)", ("test",profile.model_dump_json(exclude_none=True),0))
             db.execute("INSERT INTO sources VALUES(?,?,?)", ("demo","demo",store.cipher.encrypt(b"https://example.test/never")))
             db.execute("INSERT INTO sources VALUES(?,?,?)", ("missing","missing",store.cipher.encrypt(b"https://example.test/missing")))
+            db.execute("INSERT INTO sources VALUES(?,?,?)", ("extra","extra",store.cipher.encrypt(b"https://example.test/extra")))
             summary["sources"] = [dict(name="demo", state="online", candidates=2),
                                   dict(name="missing", state="missing", candidates=0)]
         db.execute("INSERT INTO bindings(sid,pid) VALUES(?,?)", (sid, "test"))

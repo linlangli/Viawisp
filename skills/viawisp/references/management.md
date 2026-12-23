@@ -1,5 +1,14 @@
 # 统一管理任务
 
+## 简易向导
+
+默认本机协议 2 的 viawisp_plan 说明含「简易向导」时，可以省略 intent。示例中的编号要换成本轮实际返回的值。
+
+1. 调用 `viawisp_plan({"input":{"request":"给日常加个机场，然后重新发布并验证下载"}})`。传完整目标和限制，最多 300 字，不含链接、主机凭证或私密编号。只需推荐入口时用 discover。
+2. 有 session_id 时，展示本轮 choices，按用户回答调用 `viawisp_plan({"input":{"session_id":"本轮编号","choice":2}})`。非选择题只补 answer，如 `{"input":{"session_id":"本轮编号","answer":"日本和新加坡"}}`。回答只适用于当前进程和原实例的该问题，五分钟内有效。切勿用旧编号回答新问题。没有 session_id 时按原 next 补字段。
+3. 新来源先提供简称，再由本人执行 `viawisp import-source`，将一次性编号填入本轮 answer。向导按单一来源预览追加并发布。等待本人批准后按原 next 执行。只有 viawisp_execute 可以提交。拒绝后停止。
+4. workflow.run 按 progress.steps 核对整项任务。included 表示计划合并，merged 表示合并操作已完成。invalid_content 表示下载检查已确认失败并进入条件分支。finished 统计已处理步骤，skipped 单列。继续按 next 核对下载。partial、unverified、stopped 都不能宣告全部完成。遇到 incomplete_request、unsupported_condition 或目标不清时，请用户澄清，勿自行删减条件。
+
 ## 意图工作流
 
 默认本机协议为 2。六个工具按单步意图工作。不要传旧版 goal、task、revision。需要查格式时用 discover 指定 intent，避免把所有工具定义加载进上下文。示例均使用虚构目标。
@@ -110,10 +119,11 @@
 |---|---|
 | 升级后验证下载 | `viawisp_plan({"intent":"workflow.run","input":{"subscription_name":"日常","steps":["server.upgrade","subscription.verify"]}})` |
 | 核对失效来源、重新发布、验证 | `viawisp_plan({"intent":"workflow.run","input":{"id":"daily","steps":["source.cleanup","subscription.refresh","subscription.verify"]}})` |
+| 追加来源、重新发布、验证 | `viawisp_plan({"intent":"workflow.run","input":{"id":"daily","steps":["source.add","subscription.refresh","subscription.verify"]}})` |
 | 逐步配置已有分组 | `viawisp_plan({"intent":"policy.wizard","input":{"id":"daily"}})` |
 | 新增优选分组 | `viawisp_plan({"intent":"policy.wizard","input":{"id":"daily","group":"办公","create":true,"preset":"privacy","regions":"keep"}})` |
 
-- steps 最多五步。升级只放在首步，刷新和清理各限一次。data.sequence 标明当前步骤、剩余任务和是否合并刷新。每步完成按 next 原样传递目标和 anchor，不能自行换目标。running 只查原任务。停止或失败时之前完成的步骤保留，不批量回退。服务升级仍会验收全部订阅。
+- steps 最多五步。升级或追加来源只放在首步，刷新和清理各限一次。追加和清理分开操作。data.sequence 标明当前步骤、剩余任务和是否合并刷新。每步完成按 next 原样传递目标和 anchor，不能自行换目标。running 只查原任务。停止或失败时之前完成的步骤保留，不批量回退。服务升级仍会验收全部订阅。
 - source.cleanup 只把上次发布中拉取失败、无可用缓存且候选数为零的来源列作候选。无法对应来源或没有其他确认在线的来源时不解绑。存在多个候选时按 source_id 选择一个。解绑会重新发布，merged=true 表示已包含紧随的刷新。没有候选时跳过清理，仍按用户要求执行后续步骤。
 - 单组优先使用向导。只编译使用 viawisp_status 的 policy.compile，省略 groups。修改使用 viawisp_plan 的 policy.wizard。两者均按 group、preset、regions 逐步收集缺少的字段。basic 使用客户端自动测速，performance 使用现有综合优选，privacy 使用现有 AI 优选。regions 用 keep 保留，或传两位大写地区代码数组，影响此策略全部 AI 来源组。只读分支到离线编译为止，修改分支还会核对应用预览并要求授权。多个组同时调整可直接使用 groups 传给 policy.compile 和 policy.apply。
 - 例如只检查「日常」的 Ai 组并允许日本，传 `{"intent":"policy.compile","input":{"subscription_name":"日常","group":"Ai","preset":"privacy","regions":["JP"]}}`。禁止把模板名自动拼入 include。引用和域名列表省略时保持不变，空列表表示清空。引用只能指向真实分组、同批新增分组或 DIRECT、REJECT。出现 unknown_group_reference 时按编号选择保留整组原有引用或替换指定错误项，仍然使用原工具和原编号。自引用和循环引用会被拒绝。
@@ -132,7 +142,7 @@
 
 - 普通字符串步骤在前一步完成或无需变更时继续。success 要求前置操作成功，前一步被跳过时会跳过该分支及其后续步骤。needed 仅用于首步服务升级，未知构建时停止。构建不同只允许进入预检和预览。
 - failure 仅可紧随 subscription.verify 触发 subscription.refresh。明确返回 404、410 或已下载内容无法通过 YAML 配置检查时才预览。验证通过则跳过该分支及后续步骤。写入前再次核对，条件变化时停止。超时、认证错误、未知回执、发布失败和拒绝授权均不能触发此分支。
-- 写操作可在 input.forbid 中列出禁止的副作用。restart 禁止重启或短暂中断，publish 禁止重发或替换内容，router 保护软路由及其登记和家庭排序，server 禁止修改服务端部署，write 禁止写入。约束仅适用于当前请求及其流程，不会成为全局设置。预览显示移除登记等间接影响时也会检查。
+- 写操作可在 input.forbid 中列出禁止的副作用。restart 禁止重启或短暂中断，publish 禁止重发或替换内容，router 保护软路由及其登记和家庭排序，server 禁止修改服务端部署，write 禁止写入。other_subscriptions 会拦截预览中明确影响其他订阅的变更。约束仅适用于当前请求及其流程，不会成为全局设置。预览显示移除登记等间接影响时也会检查。
 - 例如 `viawisp_plan({"intent":"workflow.run","input":{"id":"daily","steps":["subscription.verify",{"step":"subscription.refresh","when":"failure"}],"forbid":["router"]}})`。以 data.sequence.condition、skipped 和 message 为准，向用户说明已跳过的操作。
 - transition 描述当前状态。awaiting_input 和 awaiting_selection 按提示澄清，awaiting_approval 必须按当前授权方式确认。polling 只查原编号，continuing 按 next 进入下一步，review 仅进行指示的核对或独立恢复预览。completed 表示该流程完成，stopped 表示停止。terminal=true 时不要继续该流程。
 - 续接步骤须照抄 next.arguments，保留 anchor、订阅、条件、限制和顺序。只读步骤产生的续接引用在当前进程保留五分钟。写步骤的后续入口仅在原任务核验成功后开放，有效期随本机任务记录。transition_used 时查询原任务，禁止重建写操作。恢复或重试仍须遵守原要求并单独授权。

@@ -17,6 +17,8 @@ import {businessFlow,compileInput,policyWizard,selectSubscription,subscriptionCh
 import {limits,conflict,transition} from './workflow-rules.mjs'
 import {expandAnswer,fillForm,hasForm,optionsFor} from './workflow-form.mjs'
 import {responseViews} from './workflow-output.mjs'
+import {startSteps,markSteps,completeSteps,presentProgress,progressFor} from './workflow-progress.mjs'
+import {simpleWizard} from './workflow-simple.mjs'
 import {rememberDraft,restoreDraft,resumeStep,selectionKey,targetKey} from './workflow-drafts.mjs'
 
 const catalog=new Map()
@@ -108,7 +110,8 @@ const tools={
     '起点。request 传简短目标，勿传地址或凭证。重名时直接展示 choices，等用户选择后按 next 传 input.choice，勿猜目标。空参数发现环境和意图。传 intent 查格式。'],
   status:[operation,'只读。policy.compile 省略 groups 即进入只读向导，按编号选分组和模板，模板标题不能当作引用。versions 查版本，workflow.latest 查最近任务。按 workflow_id 查阶段、备份及验收。subscription.verify 验证下载。空参数列出任务和草稿。详情按 more 调用 workflow.detail。'],
   diagnose:[operation,'只读诊断。network 按 input.subscription_name 查询已有采集，不启动探测。同名按 workflow_id 和编号继续。'],
-  plan:[operation,'按 next 预览，选择时只填 input.choice（从 1 开始）。workflow.resume 恢复草稿并重新预览。workflow.run 按 steps、when 逐步升级、验证、清理或刷新，保留 forbid。policy.wizard 配置分组。subscription.setup 接入发布。server.setup 优先复用，server.upgrade 仅升级服务端，router.upgrade 单独预览。'],
+  plan:[{...operation,input:input.describe('简易向导用 {"request":"完整目标"} 或 {"session_id":"原编号","choice":1}，非选择题用 answer。高级模式按 intent 填字段。')},
+    '简易向导只传 input.request，保留条件，不传地址或凭证。按 next 补 choice 或 answer。仅查询和预览。高级模式用 intent，workflow.run 核对 progress，workflow.resume 恢复草稿。policy.wizard 配置分组。subscription.setup 接入发布。server.setup 优先复用，server.upgrade 仅升级服务端，router.upgrade 单独预览。'],
   recover:[operation,'预览恢复。undo 用回执，subscription.rollback 用版本，server.restore 用快照。'],
   execute:[{workflow_id:key,confirm:z.literal(true)},'只执行已授权计划。服务维护提交到后台，running 时按 next 查询原任务。超时用 status 查原编号，禁止重发。']
 }
@@ -206,13 +209,13 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
   const plans=new Map(), questions=new Map(), active=new Set(), reports=new Map()
   const targets=bindings(clock)
   const views=responseViews(clock)
-  function bindFollow(follow,origin,parent,item){
+  function bindFollow(follow,origin,parent,item,ledger){
     if(follow.intent!=='workflow.run')return follow
     const {id,steps,forbid}=follow.input
     const key=parent??nonce()
     const anchor=key+digest([origin,id,steps,forbid,key]).slice(0,32)
     const input={...follow.input,anchor}
-    if(!parent&&!rememberDraft(store,key,origin,follow.intent,input,'continuation',item))throw Error('invalid_transition')
+    if(!parent&&!rememberDraft(store,key,origin,follow.intent,input,'continuation',item,undefined,undefined,ledger))throw Error('invalid_transition')
     return {...follow,input}
   }
   function checkFollow(origin,{id,steps,forbid,anchor}){
@@ -345,12 +348,13 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
           else delete result.next
         }
       }
-      return result
+      return row.ledger?{...result,ledger:row.ledger}:result
     }
     function finish(row,result){
       if(row.step&&result.status==='succeeded'){
         const r=result.data
         if(r?.action!==row.step||r.receipt!==row.receipt||r.state!=='done'||row.subject&&r.subscription!==row.subject||
+          row.step==='source.add'&&!r.job||
           row.step==='subscription.create'&&!(typeof r.subscription==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(r.subscription)))
           result={status:'recoverable',reason:'unverified',message:'未核实本步骤的回执和目标，按原编号复查。'}
       }
@@ -375,8 +379,12 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       return targets.record(completed,origin,auth,saved?.kind,saved?.target)
     }
     if(tool==='status'&&Object.keys(args).length===0){
-      const rows=store.list().filter(r=>r.origin===origin).slice(0,30).map(({origin,job,check,follow,...r})=>{
+      const rows=store.list().filter(r=>r.origin===origin).slice(0,30).map(({origin,job,check,follow,ledger,...r})=>{
         if(r.status==='running'&&r.stage&&clock()-r.heartbeat>60000)r.status='recoverable'
+        if(ledger){
+          const {state,finished,total,skipped}=progressFor(ledger,r.status)
+          r.progress={state,finished,total,skipped}
+        }
         return r
       })
       const pending=store.pending().filter(p=>p.origin===origin).slice(0,30).map(({workflow_id,intent,expires})=>
@@ -435,13 +443,13 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         if(plan.draft&&!store.takeDraft(id))return block('expired','草稿已被处理，请查询原任务。')
         if(plan.persistent&&!store.take(id))return block('expired','该计划已被处理。')
         if(!plan.terminal&&await authorize(plan.prompt,signal)!==true)
-          return block('declined','未获批准，计划已取消。')
+          return {...block('declined','未获批准，计划已取消。'),ledger:plan.ledger}
         const current=await manager('discover',{environment:true,local_only:true},signal)
         if(current.status!=='done'||current.data.restart_required||plan.expires<=clock()||signal?.aborted||
           digestAuth(await call('auth status'))!==origin)return block('expired','授权、实例或插件已变化，请重新预览。')
         if(plan.anchor&&!store.advance(plan.anchor,id))
           return block('transition_used','此步骤已提交，请查询原任务。')
-        const row={workflow_id:id,intent:plan.intent,origin,at:clock(),status:'running',receipt:plan.receipt,report:plan.report.manifest}
+        const row={workflow_id:id,intent:plan.intent,origin,at:clock(),status:'running',receipt:plan.receipt,report:plan.report.manifest,ledger:plan.ledger}
         save(reports,id,{...plan.report,expires:clock()+900000,origin,kind:plan.kind,target:plan.target})
         if(plan.intent==='subscription.setup')row.step=plan.data.action
         if(['workflow.run','policy.wizard'].includes(plan.intent)&&plan.receipt){
@@ -518,7 +526,8 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     const entry=catalog.get(intent)
     if(!entry||!(entry.tool===tool||tool==='diagnose'&&diagnosticAlias(intent,entry)))
       return block('wrong_intent','请按 discover 列表选择对应工具和意图。')
-    const question=result=>issueQuestion(tool,intent,input,origin,result,item)
+    let ledger
+    const question=result=>issueQuestion(tool,intent,input,origin,ledger?{...result,ledger}:result,item)
     if(hasForm(intent)&&(input.values===undefined||questionGuard)&&auth.admin&&!auth.v1&&!auth.migration_pending&&
       entry.schema.partial().safeParse(input).success){
       if(input.context_id){
@@ -576,9 +585,14 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         const invalid=checkFollow(origin,input)
         if(invalid)return invalid
       }
+      if(intent==='workflow.run'){
+        const parent=input.anchor?.slice(0,32)
+        const previous=parent&&(store.draft(parent)?.ledger??completeSteps(store.get(parent)?.ledger))
+        ledger=startSteps(input.steps,previous)
+      }
       const target=await selectSubscription(call,input,ask,block)
       if(target.field)return question(target)
-      if(target.status==='blocked')return target
+      if(target.status==='blocked')return {...target,ledger}
       item=target
       if(input.anchor){
         const expected=store.draft(input.anchor.slice(0,32))?.target
@@ -598,7 +612,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       }
       // Re-evaluate a download failure before reusing a cached refresh preview.
       const conditional=intent==='workflow.run'&&input.steps[1]?.when==='failure'
-      const cached=!resume&&!restored&&!conditional&&!questionGuard&&existing(scope)
+      const cached=!resume&&!restored&&!conditional&&!input.region_only&&!questionGuard&&existing(scope)
       if(cached)return cached
       const local=await manager('discover',{environment:true,local_only:true},signal)
       installed=local.data?.installed
@@ -669,6 +683,10 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       }}
     const {forbid,...params}=input
     const result=await entry.handler(ctx,intent==='workflow.run'?input:params)
+    if(ledger){
+      if(result.data?.sequence)markSteps(ledger,result.data.sequence,result.data.skipped)
+      result.ledger=ledger
+    }
     if(!result.apply){
       result.intent=intent
       if(result.field==='domain'&&intent.startsWith('router.')){
@@ -686,10 +704,18 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       if(result.field && tool==='diagnose')result.next=next('diagnose',{intent,input})
       if(result.field&&(tool!=='diagnose'||intent==='policy.compile'))return question(result)
       if(intent==='workflow.run'&&result.status==='succeeded'){
-        if(input.anchor&&!store.advance(input.anchor,nonce()))
+        const child=input.anchor&&nonce()
+        if(child&&!store.advance(input.anchor,child))
           return block('transition_used','此步骤已处理，请查询原任务。')
         if(result.next?.arguments.intent==='workflow.run')
-          result.next.arguments=bindFollow(result.next.arguments,origin,undefined,item)
+          result.next.arguments=bindFollow(result.next.arguments,origin,undefined,item,completeSteps(ledger))
+        // Retain the checked outcome, not the response or any downloaded data.
+        // Polling the parent after a restart can now find a read-only final step.
+        if(child){
+          store.start({workflow_id:child,intent,origin,at:clock(),status:'succeeded',subject:item.id,
+            ledger,follow:result.next?.arguments})
+          result.workflow_id=child
+        }
       }
       const recorded=targets.record(result,origin,auth,contextKind(intent,entry.schema,input),input)
       return tool==='status'||tool==='diagnose'?views.present(recorded,intent,origin):recorded
@@ -720,6 +746,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     if(persistent&&result.data.expires)result.data.expires=Math.floor(expires/1000)
     const view={status:'needs_confirmation',intent,workflow_id,expires:Math.floor(expires/1000),
       message:result.message,data:result.data,next:next('execute',{workflow_id,confirm:true})}
+    if(ledger)view.ledger=ledger
     view.risk=risk
     if(form)view.completion=form.completion
     view.diff=reportResult(report,view)
@@ -749,14 +776,18 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     const parsed=schemas[tool].safeParse(args)
     let result
     try{
-      result=parsed.success?await dispatch(tool,parsed.data,signal,notify):block('invalid_request','参数不符合此工具的输入格式。')
+      if(parsed.success&&tool==='plan'&&parsed.data.input&&!parsed.data.intent&&!parsed.data.workflow_id){
+        result=await wizard(parsed.data.input,signal,notify)
+        if(result.protocol===2)return result
+      }else result=parsed.success?await dispatch(tool,parsed.data,signal,notify):block('invalid_request','参数不符合此工具的输入格式。')
     }catch(error){result=errorResult(error)}
     const name=parsed.success&&catalog.has(parsed.data.intent)?parsed.data.intent:undefined
     if(tool!=='discover')result=await assessFailure(result,{manager,tool,signal})
     const state=transition(result)
-    return {protocol:2,...result,transition:state,summary:summarize(result,tool,name),
-      ...(result.workflow_id&&{execution_state:executionState(result)})}
+    return presentProgress({protocol:2,...result,transition:state,summary:summarize(result,tool,name),
+      ...(result.workflow_id&&{execution_state:executionState(result)})})
   }
+  const wizard=simpleWizard(questions,handle,block,clock)
 
   handle.runJob=async id=>{
     const row=store.get(id)

@@ -4,14 +4,14 @@ export const targetKey=item=>item&&digest([item.id,item.name,item.pid,!!item.pau
 export const selectionKey=rows=>digest(rows.map(r=>[r.id,r.name,r.pid,!!r.paused,r.updated_at]))
 export const resumeStep=task_id=>({tool:'viawisp_plan',arguments:{intent:'workflow.resume',input:{task_id}}})
 
-export function rememberDraft(store,id,origin,intent,input,phase,item,guard,choices){
+export function rememberDraft(store,id,origin,intent,input,phase,item,guard,choices,ledger){
   // The strict journal schema rejects free text, SSH, import handles, custom
   // domains and unrecognized fields. Re-identify existing groups by hash.
   const {group,subscription_name,...safe}=input
   if(subscription_name&&!choices?.length)return false
   if(group&&!guard||input.id&&!item||item&&input.id!==item.id)return false
   if(!item&&(input.source_id||input.values||input.anchor))return false
-  return store.saveDraft(id,{origin,intent,input:safe,phase,guard,target:targetKey(item),
+  return store.saveDraft(id,{origin,intent,input:safe,phase,guard,ledger,target:targetKey(item),
     ...(group&&{group:digest(group)}),...(choices?.length&&{selection:selectionKey(choices)}),
     ...(subscription_name&&{label:digest(subscription_name)})})
 }

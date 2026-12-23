@@ -7,6 +7,7 @@ import {digest} from './workflow-state.mjs'
 import {checkReferences} from './workflow-policy.mjs'
 import {sequenceError,sequenceSteps,stepName} from './workflow-rules.mjs'
 import {ssh} from './ssh.mjs'
+import {setupInput} from './workflow-subscription.mjs'
 
 const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const target={id:resource.optional(),subscription_name:z.string().trim().min(1).max(80).optional()}
@@ -14,13 +15,16 @@ const group=templateGroups.element.shape
 export const wizardInput=z.strictObject({...target,
   group:group.name.optional(),create:group.create,preset:group.preset.optional(),
   regions:z.union([z.literal('keep'),group.allowed_regions.unwrap()]).optional(),
-  include:group.include,domains:group.domains
+  include:group.include,domains:group.domains,
+  region_only:z.literal(true).optional().describe('只改现有唯一 AI 来源组的允许地区，拒绝改变组类型。')
 })
 export const compileInput=wizardInput.extend({groups:templateGroups.optional()
   .describe('多组补丁。单组优先省略 groups，按向导依次选择 group、preset 和 regions。')})
 export const sequenceInput=z.strictObject({...target,
   steps:sequenceSteps.describe('按顺序。首步升级可用 needed。success 要求上一步成功。failure 仅用于下载验证明确失败后刷新。'),
   ssh:ssh.optional(),source_id:resource.optional().describe('仅当前清理步骤，按候选选择一个来源。'),
+  addition:z.union([z.literal('new'),z.strictObject({source_id:resource})]).optional(),
+  source_name:setupInput.shape.source_name,handle:setupInput.shape.handle,
   anchor:z.string().regex(/^[a-f0-9]{64}$/).optional().describe('仅原样传回 next 中的值，不自行生成。')
 })
 
@@ -51,6 +55,7 @@ async function profileFor(ctx){
   if(!profile)return ctx.block('missing_profile','绑定的策略已不存在。')
   const editable=profile.groups?.filter(g=>!g.strategy&&!['keyword','selected','none'].includes(g.source)).map(g=>g.name)
   return {profile:{editable,groups:profile.groups?.map(g=>g.name),references:profile.groups?.map(g=>g.include??[]),
+    ai:profile.groups?.filter(g=>g.source==='ai'),
     regions:profile.ranking?.countries,sources:profile.sources},revision:digest(profile)}
 }
 
@@ -71,6 +76,12 @@ export async function policyWizard(ctx,input,mode='policy.wizard'){
   if(ctx.questionGuard&&ctx.questionGuard!==guard)return ctx.block('context_changed','原策略已变化，请重新选择分组。')
   const ask=(field,message,choices)=>({...ctx.ask(field,message,choices,{id,groups}),questionGuard:guard})
   if(!groups.length)return ctx.block('explicit_groups_required','请先核对隐式分组，向导不会覆盖整套分组。')
+  if(input.region_only){
+    const ai=profile.ai
+    if(ai.length!==1||ai[0].name!==name||ai[0].type!==templates.find(t=>t.preset==='privacy').type||
+      preset!=='privacy'||!Array.isArray(regions)||include||domains||create||ai[0].check?.tolerance!==undefined)
+      return ctx.block('region_scope','允许地区对全部 AI 来源组生效。未核实唯一匹配的 AI 组或可能改变组类型，请先核对策略。')
+  }
   if(input.groups){
     const invalid=checkReferences(ctx,profile,input.groups,guard,true)
     return invalid??ctx.manage({action:mode,...input})
@@ -92,6 +103,8 @@ export async function policyWizard(ctx,input,mode='policy.wizard'){
   if(invalid)return invalid
   const compiled=await ctx.query({action:'policy.compile',...params})
   if(compiled.status!=='succeeded')return compiled
+  if(input.region_only&&compiled.data.preview.compilation?.changes?.length)
+    return ctx.block('region_scope','编译结果还会修改分组，已停止。')
   if(compiled.data.preview.before?.id&&compiled.data.preview.before.id!==ctx.item.pid)
     return ctx.block('context_changed','订阅的策略绑定已变化，请重新核对。')
   if(readOnly)return compiled
@@ -103,6 +116,52 @@ export async function policyWizard(ctx,input,mode='policy.wizard'){
   plan.confirmInput=params
   plan.questionGuard=guard
   plan.continuation={intent:'subscription.verify',input:{id}}
+  return plan
+}
+
+// A generic "add an airport" must never infer an existing source. New secrets
+// enter through import-source only. Names and handles stay out of continuations.
+async function appendSource(ctx,{id,addition,source_name,handle}){
+  const current=await profileFor(ctx)
+  if(!current.profile)return current
+  const members=current.profile.sources
+  const rows=await ctx.call('source list')
+  if(!Array.isArray(members)||!rows.every(r=>resource.safeParse(r.id).success)||
+    new Set(rows.map(r=>r.id)).size!==rows.length||members.some(k=>!rows.some(r=>r.id===k)))
+    return ctx.block('unverified','无法核实已有来源和绑定。')
+  const guard=digest([id,ctx.item.name,current.revision,rows.map(r=>[r.id,r.name])])
+  if(ctx.questionGuard&&ctx.questionGuard!==guard)
+    return ctx.block('context_changed','来源或订阅策略已变化，请重新核对。')
+  const ask=(...args)=>({...ctx.ask(...args),questionGuard:guard})
+  const available=rows.filter(r=>!members.includes(r.id))
+  if(!addition)return ask('addition','请指定新机场或选择一个已有来源。不要发送机场链接。',[
+    {title:'私密导入新机场',addition:'new'},
+    ...available.map(r=>({title:'追加已有来源',name:r.name,addition:{source_id:r.id}}))
+  ])
+  const importing=addition==='new'
+  let values,name
+  if(importing){
+    if(!source_name)return ask('source_name','请提供新机场的简称，不要提供链接。')
+    const source_id='src-'+digest(source_name).slice(0,16)
+    if(rows.some(r=>r.id===source_id||r.name===source_name))
+      return ctx.block('source_conflict','来源已存在，请核对已有来源或更换简称。')
+    if(!handle)return ask('handle','请本人执行 viawisp import-source 私密输入链接，仅提供一次性导入编号。')
+    name=source_name
+    values={source_id,name,handle}
+  }else{
+    const source=available.find(r=>r.id===addition.source_id)
+    if(!source)return ctx.block('source_changed','该来源不存在或已绑定。')
+    name=source.name
+    values=addition
+  }
+  const plan=await ctx.manage({action:'source.add',id,values})
+  if(!plan.apply)return plan
+  const p=plan.data.preview
+  if(p.id!==id||p.source_id!==values.source_id||p.source_name!==name||!!p.importing!==importing||
+    p.refresh!==true||p.before?.id!==ctx.item.pid||digest(p.before.sources??[])!==digest(members)||
+    digest(p.after?.sources??[])!==digest([...members,values.source_id]))
+    return ctx.block('context_changed','追加预览和所选目标、已有来源或发布范围不一致。')
+  plan.questionGuard=guard
   return plan
 }
 
@@ -195,14 +254,15 @@ export async function businessFlow(ctx,input){
         result=await conditionalRefresh(ctx,id)
       }
     }
-  }else if(step==='subscription.refresh')result=await ctx.manage({action:step,id})
+  }else if(step==='source.add')result=await appendSource(ctx,input)
+  else if(step==='subscription.refresh')result=await ctx.manage({action:step,id})
   else result=await cleanup(ctx,input)
 
   // Conditional successors never run on a skipped step. Unconditional
   // successors (e.g. checking a subscription after a no-op upgrade) may run.
   if(result.data?.skipped&&remaining[0]?.when==='success')
     skipped.push(...remaining.splice(0).map(stepName))
-  const merged=step==='source.cleanup'&&!!result.apply&&stepName(remaining[0])==='subscription.refresh'
+  const merged=step.startsWith('source.')&&!!result.apply&&result.data.preview.refresh===true&&stepName(remaining[0])==='subscription.refresh'
   if(merged)remaining.shift()
   if(remaining[0]?.when==='success')remaining[0]=remaining[0].step
   result.data={...result.data,sequence:{step,remaining,merged,subscription:id,skipped,
@@ -213,7 +273,7 @@ export async function businessFlow(ctx,input){
     if(result.apply)result.continuation=follow
     else result.next={tool:'viawisp_plan',arguments:follow}
   }
-  if(merged)result.message+=' 解绑会自动重发，已合并随后的刷新。'
+  if(merged)result.message+=' 来源变更会自动重发，已合并随后的刷新。'
   if(result.apply)result.message+=' 本次仅授权当前步骤。'
   return result
 }

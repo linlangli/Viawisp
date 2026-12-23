@@ -2,15 +2,18 @@
 // Conditions are evaluated here, never supplied as expressions or booleans.
 import {z} from 'zod'
 
-const operation=z.enum(['server.upgrade','subscription.verify','source.cleanup','subscription.refresh'])
+export const operation=z.enum(['server.upgrade','subscription.verify','source.cleanup','source.add','subscription.refresh'])
 export const stepName=s=>typeof s==='string'?s:s?.step
 export const sequenceSteps=z.array(z.union([operation,z.strictObject({
   step:operation,when:z.enum(['success','failure','needed'])
 })])).min(1).max(5)
-export const limits={forbid:z.array(z.enum(['restart','publish','router','server','write'])).max(5)
+export const limits={forbid:z.array(z.enum(['restart','publish','router','server','write','other_subscriptions'])).max(6)
   .optional().describe('禁止的副作用。保留用户限制，流程中不可更改。')}
-export function sequenceError({steps,ssh,source_id}){
+export function sequenceError({steps,ssh,source_id,addition,source_name,handle}){
   const names=steps.map(stepName)
+  if(names.lastIndexOf('source.add')>0||names.includes('source.add')&&names.includes('source.cleanup')||
+    (addition||source_name||handle)&&names[0]!=='source.add'||(source_name||handle)&&addition!=='new')
+    return '追加机场只可放在首步，不能同时清理。只有新机场需要简称和一次性导入编号。'
   if(names.lastIndexOf('server.upgrade')>0||ssh&&names[0]!=='server.upgrade'||source_id&&names[0]!=='source.cleanup'||
     names.filter(s=>s==='source.cleanup').length>1||names.filter(s=>s==='subscription.refresh').length>1)
     return '升级仅可在首步。清理和刷新各限一次，目标参数仅用于当前步骤。'
@@ -32,6 +35,7 @@ const conflicts={
   restart:'此操作可能重启组件或短暂中断服务，与禁止重启或中断的要求冲突。',
   publish:'此操作会发布或替换订阅内容，与禁止发布的要求冲突。',
   router:'此操作会改变软路由配置、登记或家庭排序，与保留软路由的要求冲突。',
+  other_subscriptions:'变更可能影响其他订阅，请先核对预览范围。',
   server:'此操作会变更服务端部署，与保留服务端的要求冲突。',
   write:'当前仅允许只读检查，不能提交变更。'
 }
@@ -48,6 +52,7 @@ export function conflict(intent,input,preview){
     if(publishes.has(op))effects.add('publish')
   }
   if(preview?.refresh)effects.add('publish')
+  if(preview?.affected?.some(id=>id!==input.id))effects.add('other_subscriptions')
   if(preview?.router_enrollments_removed?.length||preview?.clears_home_priority)effects.add('router')
   const effect=input.forbid.find(k=>effects.has(k))
   if(effect)return {reason:'constraint_conflict',message:conflicts[effect],effect}

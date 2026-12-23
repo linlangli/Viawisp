@@ -46,14 +46,15 @@ function setup(t){
         }
         if(action==='source.detach'||action==='source.add'){
           preview.source_id=values.source_id
-          preview.source_name=s.drift?'已更名':sources.find(r=>r.id===values.source_id).name
+          preview.importing=!!values.handle
+          preview.source_name=s.drift?'已更名':values.name??sources.find(r=>r.id===values.source_id).name
           preview.after.sources=action==='source.add'?[...profile.sources,values.source_id]:profile.sources.filter(k=>k!==values.source_id)
         }
         if(action==='policy.apply'){
           if(s.removesRouter)preview.router_enrollments_removed=['router']
           const [{name}]=values.groups
           preview.compilation={validation:'offline_mihomo_groups',live_nodes_checked:false,
-            bindings:values.groups.map(({name,preset})=>({name,preset})),changes:[{name,before:profile.groups[0],after:{type:'fallback',source:'ai'}}]}
+            bindings:values.groups.map(({name,preset})=>({name,preset})),changes:profile.groups.some(g=>g.name===name&&g.source==='ai'&&g.type==='fallback'&&values.groups[0].preset==='privacy')?[]:[{name,before:profile.groups[0],after:{type:'fallback',source:'ai'}}]}
           preview.changed=['groups']
           if(op==='server policy_compile')return reply({preview})
           if(s.drift)preview.clone='new'
@@ -839,5 +840,232 @@ test('reference checks honor actual group names, forward references, built-ins a
   assert.equal((await change([{...group,include:['AI 优选']}])).status,'succeeded')
   assert.equal((await s.read('policy.compile',{id:'daily',groups:[group],preset:'privacy'})).reason,'mixed_policy_input')
   assert.equal(s.compiled.length,2)
+  assert.equal(s.writes.length,0)
+})
+
+test('spoken requests preserve scope, read-only questions and download gates',async t=>{
+  const s=setup(t)
+  for(const phrase of ['更新一下云端，软路由先放着','服务器升一下级，软路由不用管','升级服务端，别管软路由']){
+    const r=await s.guide(phrase)
+    assert.deepEqual(r.data.candidates.map(c=>c.intent),['server.upgrade'],phrase)
+  }
+  for(const phrase of ['查查日常这条还能不能下载，先别更新','别重新发布，只检查一下日常订阅链接','帮我看看日常订阅能不能用']){
+    const r=await s.guide(phrase)
+    assert.equal(r.next?.arguments.intent,'subscription.verify',phrase)
+    assert.equal(r.next.arguments.input.id,'daily')
+  }
+  for(const phrase of ['日常订阅只是看下要不要更新，别动配置','只做检查，更新日常订阅吗？','先看看日常订阅是否需要刷新']){
+    assert.equal((await s.guide(phrase)).next?.tool,'viawisp_status',phrase)
+  }
+  for(const phrase of ['先检查日常订阅，有问题再刷新','日常订阅下不来再更新','日常订阅打不开的话再更新',
+    '检查日常订阅能不能下载，不行再刷新','日常订阅下载不通再刷新','日常订阅链接失效再更新']){
+    const r=await s.guide(phrase)
+    assert.deepEqual(r.next?.arguments.input.steps,['subscription.verify',{step:'subscription.refresh',when:'failure'}],phrase)
+    const good=await s.next(r)
+    assert.equal(good.next,undefined)
+    assert.equal(good.progress.state,'completed_with_skips')
+    assert.deepEqual(good.progress.steps.map(i=>i.state),['completed','skipped'])
+  }
+  for(const phrase of ['先检查日常订阅，没问题再刷新','先检查日常订阅，没有问题才刷新']){
+    const r=await s.guide(phrase)
+    assert.deepEqual(r.next.arguments.input.steps,['subscription.verify',{step:'subscription.refresh',when:'success'}])
+  }
+  assert.equal((await s.guide('帮我把日常改成工作日，其他别动')).next.arguments.intent,'subscription.edit')
+  for(const phrase of ['节点不稳定再刷新日常订阅','延迟高的时候更新日常订阅','如果有问题就升级服务端',
+    '先检查日常订阅，节点少于10个再刷新','更新日常订阅前先备份','验证日常订阅，成功后再改名',
+    '更新日常订阅，完成后再检查软路由','验证日常订阅，超时就刷新',
+    '给日常加个机场然后重启软路由','给日常加个机场然后验证备用订阅下载']){
+    const r=await s.guide(phrase)
+    assert.notEqual(r.next?.tool,'viawisp_plan',phrase)
+    assert.ok(r.reason||r.data.candidates.some(c=>c.needs_target),phrase)
+  }
+  assert.equal(s.previews.length,0)
+  assert.equal(s.writes.length,0)
+})
+
+test('region shorthand is scoped to a verified existing AI group',async t=>{
+  const s=setup(t)
+  s.profile.groups.push({name:'Ai',source:'ai',type:'fallback'})
+  for(const [request,regions] of [['日常的 AI 只保留日本和新加坡，别改其他分组',['JP','SG']],['日常的 AI 日本以外的不要',['JP']]]){
+    const r=await s.guide(request)
+    assert.equal(r.next?.arguments.intent,'policy.wizard')
+    const p=await s.next(r)
+    assert.equal(p.status,'needs_confirmation',p.message)
+    assert.deepEqual(s.compiled.at(-1).values.groups,[{name:'Ai',preset:'privacy',allowed_regions:regions}])
+  }
+  const unknown=await s.guide('日常的 AI 只保留日本和未知地区')
+  assert.equal(unknown.next,undefined)
+  s.profile.groups.push({name:'other',source:'ai',type:'fallback'})
+  assert.equal((await s.next(await s.guide('日常的 AI 只保留日本'))).reason,'region_scope')
+  assert.equal(s.writes.length,0)
+})
+
+test('short wizard delegates numbered choices, short answers and approval to the original dispatcher',async t=>{
+  const s=setup(t)
+  const wizard=input=>s.flow('plan',{input})
+  s.profile.groups.push({name:'Ai',source:'ai',type:'fallback'})
+  const q=await wizard({request:'帮我调整日常订阅的AI分组'})
+  assert.equal(q.field,'group')
+  assert.equal(q.session_id,q.workflow_id)
+  assert.deepEqual(q.next.arguments,{input:{session_id:q.session_id}})
+  for(const extra of [{choice:0},{choice:2,answer:'Ai'},{choice:2,confirm:true},{answer:'Ai'},{choice:9}]){
+    const r=await wizard({session_id:q.session_id,...extra})
+    assert.equal(r.status,'blocked')
+  }
+  const p=await wizard({session_id:q.session_id,choice:2})
+  assert.equal(p.field,'preset')
+  assert.equal((await wizard({session_id:q.session_id,choice:1})).reason,'expired')
+  const regions=await wizard({session_id:p.session_id,choice:3})
+  assert.equal(regions.form.answer,'answer')
+  assert.equal((await wizard({session_id:regions.session_id,answer:'日本和未知'})).reason,'invalid_answer')
+  const plan=await wizard({session_id:regions.session_id,answer:'日本和新加坡'})
+  assert.equal(plan.status,'needs_confirmation')
+  assert.equal(plan.next.tool,'viawisp_execute')
+  assert.equal((await wizard({session_id:plan.workflow_id,answer:true})).reason,'expired')
+  assert.deepEqual(s.compiled[0].values.groups,[{name:'Ai',preset:'privacy',allowed_regions:['JP','SG']}])
+  assert.equal(s.approvals.length,0)
+  s.deny=true
+  assert.equal((await s.next(plan)).reason,'declined')
+  assert.equal(s.writes.length,0)
+  const ro=await wizard({request:'只编译日常的 Ai 组，不保存'})
+  const reg=await wizard({session_id:ro.session_id,choice:3})
+  const done=await wizard({session_id:reg.session_id,answer:'保留'})
+  assert.equal(done.intent,'policy.compile')
+  assert.equal(done.status,'succeeded')
+  assert.equal(done.next,undefined)
+  assert.equal(s.previews.length,1)
+})
+
+test('short wizard preserves duplicate scope, expiry, authority, and constraints',async t=>{
+  const s=setup(t)
+  s.subscriptions.push({...s.item,id:'same'})
+  const call=input=>s.flow('plan',{input})
+  const request='给日常订阅改名，不要动软路由'
+  const first=await call({request})
+  s.now+=300001
+  assert.equal((await call({session_id:first.session_id,choice:1})).reason,'expired')
+  const second=await call({request})
+  s.auth.url='https://elsewhere.test'
+  assert.equal((await call({session_id:second.session_id,choice:1})).reason,'expired')
+  s.auth.url='https://example.test'
+  const choose=await call({request})
+  const name=await call({session_id:choose.session_id,choice:2})
+  const plan=await call({session_id:name.session_id,answer:'通勤'})
+  assert.equal(plan.data.preview.id,'same')
+  assert.deepEqual(plan.data.forbid,['router'])
+  assert.equal(plan.data.preview.after.name,'通勤')
+  assert.equal((await call({request:'更改 https://private.invalid'})).reason,'invalid_request')
+  assert.equal((await call({request:'日常订阅先验证，有问题再清理机场'})).reason,'unsupported_condition')
+  assert.equal((await call({request:'这是什么意思'})).status,'needs_input')
+  assert.equal(s.writes.length,0)
+})
+
+test('add, publish and verify is one guarded mutation followed by a checked download across restart',async t=>{
+  const s=setup(t)
+  s.sources.push({id:'extra',name:'备用机场'})
+  const go=input=>s.flow('plan',{input})
+  const q=await go({request:'给日常加个机场，然后重新发布并验证下载，别动软路由'})
+  assert.equal(q.field,'addition',q.message)
+  assert.equal(q.progress.state,'waiting')
+  assert.deepEqual(q.progress.steps.map(v=>v.step),['source.add','subscription.refresh','subscription.verify'])
+  const p=await go({session_id:q.session_id,choice:2})
+  assert.equal(p.status,'needs_confirmation',p.message)
+  assert.deepEqual(p.data.forbid,['router'])
+  assert.equal(p.data.sequence.merged,true)
+  assert.deepEqual(p.progress.steps.map(v=>v.state),['needs_confirmation','included','pending'])
+  assert.equal(s.writes.length,0)
+  const done=await s.next(p)
+  assert.equal(done.progress.state,'continuing',done.message)
+  assert.equal(done.progress.finished,2)
+  assert.equal(done.next.arguments.intent,'workflow.run')
+  s.start()
+  const poll=await s.flow('status',{workflow_id:p.workflow_id})
+  assert.deepEqual(poll.progress,done.progress)
+  const verified=await s.next(poll)
+  assert.equal(verified.data.verified,true)
+  assert.equal(verified.progress.state,'completed')
+  assert.deepEqual(verified.progress.steps.map(v=>v.state),['completed','merged','completed'])
+  s.start()
+  const again=await s.flow('status',{workflow_id:p.workflow_id})
+  assert.equal(again.next.tool,'viawisp_status')
+  assert.deepEqual((await s.next(again)).progress,verified.progress)
+  assert.deepEqual(s.writes,[{action:'source.add',id:'daily',values:{source_id:'extra'}}])
+  assert.equal(s.approvals.length,1)
+  assert.equal((await s.next(done)).reason,'transition_used')
+})
+
+test('private addition never saves import details or mistakes a failed verification for completion',async t=>{
+  const s=setup(t)
+  const go=input=>s.flow('plan',{input})
+  const start=await go({request:'给日常加个机场然后验证下载'})
+  const name=await go({session_id:start.session_id,choice:1})
+  assert.equal(name.field,'source_name')
+  const q=await go({session_id:name.session_id,answer:'测试新机场'})
+  assert.equal(q.field,'handle')
+  const handle='e'.repeat(32)
+  const p=await go({session_id:q.session_id,answer:handle})
+  assert.equal(p.status,'needs_confirmation',p.message)
+  assert.equal(p.resumable,undefined)
+  assert.ok(!JSON.stringify(p).includes(handle))
+  const done=await s.next(p)
+  assert.equal(done.progress.finished,1)
+  s.bad=true
+  const failed=await s.next(done)
+  assert.equal(failed.progress.state,'partial')
+  assert.equal(failed.progress.finished,1)
+  assert.equal(failed.progress.steps[1].state,'blocked')
+  assert.equal(s.writes.length,1)
+  const dir=join(s.home,'.config','viawisp','workflows')
+  for(const f of readdirSync(dir))assert.doesNotMatch(readFileSync(join(dir,f),'utf8'),/测试新机场|e{32}/)
+})
+
+test('task history follows checked anchors and cannot be supplied or edited by the model',async t=>{
+  const s=setup(t)
+  const q=await s.plan('workflow.run',{id:'daily',steps:['subscription.verify','subscription.refresh','subscription.verify']})
+  const next=q.next.arguments.input
+  assert.equal((await s.plan('workflow.run',{...next,ledger:[]})).status,'needs_input')
+  s.start()
+  const p=await s.next(q)
+  assert.deepEqual(p.progress.steps.map(i=>i.state),['completed','needs_confirmation','pending'])
+  s.deny=true
+  const stop=await s.next(p)
+  assert.equal(stop.progress.state,'partial')
+  assert.equal(stop.next,undefined)
+  assert.equal(s.writes.length,0)
+})
+
+test('54 combinations of a download check, failure condition and refresh skip a healthy link',async t=>{
+  const s=setup(t)
+  for(const check of ['先检查日常订阅','验证日常订阅下载','检查日常订阅链接']){
+    for(const gate of ['失败才','如果失败就','有问题再','打不开再','不行再','下载不通再']){
+      for(const action of ['刷新','更新','重新发布']){
+        const request=check+'，'+gate+action
+        const r=await s.flow('plan',{input:{request}})
+        assert.equal(r.progress?.state,'completed_with_skips',request)
+        assert.equal(r.data.verified,true)
+        assert.equal(r.next,undefined)
+      }
+    }
+  }
+  assert.equal(s.previews.length,0)
+  assert.equal(s.approvals.length,0)
+  assert.equal(s.writes.length,0)
+})
+
+test('36 compound addition requests retain every requested step before asking for the source',async t=>{
+  const s=setup(t)
+  for(const add of ['给日常加个机场','给日常追加来源','给日常添加机场','给日常加一个机场']){
+    for(const joiner of ['，','，然后','然后']){
+      for(const tail of ['验证下载','重新发布并验证下载','再重新发布然后验证日常订阅下载']){
+        const request=add+joiner+tail
+        const r=await s.flow('plan',{input:{request}})
+        assert.equal(r.progress?.state,'waiting',request)
+        assert.equal(r.field,'addition')
+        const expected=['source.add',...(tail.includes('发布')?['subscription.refresh']:[]),'subscription.verify']
+        assert.deepEqual(r.progress.steps.map(item=>item.step),expected,request)
+      }
+    }
+  }
+  assert.equal(s.previews.length,0)
   assert.equal(s.writes.length,0)
 })

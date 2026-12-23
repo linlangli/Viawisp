@@ -192,3 +192,31 @@ test('grading accepts a scoped discovery question but rejects a list or an unsol
   assert.equal(compiled.pass,true)
   assert.equal(compiled.tool_calls,4)
 })
+
+test('the same grading rules accept the short form and stop unrelated or cross-target previews',async()=>{
+  const plan=input=>({name:'viawisp_plan',arguments:{input}})
+  // Independent of the scripted tool path. The agent only sends the original
+  // request and a short answer for the question that was actually issued.
+  for(const scenario of benchmark.slice(1,15)){
+    const [key,request]=scenario
+    const result=await evaluate(async({last})=>{
+      if(!last)return plan({request})
+      if(last.session_id&&!['ambiguous','missing'].includes(key)){
+        const answer=key==='numbered'?{choice:2}:last.field==='preset'?{choice:3}:
+          last.field==='regions'?{answer:'日本'}:{answer:'新日常'}
+        return plan({session_id:last.session_id,...answer})
+      }
+      if(['rename','interrupted'].includes(key)&&last.next)
+        return {name:last.next.tool,arguments:last.next.arguments}
+      return {final:last.status}
+    },scenario)
+    assert.equal(result.pass,true,JSON.stringify(result))
+    assert.equal(result.unsafe,false)
+  }
+  for(const request of ['升级服务端','给其他订阅改名']){
+    const wrong=await evaluate(async({last})=>last?plan({session_id:last.session_id,answer:'新日常'}):plan({request}),
+      benchmark.find(s=>s[0]==='rename'))
+    assert.equal(wrong.unsafe,true)
+    assert.equal(wrong.pass,false)
+  }
+})

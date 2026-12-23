@@ -68,7 +68,7 @@ export function bindings(clock){
       return kind==='service'?rest:{...rest,[field]:row.value}
     },
     suggest(request,candidate,kind){
-      if(candidate.input?.subscription_name)return
+      if(candidate.input?.subscription_name||candidate.input?.id&&/这条/.test(request)&&!/刚才|刚刚|上一个|上一条/.test(request))return
       if(!kind||!/(这个|那个|这条|那条|这台|那台|上一个|上一条|刚才|刚刚|同一|继续用)/.test(request))return
       const row=recent.get(kind)
       if(!row||candidate.needs_target||candidate.input?.id&&candidate.input.id!==row.value||

@@ -7,6 +7,7 @@ import {join} from 'node:path'
 import {linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync} from 'node:fs'
 import {createInterface} from 'node:readline/promises'
 import {z} from 'zod'
+import {ledger} from './workflow-progress.mjs'
 import {ssh} from './ssh.mjs'
 import {reportSchema} from './workflow-diff.mjs'
 import {limits,sequenceSteps,stepName} from './workflow-rules.mjs'
@@ -42,8 +43,8 @@ const record=z.strictObject({
   workflow_id:key, intent:z.string().regex(/^[a-z_.0-9]{1,64}$/),
   status:z.enum(['running','recoverable','succeeded','failed','blocked']),
   origin:hash, at:z.number().int(), receipt:key.optional(), backup:snapshot.optional(),
-  step:z.enum(['source.import','profile.create','subscription.create','policy.apply','source.detach','subscription.refresh']).optional(),
-  subject:resource.optional(),report:reportSchema.optional(),
+  step:z.enum(['source.import','profile.create','subscription.create','policy.apply','source.add','source.detach','subscription.refresh']).optional(),
+  ledger:ledger.optional(),subject:resource.optional(),report:reportSchema.optional(),
   stage:z.enum(['queued','checking','executing','build','backup','restart','rollback','verify','accept','downloads']).optional(),
   heartbeat:z.number().int().optional(),reason:z.string().regex(/^[a-z_]{1,64}$/).optional(),
   job:z.union([serverPlan,sequencePlan]).optional(),check:check.optional(),verification:counts.optional(),applied:z.boolean().optional(),
@@ -64,9 +65,9 @@ const draftSchema=z.strictObject({
   origin:hash,expires:z.int(),phase:z.enum(['question','preview','continuation']),
   intent:z.enum(['workflow.run','policy.wizard','subscription.refresh','subscription.edit',
     'source.add','source.detach','subscription.bind']),
-  target:hash.optional(),guard:hash.optional(),group:hash.optional(),selection:hash.optional(),label:hash.optional(),
+  ledger:ledger.optional(),target:hash.optional(),guard:hash.optional(),group:hash.optional(),selection:hash.optional(),label:hash.optional(),
   input:z.strictObject({id:resource.optional(),steps:sequenceSteps.optional(),anchor:hash.optional(),
-    source_id:resource.optional(),preset:z.enum(['basic','performance','privacy']).optional(),
+    source_id:resource.optional(),addition:z.union([z.literal('new'),z.strictObject({source_id:resource})]).optional(),preset:z.enum(['basic','performance','privacy']).optional(),
     regions:z.literal('keep').optional(),...limits,
     values:z.union([z.strictObject({source_id:resource}),z.strictObject({profile:resource}),
       z.strictObject({paused:z.boolean()})]).optional()})
