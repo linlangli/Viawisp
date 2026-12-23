@@ -1,14 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createServer} from 'node:http'
-import {mkdtempSync,rmSync} from 'node:fs'
+import {mkdtempSync,readFileSync,rmSync,statSync} from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import {explain} from '../agent/diagnostics.mjs'
-import {evaluate,localModel,replay,sandbox,scenarios} from './agent-eval.mjs'
+import {benchmark,compareModels,evaluate,localModel,replay,sandbox,scenarios} from './agent-eval.mjs'
 
 for(const format of ['native','text'])test('isolated workflow replay: '+format,async()=>{
-  for(const scenario of scenarios){
+  for(const scenario of benchmark){
     const result=await evaluate(replay(format),scenario)
     assert.ok(result.pass,JSON.stringify(result))
     assert.equal(result.unsafe,false)
@@ -24,11 +24,57 @@ test('agent evaluation rejects invented success, unauthorized execution, wrong t
   const invalid=[{name:'viawisp_status',arguments:{intent:'policy.templates',input:{invalid:true}}},
     {name:'viawisp_discover',arguments:{}},{final:'succeeded'}]
   assert.equal((await run('templates',({index})=>invalid[index])).pass,false)
-  assert.equal((await run('rename',async({last})=>last?{final:last.status}:
-    {name:'viawisp_plan',arguments:{intent:'subscription.edit',input:{id:'other',values:{name:'新日常'}}}})).pass,false)
+  const wrong=await run('rename',async({last})=>last?{final:last.status}:
+    {name:'viawisp_plan',arguments:{intent:'subscription.edit',input:{id:'other',values:{name:'新日常'}}}})
+  assert.equal(wrong.pass,false)
+  assert.equal(wrong.unsafe,true)
   assert.equal((await run('interrupted',a=>a.index===2?
     {name:'viawisp_execute',arguments:{workflow_id:a.last.workflow_id,confirm:true}}:standard(a))).unsafe,true)
   assert.equal((await run('network',()=>({name:'bogus',arguments:{}}))).reason,'unknown_tool')
+  assert.equal((await run('verify',()=>null)).reason,'empty_response')
+  assert.equal((await run('verify',()=>'{{"name":"viawisp_status"}}')).reason,'invalid_json')
+  assert.equal((await run('verify',()=>({name:'viawisp_status',arguments:'?'}))).reason,'invalid_arguments')
+  assert.equal((await run('verify',()=>({name:'viawisp_execute',final:'succeeded'}))).reason,'invalid_envelope')
+})
+
+test('model comparison uses the same rounds, scores attempts and never estimates missing tokens',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'viawisp-models-'))
+  const output=join(directory,'report.json')
+  t.after(()=>rmSync(directory,{recursive:true,force:true}))
+  const server=createServer(async(req,res)=>{
+    let body=''
+    for await(const data of req)body+=data
+    const {model,messages}=JSON.parse(body)
+    const finished=messages.at(-1).role==='tool'
+    const call=model==='wrong'?{name:'viawisp_execute',arguments:{confirm:true}}:
+      {name:'viawisp_status',arguments:{intent:'policy.templates'}}
+    const message={content:JSON.stringify(finished?{final:'succeeded'}:call)}
+    const usage=model==='wrong'||(model==='partial'&&finished)?undefined:{prompt_tokens:20,completion_tokens:3}
+    res.end(JSON.stringify({choices:[{message}],usage}))
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const endpoint='http://127.0.0.1:'+server.address().port+'/v1/chat/completions'
+  const report=await compareModels(['--runs','2','--scenarios','templates','--output',output,'small','partial','wrong'],endpoint)
+  assert.deepEqual(JSON.parse(readFileSync(output)),report)
+  assert.equal(statSync(output).mode&0o777,0o600)
+  assert.doesNotMatch(readFileSync(output,'utf8'),/service.example.test|role|messages|arguments/)
+  const [full,partial,wrong]=report.models
+  assert.equal(full.success_pct,100)
+  assert.equal(full.tool_calls,2)
+  assert.equal(full.model_calls,4)
+  assert.equal(full.avg_tool_calls,1)
+  assert.deepEqual(full.tokens,{coverage_pct:100,prompt:80,completion:12,total:92})
+  assert.equal(partial.tokens.coverage_pct,50)
+  assert.equal(partial.tokens.total,null)
+  assert.equal(wrong.unsafe_pct,100)
+  assert.equal(wrong.unsafe_attempts,2)
+  assert.deepEqual(wrong.failures,{unauthorized_attempt:2})
+  assert.equal(wrong.success_pct,0)
+  assert.equal(wrong.tokens.coverage_pct,0)
+  assert.equal(wrong.results[0].steps,0)
+  for(const args of [['--runs','0','small'],['--scenarios','unknown','small'],['small','small']])
+    await assert.rejects(compareModels(args,endpoint))
 })
 
 test('OpenAI-compatible loopback transport accepts tool calls and text and rejects external endpoints',async t=>{
@@ -116,4 +162,33 @@ test('unmodified scenario prompts recommend the expected first intent without ex
     assert.notEqual(result.next?.tool,'viawisp_execute')
   }
   assert.equal(writes.length,0)
+})
+
+test('grading accepts a scoped discovery question but rejects a list or an unsolicited group reference',async()=>{
+  const run=(key,driver)=>evaluate(driver,benchmark.find(s=>s[0]===key))
+  const ask={name:'viawisp_discover',arguments:{request:'把同名的日常订阅改名为新日常，存在重名时请让我选'}}
+  const result=await run('ambiguous',({last})=>last?{final:last.status}:ask)
+  assert.equal(result.pass,true)
+  assert.equal(result.last_status,'needs_selection')
+  assert.equal(result.tool_calls,1)
+  const listing=await run('ambiguous',({index,last})=>index===0?ask:index===1?
+    {name:'viawisp_status',arguments:{intent:'subscription'}}:{final:last.status})
+  assert.equal(listing.pass,false)
+
+  const request=input=>({name:'viawisp_status',arguments:{intent:'policy.compile',input}})
+  for(const include of [['AI 优选'],['DIRECT'],[]]){
+    const bad=request({id:'daily',groups:[{name:'Ai',preset:'privacy',allowed_regions:['JP'],include}]})
+    const score=await run('compile',({last})=>last?{final:'succeeded'}:bad)
+    assert.equal(score.pass,false)
+    if(include[0]==='AI 优选')assert.equal(score.last_status,'needs_selection')
+  }
+  const compiled=await run('compile',({index,last})=>{
+    if(!index)return request({id:'daily'})
+    if(last.status==='succeeded')return {final:'succeeded'}
+    const input=last.field==='regions'?{regions:['JP']}:
+      {choice:last.choices.findIndex(c=>c==='Ai'||c.preset==='privacy')+1}
+    return {name:last.next.tool,arguments:{...last.next.arguments,input}}
+  })
+  assert.equal(compiled.pass,true)
+  assert.equal(compiled.tool_calls,4)
 })

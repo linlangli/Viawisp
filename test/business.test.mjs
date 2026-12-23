@@ -16,8 +16,8 @@ function setup(t){
   const profile={id:'p',name:'私有策略',sources:sources.map(s=>s.id),groups:[{name:'自动切换',type:'url-test',source:'all'}]}
   const samples=sources.map(({name},i)=>({name,state:['online','missing','cache'][i],candidates:i===1?0:2}))
   const item={id:'daily',name:'日常',pid:'p',summary:{sources:samples}}
-  const s={home,sources,profile,samples,item,now:Date.now(),subscriptions:[item,{id:'spare',name:'备用',pid:'q'}],
-    auth:{url:'https://example.test',admin:true},writes:[],approvals:[],receipts:new Map(),routerCalls:[]}
+  const s={home,sources,profile,profiles:[profile],samples,item,now:Date.now(),subscriptions:[item,{id:'spare',name:'备用',pid:'q'}],
+    auth:{url:'https://example.test',admin:true},writes:[],approvals:[],receipts:new Map(),routerCalls:[],compiled:[],previews:[]}
   const reply=result=>({structuredContent:{result}})
   let index=0
   const run=async(cmd,{data})=>{
@@ -28,7 +28,7 @@ function setup(t){
       case 'doctor':return reply({api:2,task_protocol:1,source_workflows:1,policy_templates:1})
       case 'subscription list':return reply(s.subscriptions)
       case 'source list':return reply(sources)
-      case 'profile list':return reply([profile])
+      case 'profile list':return reply(s.profiles)
       case 'subscription verify daily':
       case 'subscription verify spare':
         if(s.unknown)throw Error('offline')
@@ -36,17 +36,24 @@ function setup(t){
         return reply({verified:true,id:cmd[2],nodes:8,groups:2,rules:4})
       case 'server policy_compile':
       case 'server task_plan':{
+        const requests=op==='server policy_compile'?s.compiled:s.previews
+        requests.push(structuredClone(data.body))
         const {action,id,values}=data.body
         const preview={action,id,affected:[id],before:structuredClone(profile),after:structuredClone(profile),refresh:true,reversible:true}
-        if(action==='source.detach'){
+        if(action==='subscription.bind'){
+          preview.before={pid:item.pid}
+          preview.after=values
+        }
+        if(action==='source.detach'||action==='source.add'){
           preview.source_id=values.source_id
-          preview.after.sources=profile.sources.filter(k=>k!==values.source_id)
+          preview.source_name=s.drift?'已更名':sources.find(r=>r.id===values.source_id).name
+          preview.after.sources=action==='source.add'?[...profile.sources,values.source_id]:profile.sources.filter(k=>k!==values.source_id)
         }
         if(action==='policy.apply'){
           if(s.removesRouter)preview.router_enrollments_removed=['router']
-          const [{name,preset}]=values.groups
+          const [{name}]=values.groups
           preview.compilation={validation:'offline_mihomo_groups',live_nodes_checked:false,
-            bindings:[{name,preset}],changes:[{name,before:profile.groups[0],after:{type:'fallback',source:'ai'}}]}
+            bindings:values.groups.map(({name,preset})=>({name,preset})),changes:[{name,before:profile.groups[0],after:{type:'fallback',source:'ai'}}]}
           preview.changed=['groups']
           if(op==='server policy_compile')return reply({preview})
           if(s.drift)preview.clone='new'
@@ -77,7 +84,7 @@ function setup(t){
       return {status:'done',data:{service:s.auth.url,...data},next:{message:'已核验'}}
     }
     s.flow=workflows({run,clock,manager,router,services:new Map(),store:journal(home,clock),
-      authorize:async prompt=>{s.approvals.push(prompt);return !s.deny}})
+      authorize:s.terminal?undefined:async prompt=>{s.approvals.push(prompt);return !s.deny}})
   }
   s.start()
   s.next=(r,input)=>s.flow(r.next.tool.slice(8),{...r.next.arguments,...(input&&{input})})
@@ -507,4 +514,330 @@ test('download evidence separates invalid content and stale links from permissio
     raise unless check == :unknown
   `
   execFileSync('ruby',['-e',program],{cwd:new URL('../',import.meta.url)})
+})
+
+test('forms resolve typed choices from verified inventories and never infer destructive values',async t=>{
+  const s=setup(t)
+  const start=await s.plan('source.detach',{})
+  assert.equal(start.field,'id')
+  assert.deepEqual(start.form,{field:'id',answer:'choice',min:1,max:2})
+  assert.equal((await s.next(start,{choice:1,id:'spare'})).reason,'context_changed')
+  assert.equal((await s.next(start,{choice:0})).reason,'context_changed')
+  const pick=await s.next(start,{choice:1})
+  assert.equal(pick.form.max,3)
+  assert.equal((await s.next(pick,{values:{source_id:'invented'}})).reason,'context_changed')
+  const plan=await s.next(pick,{choice:2})
+  assert.equal(plan.status,'needs_confirmation')
+  assert.deepEqual(plan.completion,{id:'daily',source_id:'offline',name:'失效',method:'choice'})
+  assert.equal(plan.data.preview.source_id,'offline')
+  assert.equal(s.approvals.length,0)
+  const choose=await s.plan('source.detach',{id:'daily'})
+  s.profile.sources.pop()
+  assert.equal((await s.next(choose,{choice:1})).reason,'context_changed')
+  const verified=await s.read('subscription.verify',{id:'daily'})
+  const auto=await s.plan('source.add',{context_id:verified.context.context_id})
+  assert.equal(auto.completion.method,'unique')
+  assert.equal(auto.completion.source_id,'cache')
+  assert.equal(auto.status,'needs_confirmation')
+  s.profile.sources.pop()
+  assert.equal((await s.plan('source.detach',{id:'daily'})).reason,'last_source')
+  assert.equal((await s.plan('source.add',{id:'daily'})).status,'needs_selection')
+  assert.equal((await s.plan('source.add',{id:'daily',forbid:['publish']})).reason,'constraint_conflict')
+  s.profiles.push({id:'q',name:'备用策略',sources:['ok']})
+  const bind=await s.plan('subscription.bind',{id:'daily'})
+  assert.equal(bind.status,'needs_selection')
+  assert.equal(bind.form.max,1)
+  const chosen=await s.next(bind,{choice:1})
+  assert.equal(chosen.completion.profile,'q')
+  assert.equal(chosen.risk,'high')
+  const add=await s.plan('source.add',{id:'daily'})
+  s.drift=true
+  assert.equal((await s.next(add,{choice:1})).reason,'context_changed')
+  assert.equal(s.writes.length,0)
+})
+
+test('one-field answers preserve the subscription and the existing raw JSON form',async t=>{
+  const s=setup(t)
+  const q=await s.plan('subscription.edit',{id:'daily'})
+  assert.equal(q.field,'values')
+  assert.deepEqual(q.form.fields,['name','paused'])
+  const p=await s.next(q,{name:'新日常'})
+  assert.equal(p.status,'needs_confirmation')
+  assert.deepEqual(p.data.preview.after,{name:'新日常'})
+  assert.equal(p.resumable,undefined)
+  const a=await s.plan('policy.wizard',{id:'daily'})
+  const b=await s.next(a,{choice:1})
+  assert.equal(b.field,'preset')
+  const c=await s.next(b,{choice:3})
+  assert.equal(c.field,'regions')
+  assert.equal(s.writes.length,0)
+})
+
+test('details expand an immutable bounded summary only on the original session and instance',async t=>{
+  const s=setup(t)
+  for(let i=0;i<35;i++)s.subscriptions.push({id:'sub'+i,name:'示例订阅'+i,pid:'profile'})
+  const list=await s.read('subscription',{})
+  assert.equal(list.level,'summary')
+  assert.equal(list.data.totals.subscriptions,37)
+  assert.match(list.summary.outcome,/37 条订阅/)
+  assert.equal(list.data.subscriptions.length,8)
+  assert.equal(list.next,undefined)
+  s.subscriptions.pop()
+  const expand=()=>s.flow('status',list.more.arguments)
+  const full=await expand()
+  assert.equal(full.data.subscriptions.length,37)
+  assert.equal(full.level,'detail')
+  assert.equal(full.more,undefined)
+  assert.ok(JSON.stringify(list).length<JSON.stringify(full).length)
+  s.auth.url='https://other.example.test'
+  assert.equal((await expand()).reason,'detail_expired')
+  s.auth.url='https://example.test'
+  const fresh=await s.read('subscription',{})
+  s.now+=300001
+  assert.equal((await s.flow('status',fresh.more.arguments)).reason,'detail_expired')
+  const last=await s.read('subscription',{})
+  s.start()
+  assert.equal((await s.flow('status',last.more.arguments)).reason,'detail_expired')
+  assert.equal(s.writes.length,0)
+})
+
+test('drafts revalidate wizard scope after restart and replace previous questions and approvals once',async t=>{
+  const s=setup(t)
+  const original=s.flow
+  const q=await s.plan('policy.wizard',{id:'daily',group:'自动切换',forbid:['router']})
+  assert.equal(q.resumable,true)
+  assert.equal(q.field,'preset')
+  const dir=join(s.home,'.config/viawisp/workflows')
+  for(const f of readdirSync(dir))assert.doesNotMatch(readFileSync(join(dir,f),'utf8'),/日常|私有策略|自动切换|example.test|handle|ticket/)
+  s.start()
+  s.auth.url='https://other.example.test'
+  const tasks=async()=>(await s.flow('status',{})).data.resumable
+  assert.deepEqual(await tasks(),[])
+  assert.equal((await s.plan('workflow.resume',{task_id:q.workflow_id})).reason,'expired')
+  s.auth.url='https://example.test'
+  const [row]=await tasks()
+  assert.equal(row.intent,'policy.wizard')
+  assert.deepEqual(row.forbid,['router'])
+  assert.equal((await s.plan('workflow.resume',{task_id:q.workflow_id,id:'spare'})).reason,'invalid_request')
+  const renewed=await s.flow('plan',row.resume.arguments)
+  assert.equal(renewed.field,'preset')
+  assert.notEqual(renewed.workflow_id,q.workflow_id)
+  assert.equal((await original('plan',{workflow_id:q.workflow_id,input:{choice:1}})).reason,'expired')
+  assert.equal((await s.flow('plan',row.resume.arguments)).reason,'expired')
+  const plan=await s.next(renewed,{choice:2})
+  assert.equal(plan.status,'needs_confirmation')
+  const prior=s.flow
+  s.start()
+  const lookup=await s.flow('status',{workflow_id:plan.workflow_id})
+  const replacement=await s.next(lookup)
+  assert.equal(replacement.status,'needs_confirmation')
+  assert.notEqual(replacement.workflow_id,plan.workflow_id)
+  assert.equal((await prior('execute',plan.next.arguments)).reason,'expired')
+  assert.equal(s.approvals.length,0)
+  assert.equal((await s.next(replacement)).status,'succeeded')
+  assert.equal(s.approvals.length,1)
+  assert.equal(s.writes.length,1)
+  assert.deepEqual(await tasks(),[])
+})
+
+test('restored drafts reject binding and profile drift, and expire without access to raw inputs',async t=>{
+  const s=setup(t)
+  const q=await s.plan('source.detach',{id:'daily'})
+  assert.equal(q.resumable,true)
+  const resume=q=>s.plan('workflow.resume',{task_id:q.workflow_id})
+  s.start()
+  s.profile.sources.pop()
+  assert.equal((await resume(q)).reason,'context_changed')
+  const preview=await s.plan('subscription.refresh',{id:'daily'})
+  s.start()
+  s.item.pid='different'
+  assert.equal((await resume(preview)).reason,'context_changed')
+  s.item.pid='p'
+  const edit=await s.plan('subscription.edit',{id:'daily'})
+  s.now+=86400001
+  assert.equal((await resume(edit)).reason,'expired')
+  assert.deepEqual((await s.flow('status',{})).data.resumable,[])
+  assert.equal(s.writes.length,0)
+})
+
+test('restart between a verified read and its pinned follow-up requires a fresh preview and enforces one write',async t=>{
+  const s=setup(t)
+  const first=await s.plan('workflow.run',{id:'daily',steps:['subscription.verify','subscription.refresh'],forbid:['router']})
+  s.start()
+  const [draft]=(await s.flow('status',{})).data.resumable
+  assert.equal(draft.phase,'continuation')
+  const plan=await s.flow('plan',draft.resume.arguments)
+  assert.equal(plan.status,'needs_confirmation')
+  assert.deepEqual(plan.data.forbid,['router'])
+  assert.equal((await s.flow('status',{})).data.resumable.length,1)
+  assert.equal((await s.next(plan)).status,'succeeded')
+  s.start()
+  assert.equal((await s.next(first)).reason,'transition_used')
+  assert.deepEqual((await s.flow('status',{})).data.resumable,[])
+  assert.equal(s.writes.length,1)
+})
+
+test('a draft cannot silently narrow duplicate names or switch to a different failed source',async t=>{
+  const s=setup(t)
+  const resume=q=>s.plan('workflow.resume',{task_id:q.workflow_id})
+  const steps=['source.cleanup','subscription.verify']
+  s.subscriptions.push({id:'daily2',name:'日常',pid:'p'})
+  const duplicate=await s.plan('workflow.run',{subscription_name:'日常',steps})
+  assert.equal(duplicate.resumable,true)
+  s.start()
+  const renewed=await resume(duplicate)
+  assert.equal(renewed.form.max,2)
+  s.subscriptions.pop()
+  assert.equal((await resume(renewed)).reason,'context_changed')
+  const preview=await s.plan('workflow.run',{id:'daily',steps})
+  assert.equal(preview.data.preview.source_id,'offline')
+  s.start()
+  s.samples[1].state='online'
+  s.samples[1].candidates=4
+  s.samples[2].state='missing'
+  s.samples[2].candidates=0
+  assert.equal((await resume(preview)).reason,'source_changed')
+  assert.equal(s.writes.length,0)
+})
+
+test('terminal approval is cancelled when a draft is resumed in a different process',async t=>{
+  const s=setup(t)
+  const store=journal(s.home,()=>s.now)
+  s.terminal=true
+  s.start()
+  const plan=await s.plan('subscription.refresh',{id:'daily'})
+  assert.ok(plan.approval.command)
+  const request=store.request(plan.workflow_id)
+  store.accept(plan.workflow_id,request)
+  s.start()
+  const restored=await s.plan('workflow.resume',{task_id:plan.workflow_id})
+  assert.notEqual(restored.workflow_id,plan.workflow_id)
+  assert.equal(store.request(plan.workflow_id),undefined)
+  assert.equal(store.approved(plan.workflow_id,request.binding),false)
+  assert.equal((await s.next(restored)).status,'needs_confirmation')
+  assert.equal(s.writes.length,0)
+})
+
+test('discover asks for the exact duplicate immediately, then resumes the original operation with its restrictions',async t=>{
+  const s=setup(t)
+  s.subscriptions.push({id:'another',name:'日常',pid:'q',paused:true})
+  await s.read('subscription.verify',{id:'spare'})
+  const q=await s.guide('把同名的日常订阅改名为新日常。存在重名时请让我选。不要动软路由')
+  assert.equal(q.status,'needs_selection')
+  assert.equal(q.intent,'subscription.edit')
+  assert.equal(q.field,'id')
+  assert.equal(q.next.tool,'viawisp_plan')
+  assert.deepEqual(q.choices.map(r=>[r.id,r.pid,r.paused]),[['daily','p',false],['another','q',true]])
+  assert.equal(q.form.max,2)
+  assert.equal(q.resumable,true)
+  assert.equal(s.previews.length,0)
+  for(const bad of [{choice:0},{choice:3},{id:'spare'},{choice:2,forbid:[]},{id:'daily',values:{name:'跳过'}}]){
+    assert.equal((await s.next(q,bad)).reason,'context_changed')
+  }
+  const edit=await s.next(q,{choice:2})
+  assert.equal(edit.field,'values')
+  const plan=await s.next(edit,{name:'新日常'})
+  assert.equal(plan.status,'needs_confirmation')
+  assert.equal(plan.data.preview.id,'another')
+  assert.deepEqual(plan.data.forbid,['router'])
+  assert.equal((await s.next(q,{choice:1})).reason,'expired')
+  assert.equal(s.approvals.length,0)
+  assert.equal(s.writes.length,0)
+})
+
+test('duplicate selection rejects stale candidate metadata and never falls back to a different or excluded name',async t=>{
+  const s=setup(t)
+  s.subscriptions.push({id:'another',name:'日常',pid:'other'})
+  const choose=()=>s.guide('验证「日常」订阅下载')
+  const question=await choose()
+  assert.equal(question.next.tool,'viawisp_status')
+  s.item.pid='new-profile'
+  assert.equal((await s.next(question,{choice:1})).reason,'context_changed')
+  const check=await s.next(await choose(),{choice:1})
+  assert.equal(check.data.verified,true)
+  const prior=await s.guide('刷新日常订阅')
+  s.start()
+  const restored=await s.plan('workflow.resume',{task_id:prior.workflow_id})
+  assert.equal(restored.status,'needs_selection')
+  s.subscriptions.reverse()
+  assert.equal((await s.next(restored,{choice:2})).reason,'context_changed')
+  for(const request of ['验证「日常」和「备用」订阅下载','刷新订阅，不要动日常','验证「未知」订阅下载']){
+    const result=await s.guide(request)
+    assert.equal(result.choices,undefined,request)
+    assert.equal(result.next.arguments.intent,'subscription',request)
+  }
+  assert.equal(s.writes.length,0)
+})
+
+test('read-only policy.compile guides group, preset and regions without producing a write plan',async t=>{
+  const s=setup(t)
+  s.profile.groups.push({name:'Ai',type:'fallback',source:'ai'},{name:'Final',source:'none',include:['DIRECT']})
+  s.profile.ranking={countries:['SG']}
+  const start=await s.guide('只编译「日常」的「Ai」组模板，保留 AI 优选并允许日本，不保存。')
+  assert.deepEqual(start.next,{tool:'viawisp_status',arguments:{intent:'policy.compile',input:{id:'daily',group:'Ai'}}})
+  const groups=await s.read('policy.compile',{id:'daily'})
+  assert.deepEqual(groups.choices,['自动切换','Ai'])
+  assert.equal((await s.next(groups,{choice:2,preset:'privacy'})).reason,'context_changed')
+  const presets=await s.next(groups,{choice:2})
+  assert.equal(presets.field,'preset')
+  assert.equal((await s.next(start)).field,'preset')
+  assert.equal((await s.flow('plan',{workflow_id:presets.workflow_id,input:{choice:3}})).reason,'expired')
+  const regions=await s.next(presets,{choice:3})
+  assert.equal(regions.next.tool,'viawisp_status')
+  assert.deepEqual(regions.data.current_regions,['SG'])
+  const compiled=await s.next(regions,{regions:['JP']})
+  assert.equal(compiled.status,'succeeded')
+  assert.equal(compiled.next,undefined)
+  assert.equal(compiled.approval,undefined)
+  assert.deepEqual(s.compiled[0].values.groups,[{name:'Ai',preset:'privacy',allowed_regions:['JP']}])
+  assert.equal(s.previews.length,0)
+  assert.equal(s.writes.length,0)
+  assert.deepEqual((await s.flow('status',{})).data.resumable,[])
+  const draft=await s.read('policy.compile',{id:'daily',group:'Ai'})
+  s.profile.ranking.countries=['US']
+  assert.equal((await s.next(draft,{choice:3})).reason,'context_changed')
+})
+
+test('a template label is not a reference. Only numbered repairs can preserve or replace it, without escaping the current mode',async t=>{
+  const s=setup(t)
+  s.profile.groups.push({name:'Ai',source:'ai'},{name:'绕回',source:'all',include:['Ai']})
+  const bad={name:'Ai',preset:'privacy',allowed_regions:['JP'],include:['AI 优选']}
+  const input={id:'daily',groups:[bad]}
+  const compile=await s.read('policy.compile',input)
+  assert.equal(compile.status,'needs_selection')
+  assert.equal(compile.reason,'unknown_group_reference')
+  assert.equal(compile.next.tool,'viawisp_status')
+  assert.deepEqual(compile.choices.slice(1).map(c=>c.name),['自动切换','DIRECT','REJECT'])
+  assert.equal(compile.answers,undefined)
+  assert.equal(s.compiled.length,0)
+  assert.equal((await s.next(compile,{groups:[{...bad,include:[]}]})).reason,'context_changed')
+  assert.equal((await s.next(compile,{choice:1})).status,'succeeded')
+  assert.deepEqual(s.compiled[0].values.groups,[{name:'Ai',preset:'privacy',allowed_regions:['JP']}])
+  assert.equal(s.previews.length,0)
+  const wizard=await s.plan('policy.wizard',{id:'daily',group:'Ai',preset:'privacy',regions:'keep',include:['AI 优选']})
+  assert.equal(wizard.reason,'unknown_group_reference')
+  const p=await s.next(wizard,{choice:2})
+  assert.equal(p.status,'needs_confirmation')
+  assert.deepEqual(s.previews[0].values.groups,[{name:'Ai',preset:'privacy',include:['自动切换']}])
+  const q=await s.plan('policy.apply',input)
+  assert.equal(q.reason,'unknown_group_reference')
+  s.profile.groups[0].name='替换后的分组'
+  assert.equal((await s.next(q,{choice:2})).reason,'context_changed')
+  assert.equal(s.previews.length,1)
+  assert.equal(s.approvals.length,0)
+  assert.equal(s.writes.length,0)
+})
+
+test('reference checks honor actual group names, forward references, built-ins and cycle restrictions',async t=>{
+  const s=setup(t)
+  const group={name:'自动切换',preset:'basic'}
+  const change=groups=>s.read('policy.compile',{id:'daily',groups})
+  assert.equal((await change([{...group,include:['自动切换']}])).reason,'group_cycle')
+  assert.equal((await change([{...group,include:['B']},{name:'B',preset:'basic',create:true,include:['自动切换']}])).reason,'group_cycle')
+  assert.equal((await change([{...group,include:['B','DIRECT','REJECT']},{name:'B',preset:'basic',create:true}])).status,'succeeded')
+  s.profile.groups.push({name:'AI 优选',source:'all'})
+  assert.equal((await change([{...group,include:['AI 优选']}])).status,'succeeded')
+  assert.equal((await s.read('policy.compile',{id:'daily',groups:[group],preset:'privacy'})).reason,'mixed_policy_input')
+  assert.equal(s.compiled.length,2)
+  assert.equal(s.writes.length,0)
 })

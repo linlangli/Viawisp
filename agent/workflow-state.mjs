@@ -58,6 +58,19 @@ const record=z.strictObject({
   ]).optional()
 })
 const challenge=z.strictObject({expires:z.number().int(),prompt:z.string().max(1600),binding:hash})
+// A draft cannot authorize anything. Store stable IDs, constraints and hashes
+// only. Never serialize an arbitrary operation input or a remote response.
+const draftSchema=z.strictObject({
+  origin:hash,expires:z.int(),phase:z.enum(['question','preview','continuation']),
+  intent:z.enum(['workflow.run','policy.wizard','subscription.refresh','subscription.edit',
+    'source.add','source.detach','subscription.bind']),
+  target:hash.optional(),guard:hash.optional(),group:hash.optional(),selection:hash.optional(),label:hash.optional(),
+  input:z.strictObject({id:resource.optional(),steps:sequenceSteps.optional(),anchor:hash.optional(),
+    source_id:resource.optional(),preset:z.enum(['basic','performance','privacy']).optional(),
+    regions:z.literal('keep').optional(),...limits,
+    values:z.union([z.strictObject({source_id:resource}),z.strictObject({profile:resource}),
+      z.strictObject({paused:z.boolean()})]).optional()})
+})
 const ttl=86400000
 export function journal(home=homedir(),clock=Date.now) {
   const dir=join(home,'.config','viawisp','workflows')
@@ -92,11 +105,11 @@ export function journal(home=homedir(),clock=Date.now) {
     file(nonce(),'tmp')
     const rows=[]
     for(const name of readdirSync(dir)){
-      if(!/^[a-f0-9]{32}\.(json|tmp|request|approved|plan|claim|used)$/.test(name))continue
+      if(!/^[a-f0-9]{32}\.(json|tmp|request|approved|plan|claim|used|draft)$/.test(name))continue
       const path=join(dir,name)
       const st=lstatSync(path,{throwIfNoEntry:false})
       if(!st?.isFile())continue
-      if(Date.now()-st.mtimeMs>(/\.(json|claim|used)$/.test(name)?ttl:600000)){
+      if(Date.now()-st.mtimeMs>(/\.(json|claim|used|draft)$/.test(name)?ttl:600000)){
         try{unlinkSync(path)}catch{}
       }else if(name.endsWith('.json')){
         const row=get(name.slice(0,32))
@@ -105,7 +118,33 @@ export function journal(home=homedir(),clock=Date.now) {
     }
     return rows.sort((a,b)=>b.at-a.at)
   }
-  return {get,list,
+  function draft(id){
+    const row=read(id,'draft',draftSchema)
+    if(row&&row.expires>clock())return row
+  }
+  return {get,list,draft,
+    saveDraft(id,data){
+      const row=draftSchema.safeParse({...data,expires:clock()+ttl})
+      if(!row.success)return false
+      list()
+      write(id,'draft',row.data)
+      return true
+    },
+    drafts(origin){
+      const rows=readdirSync(dir).filter(n=>/^[a-f0-9]{32}\.draft$/.test(n)).flatMap(n=>{
+        const task_id=n.slice(0,32),row=draft(task_id)
+        if(!row||row.origin!==origin||row.input.anchor&&read(row.input.anchor.slice(0,32),'used',key))return []
+        return [{task_id,...row}]
+      })
+      const active=new Set(rows.filter(r=>r.phase!=='continuation').map(r=>r.input.anchor))
+      return rows.filter(r=>r.phase!=='continuation'||!active.has(r.input.anchor)).sort((a,b)=>b.expires-a.expires)
+    },
+    takeDraft(id){
+      if(!drop(id,'draft'))return false
+      drop(id,'request')
+      drop(id,'approved')
+      return true
+    },
     savePlan(id,data){list();write(id,'plan',pending.parse(data))},
     plan:id=>read(id,'plan',pending),
     pending(){
@@ -132,6 +171,7 @@ export function journal(home=homedir(),clock=Date.now) {
     challenge:(id,data)=>write(id,'request',challenge.parse(data)),
     request:id=>read(id,'request',challenge),
     cancel(id){
+      drop(id,'draft')
       drop(id,'request')
       drop(id,'approved')
       drop(id,'plan')

@@ -12,13 +12,13 @@
 
 ## viawisp_discover
 
-起点。request 传简短目标推荐意图，勿传地址或凭证。按 next 查询、预览或补充字段，复用已核对的 context_id。多个候选先核对。空参数发现服务和全部意图。传 intent 只查该项格式。
+起点。request 传简短目标，勿传地址或凭证。重名时直接展示 choices，等用户选择后按 next 传 input.choice，勿猜目标。空参数发现环境和意图。传 intent 查格式。
 
 参数 `intent? string, local_only? boolean, request? string`
 
 ## viawisp_status
 
-只读。versions 查版本，workflow.latest 按范围查最近任务。按 workflow_id 查阶段、备份及验收，超时继续查询原编号。subscription.verify 下载并解析订阅。空参数列出本机近期任务和有效服务计划。
+只读。policy.compile 省略 groups 即进入只读向导，按编号选分组和模板，模板标题不能当作引用。versions 查版本，workflow.latest 查最近任务。按 workflow_id 查阶段、备份及验收。subscription.verify 验证下载。空参数列出任务和草稿。详情按 more 调用 workflow.detail。
 
 参数 `intent? string, input? object, workflow_id? string`
 
@@ -30,7 +30,7 @@
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
 | `network` | `id? string, subscription_name? string, router_id? string, context_id? string` |
-| `policy.compile` | `id? string, subscription_name? string, groups [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], context_id? string` |
+| `policy.compile` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], groups? [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], context_id? string` |
 | `policy.templates` | `{}` |
 | `profile` | `id? string` |
 | `receipt` | `id string` |
@@ -42,13 +42,14 @@
 | `subscription` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.verify` | `id? string, subscription_name? string, context_id? string` |
 | `versions` | `scope? server / router / all, context_id? string` |
+| `workflow.detail` | `detail_id string` |
 | `workflow.latest` | `scope? server / router / all, upgrade? boolean` |
 
 ## viawisp_diagnose
 
-只读诊断。network 按 input.subscription_name 查询已有采集，不启动探测。
+只读诊断。network 按 input.subscription_name 查询已有采集，不启动探测。同名按 workflow_id 和编号继续。
 
-参数 `intent string, input? object`
+参数 `intent? string, input? object, workflow_id? string`
 
 | intent | input |
 |---|---|
@@ -58,7 +59,7 @@
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
 | `network` | `id? string, subscription_name? string, router_id? string, context_id? string` |
-| `policy.compile` | `id? string, subscription_name? string, groups [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], context_id? string` |
+| `policy.compile` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], groups? [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], context_id? string` |
 | `policy.templates` | `{}` |
 | `profile` | `id? string` |
 | `receipt` | `id string` |
@@ -69,11 +70,12 @@
 | `subscription` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.verify` | `id? string, subscription_name? string, context_id? string` |
 | `versions` | `scope? server / router / all, context_id? string` |
+| `workflow.detail` | `detail_id string` |
 | `workflow.latest` | `scope? server / router / all, upgrade? boolean` |
 
 ## viawisp_plan
 
-workflow.run 按 steps 和 when 逐步预览升级、验证、清理或刷新。保留 forbid 限制，按 next 继续。policy.wizard 引导配置分组。subscription.setup 引导接入和发布。server.setup 优先复用，server.upgrade 仅升级服务端，router.upgrade 单独预览。
+按 next 预览，选择时只填 input.choice（从 1 开始）。workflow.resume 恢复草稿并重新预览。workflow.run 按 steps、when 逐步升级、验证、清理或刷新，保留 forbid。policy.wizard 配置分组。subscription.setup 接入发布。server.setup 优先复用，server.upgrade 仅升级服务端，router.upgrade 单独预览。
 
 参数 `intent? string, input? object, workflow_id? string`
 
@@ -117,17 +119,18 @@ workflow.run 按 steps 和 when 逐步预览升级、验证、清理或刷新。
 | `server.setup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, proxy? external / caddy, onboard? true, forbid? [restart / publish / router / server / write]` |
 | `server.site` | `domain string, ssh {host string, user? string, port? integer, sudo? boolean}, service nginx / caddy, accept_acme_terms boolean, forbid? [restart / publish / router / server / write]` |
 | `server.upgrade` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, when? needed, forbid? [restart / publish / router / server / write], context_id? string` |
-| `source.add` | `id? string, subscription_name? string, values {source_id string} 或 {source_id string, name string, handle string}, forbid? [restart / publish / router / server / write], context_id? string` |
-| `source.detach` | `id? string, subscription_name? string, values {source_id string}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `source.add` | `id? string, subscription_name? string, values? {source_id string} 或 {source_id string, name string, handle string}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `source.detach` | `id? string, subscription_name? string, values? {source_id string}, forbid? [restart / publish / router / server / write], context_id? string` |
 | `source.import` | `id string, values {name string, handle string}, forbid? [restart / publish / router / server / write]` |
 | `source.remove` | `id string, forbid? [restart / publish / router / server / write]` |
-| `subscription.bind` | `id? string, subscription_name? string, values {profile string}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `subscription.bind` | `id? string, subscription_name? string, values? {profile string}, forbid? [restart / publish / router / server / write], context_id? string` |
 | `subscription.create` | `id? string, values? {name string}, forbid? [restart / publish / router / server / write]` |
-| `subscription.edit` | `id? string, subscription_name? string, values {name? string, paused? boolean}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `subscription.edit` | `id? string, subscription_name? string, values? {name? string, paused? boolean}, forbid? [restart / publish / router / server / write], context_id? string` |
 | `subscription.refresh` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write], context_id? string` |
 | `subscription.remove` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write], context_id? string` |
 | `subscription.setup` | `domain? string, source_id? string, source_name? string, handle? string, profile_id? string, forbid? [restart / publish / router / server / write]` |
 | `subscription.unbind` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `workflow.resume` | `task_id string` |
 | `workflow.run` | `id? string, subscription_name? string, steps [server.upgrade / subscription.verify / source.cleanup / subscription.refresh 或 {step server.upgrade / subscription.verify / source.cleanup / subscription.refresh, when success / failure / needed}], ssh? {host string, user? string, port? integer, sudo? boolean}, source_id? string, anchor? string, forbid? [restart / publish / router / server / write], context_id? string` |
 
 ## viawisp_recover

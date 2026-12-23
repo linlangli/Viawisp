@@ -10,6 +10,11 @@
 
 - 查询版本用 `viawisp_status({"intent":"versions","input":{"scope":"server"}})`。scope 可选 server、router、all。构建不同无法推断版本先后。查最近一次服务端升级用 `viawisp_status({"intent":"workflow.latest","input":{"scope":"server","upgrade":true}})`，只定位当前实例、本机最近 24 小时内的记录。found=true 之后仍需按 next 查询实际结果。
 - 缺参数时按 field 和 data.schema 补充到 next.arguments.input。保留 workflow_id，不重新拼装原计划。多个候选需先澄清。检查服务连通性时 router.diagnose 的 check_service=true 只可使用已关联设备，唯一关联可以省略 connection_id。
+- 单一意图命中同名订阅时，discover 会直接返回 needs_selection 和匹配的 choices。按原顺序给用户显示编号、订阅 ID、策略 ID、暂停状态及更新时间。得到选择后，例如第 2 项，只在 next.arguments.input 填 `{"choice":2}`，调用 next.tool。不要新增 intent、覆盖限制或按整个订阅清单的顺序选。候选或绑定变化后重新发现。
+- 指定已有来源时可省略 source.add 的 values。只有一个可追加来源时插件会补入预览。source.detach 和 subscription.bind 缺少 values 时始终先选。根据原需求核对 choices，form.answer=choice 时以 `{"choice":2}` 回答第 2 项。订阅、分组和模板也支持编号。subscription.edit 追问 values 时可以只填 `{"name":"通勤"}` 或 `{"paused":false}`。不要同时提交编号和其他字段。需要新增来源时请走私密导入。
+- level=summary 表示省略了一部分查询数据。长清单先列 8 条，data.totals 给出总数。完整信息按 more 原样调用 workflow.detail，最多保留 5 分钟，仅限当前实例及 MCP 进程。缓存淘汰后重新做只读查询。more 不能替代 next。授权、风险和变更预览不截断。
+- 同一台管理电脑上用 `viawisp_status({})` 的 data.resumable 找到未提交的问答、预览或后续步骤。核对 intent、id、steps 和 forbid 后按对应 resume 调用 `viawisp_plan({"intent":"workflow.resume","input":{"task_id":"原草稿编号"}})`。仅恢复仍可核实的目标，普通草稿不继承授权，恢复后用新编号。绑定变化时停止。原已提交的任务按 workflows 和回执查询。
+- 本机草稿最长保留 24 小时。支持 workflow.run、已有分组的 policy.wizard、刷新订阅、暂停或恢复订阅以及已有来源和策略的选择等。只保存允许的标识、步骤、限制和校验摘要。自定义名称、地区列表、私密导入编号、SSH 参数等不随草稿落盘。没有 resumable 标记的普通问答或预览需重新发起。
 - 默认本机协议 2 对 standard 和 high 风险的写操作都要求本人单次批准。客户端模式的 execute 会请求本人确认。终端模式须由本人执行 approval.command，拒绝、过期或目标变化后不可执行原预览。普通配置的预览依赖原 MCP 进程。不可把风险等级或模型传入的 confirm 当成授权。
 - recovery.read_only 表示仅对故障做只读检查。evidence 记录核对结果，incomplete=true 表示检查未完成。下载未通过时核对暂停、绑定和来源，再查历史。回执丢失时按原编号复查，不能把只读检查本身当成执行成功。实例身份异常时停止变更。即使建议恢复，也要单独预览并获得本人批准。
 
@@ -52,7 +57,7 @@
 | 目的 | 工具与参数 |
 |---|---|
 | 查看本机模板及所需能力 | viawisp_status `{"intent":"policy.templates"}` |
-| 检查已有组 | viawisp_status `{"intent":"policy.compile","input":{"subscription_name":"日常","groups":[{"name":"自动切换","preset":"basic"}]}}` |
+| 只读向导检查已有组 | viawisp_status `{"intent":"policy.compile","input":{"subscription_name":"日常"}}`，按 next 依次选组和模板 |
 | 预览修改 | viawisp_plan `{"intent":"policy.apply","input":{"subscription_name":"日常","groups":[{"name":"Ai","preset":"privacy","allowed_regions":["JP","SG"]}]}}` |
 | 查询家庭网络故障 | viawisp_diagnose `{"intent":"network","input":{"subscription_name":"日常"}}` |
 
@@ -110,7 +115,8 @@
 
 - steps 最多五步。升级只放在首步，刷新和清理各限一次。data.sequence 标明当前步骤、剩余任务和是否合并刷新。每步完成按 next 原样传递目标和 anchor，不能自行换目标。running 只查原任务。停止或失败时之前完成的步骤保留，不批量回退。服务升级仍会验收全部订阅。
 - source.cleanup 只把上次发布中拉取失败、无可用缓存且候选数为零的来源列作候选。无法对应来源或没有其他确认在线的来源时不解绑。存在多个候选时按 source_id 选择一个。解绑会重新发布，merged=true 表示已包含紧随的刷新。没有候选时跳过清理，仍按用户要求执行后续步骤。
-- policy.wizard 依次选择 group、preset 和所需地区。basic 使用客户端自动测速，performance 使用现有综合优选，privacy 使用现有 AI 优选。regions 用 keep 保留，或传两位大写地区代码数组，影响此策略全部 AI 来源组。可选 include 和 domains 整组替换，省略保留。向导核对离线编译与应用预览，显示共享策略和历史数据影响。发布通过后按 next 验证下载。多个组同时调整可直接使用 policy.compile 和 policy.apply。
+- 单组优先使用向导。只编译使用 viawisp_status 的 policy.compile，省略 groups。修改使用 viawisp_plan 的 policy.wizard。两者均按 group、preset、regions 逐步收集缺少的字段。basic 使用客户端自动测速，performance 使用现有综合优选，privacy 使用现有 AI 优选。regions 用 keep 保留，或传两位大写地区代码数组，影响此策略全部 AI 来源组。只读分支到离线编译为止，修改分支还会核对应用预览并要求授权。多个组同时调整可直接使用 groups 传给 policy.compile 和 policy.apply。
+- 例如只检查「日常」的 Ai 组并允许日本，传 `{"intent":"policy.compile","input":{"subscription_name":"日常","group":"Ai","preset":"privacy","regions":["JP"]}}`。禁止把模板名自动拼入 include。引用和域名列表省略时保持不变，空列表表示清空。引用只能指向真实分组、同批新增分组或 DIRECT、REJECT。出现 unknown_group_reference 时按编号选择保留整组原有引用或替换指定错误项，仍然使用原工具和原编号。自引用和循环引用会被拒绝。
 - 查询成功后可复用返回的 context.context_id，放在下一次支持此字段的 input 中。只在当前 MCP 进程和实例内有效，15 分钟过期。订阅、服务、云端 router_id 和本机 connection_id 分开绑定。切换目标时删除旧引用并显式指定新目标。引用不含授权。过期或歧义时按 next 重新查询确认。
 - diff.changes 列出可安全展示的预期字段差异。phase 为 planned、pending、verified 或 unverified。只有 verified 可按 verification 中的回执或验收结果报告本步完成。未验证时不能宣称已生效。abbreviated=true 时仅有摘要。diff.recovery.available 为真时可按 intent 和 input 单独预览恢复，不能自动执行。有 check 时先按该查询核实最新回执。恢复配置无法找回被清除的历史数据。
 

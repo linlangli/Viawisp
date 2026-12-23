@@ -160,9 +160,29 @@ try {
     const inventory=await invoke('discover')
     assert.equal(inventory.data.server.source_workflows,true)
     assert.equal(inventory.data.server.policy_templates,true)
+    assert.equal(inventory.level,'summary')
+    const details=await invoke('status',inventory.more.arguments)
+    assert.equal(details.level,'detail')
+    assert.ok(details.data.installed)
+    assert.ok(details.data.capabilities.length)
     const catalog=await invoke('status',{intent:'policy.templates'})
     assert.deepEqual(catalog.data.templates.map(t=>t.preset),['basic','performance','privacy'])
     const item=inventory.data.subscriptions[0]
+    const question=await invoke('plan',{intent:'subscription.edit',input:{id:item.id}})
+    assert.equal(question.resumable,true)
+    const restarted=new Client({name:'resume-test',version:'1'})
+    await restarted.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp'],env:process.env,stderr:'ignore'}))
+    try{
+      const list=await restarted.callTool({name:'viawisp_status',arguments:{}})
+      const task=list.structuredContent.result.data.resumable.find(r=>r.task_id===question.workflow_id)
+      const again=await restarted.callTool({name:task.resume.tool,arguments:task.resume.arguments})
+      const resumed=again.structuredContent.result
+      assert.equal(resumed.field,'values')
+      assert.notEqual(resumed.workflow_id,question.workflow_id)
+      const short=await restarted.callTool({name:'viawisp_plan',arguments:{workflow_id:resumed.workflow_id,input:{name:'隔离预览'}}})
+      assert.equal(short.structuredContent.result.status,'needs_confirmation')
+      assert.equal(approvals.length,0)
+    }finally{await restarted.close()}
     const guide=await invoke('discover',{request:'只升级服务端，暂时不用升级软路由'})
     assert.deepEqual(guide.data.candidates.map(c=>c.intent),['server.upgrade'])
     assert.equal(guide.next.arguments.intent,'server.upgrade')
@@ -193,6 +213,37 @@ try {
     assert.equal(network.data.diagnosis.read_only,true)
     assert.equal(network.data.diagnosis.probe_started,false)
     if(process.env.TEST_TEMPLATE){
+      const start=await invoke('status',{intent:'policy.compile',input:{id:item.id}})
+      assert.equal(start.field,'group')
+      const select=async (question,find)=>{
+        const choice=question.choices.findIndex(find)+1
+        assert.ok(choice>0)
+        assert.equal(question.next.tool,'viawisp_status')
+        return invoke('status',{workflow_id:question.workflow_id,input:{choice}})
+      }
+      const template=await select(start,name=>name==='Ai')
+      const region=await select(template,c=>c.preset==='privacy')
+      assert.equal(region.field,'regions')
+      const checked=await invoke('status',{workflow_id:region.workflow_id,input:{regions:['JP','SG']}})
+      assert.equal(checked.status,'succeeded')
+      assert.equal(checked.data.preview.compilation.validation,'offline_mihomo_groups')
+      assert.equal(checked.approval,undefined)
+      assert.equal(checked.next,undefined)
+      const wrong=await invoke('status',{intent:'policy.compile',input:{id:item.id,groups:[
+        {name:'Ai',preset:'privacy',allowed_regions:['JP','SG'],include:['AI 优选']}]}})
+      assert.equal(wrong.status,'needs_selection')
+      assert.equal(wrong.reason,'unknown_group_reference')
+      const fixed=await select(wrong,c=>c.title.includes('保留'))
+      assert.deepEqual(fixed.data.preview,checked.data.preview)
+      assert.equal(approvals.length,0)
+      const sources=await invoke('plan',{intent:'source.detach',input:{id:item.id}})
+      assert.equal(sources.form.answer,'choice')
+      const selected=sources.choices.findIndex(c=>c.values.source_id==='missing')
+      assert.notEqual(selected,-1)
+      const removal=await invoke('plan',{workflow_id:sources.workflow_id,input:{choice:selected+1}})
+      assert.equal(removal.status,'needs_confirmation')
+      assert.equal(removal.completion.source_id,'missing')
+      assert.equal(removal.data.preview.id,item.id)
       const cleanup=await invoke('plan',{intent:'workflow.run',input:{id:item.id,
         steps:['source.cleanup','subscription.refresh','subscription.verify']}})
       assert.equal(cleanup.status,'needs_confirmation')
@@ -499,6 +550,7 @@ def check(folder):
         assert (package / path).exists(), path
     for file in ("workflow.mjs", "workflow-server.mjs", "workflow-state.mjs", "workflow-worker.mjs",
                  "workflow-jobs.mjs", "workflow-checks.mjs", "workflow-business.mjs",
+                 "workflow-form.mjs", "workflow-output.mjs", "workflow-drafts.mjs", "workflow-policy.mjs",
                  "workflow-diff.mjs", "workflow-context.mjs", "workflow-language.mjs", "workflow-rules.mjs"):
         assert (package / "agent" / file).exists()
     assert (package / "agent/tasks.mjs").exists()

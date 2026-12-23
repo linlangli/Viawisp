@@ -43,6 +43,16 @@ const presets=[
   ['privacy',/ai\s*优选|隐私优选|隐私模式|privacy/i]
 ]
 const groupNames=['自动切换','Proxies','Ai','Final']
+// Only unambiguous built-in labels may be suggested. Custom names are
+// selected later from the verified profile, never turned into include edges.
+export function compileRequest(text){
+  const matches=[...text.matchAll(/的\s*(?:[「“"]([^」”"]{1,80})[」”"]|(自动切换|Proxies|Ai|Final))\s*(?:策略组|分组|组)/giu)]
+  if(matches.length!==1)return {target:text}
+  const [phrase,quoted,known]=matches[0]
+  const group=groupNames.find(name=>name.toLowerCase()===(quoted??known).toLowerCase())
+  const target=text.replace(phrase,'')
+  return {target,...(group&&{group})}
+}
 export function groupRequest(text){
   if(!/分组|策略组|组(?:改|换|切换|调整|设)/.test(text)||/编译|只读|检查|查看|新建|创建|新增/.test(text))return
   const m=/(?:改成|改为|换成|设为|设置为|切换到|调整为|调整成|使用)(.+)$/u.exec(text)

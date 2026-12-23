@@ -14,7 +14,8 @@ export const templateGroups=z.array(z.strictObject({
   name,preset:z.enum(Object.keys(presets)),create:z.boolean().optional().describe('仅新增分组时显式为 true'),
   allowed_regions:z.array(z.string().regex(/^[A-Z]{2}$/)).min(1).max(64).optional()
     .describe('仅 privacy，作用于此策略全部 AI 来源分组。地区集合不区分顺序。'),
-  include:z.array(name).max(64).optional(),domains:z.array(name).max(128).optional()
+  include:z.array(name).max(64).optional().describe('仅在明确修改引用时提供。填写分组名、DIRECT 或 REJECT，不能用模板标题代替组名。省略保留现有引用。'),
+  domains:z.array(name).max(128).optional()
 })).min(1).max(32)
 
 export const templateErrors={
