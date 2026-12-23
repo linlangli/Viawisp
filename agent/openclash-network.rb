@@ -21,6 +21,29 @@ module ViawispNetwork
     %w[https tls tcp udp dhcp quic].find { |p| value.start_with?(p+'://') } || 'other'
   end
 
+  # Describe the native overwrite interface without returning script text or
+  # config names. A managed hook alone does not prove the core loaded it.
+  def hook_info(init, hook, config)
+    lines = init.lines.map(&:strip).reject { |s| s.empty? || s.start_with?('#') }
+    call = lines.find { |line| line.start_with?(HOOK + ' ') }
+    args = call.to_s.split.drop(1).reject { |w| w.match?(%r{\A[12]?>&?(?:/dev/null|[12])\z}) }
+    argument = args.index { |word| word.delete('"{}') == '$TMP_CONFIG_FILE' }
+    assignment = lines.find { |s| s.match?(%r{\bTMP_CONFIG_FILE=["']?/tmp/}) }.to_s
+    layout = if assignment.match?(%r{TMP_CONFIG_FILE=["']?/tmp/yaml_config_tmp_}) &&
+                assignment.include?('openclash.config.config_path') && assignment.include?('$5')
+               'prefixed'
+             elsif assignment.match?(%r{/tmp/\$\{?CONFIG_NAME\}?["']?\z})
+               'basename'
+             else
+               'unknown'
+             end
+    managed = hook.include?('# Viawisp network v1')
+    present = Array(config['proxy-groups']).any? { |g| g['name']=='Viawisp service' }
+    {'argument'=>argument ? argument+1 : 0, 'executable'=>File.executable?(HOOK),
+     'layout'=>layout,
+     'overlay'=>!managed ? 'unmanaged' : present ? 'present' : 'missing'}
+  end
+
   def facts(config, pid)
     dns = config.fetch('dns', {})
     hook = File.file?(HOOK) && !File.symlink?(HOOK) ? File.binread(HOOK, 65536) : ''
@@ -41,6 +64,7 @@ module ViawispNetwork
      'core_path' => !!(init =~ %r{TMP_CONFIG_FILE=["']?/tmp/}),
      'active_lines' => hook.lines.count { |line| !line.strip.empty? && !line.strip.start_with?('#') },
      'exists' => File.exist?(ROOT), 'managed' => hook.include?('# Viawisp network v1'),
+     'overwrite' => hook_info(init, hook, config),
      'nameservers' => Array(dns['nameserver']).map { |n| kind(n).dup },
      'fallback' => Array(dns['fallback']).map { |n| kind(n).dup },
      'policy_count' => (dns['nameserver-policy'] || {}).size,

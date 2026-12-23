@@ -39,7 +39,7 @@ module ViawispOverlay
     else
       raise unless matches.empty? && !policy.key?(host) && Array(dns['proxy-server-nameserver']).empty? &&
                    Array(dns['direct-nameserver']).empty? && dns['enable'] && !rules.include?(rule) &&
-                   !rules.any? { |r| r.to_s.downcase.start_with?("domain,#{host},") }
+                   !rules.any? { |r| r.to_s.split(',').map(&:strip).any? { |v| v.casecmp(host).zero? || v==GROUP } }
       dns['proxy-server-nameserver'] = resolvers.dup
       dns['nameserver-policy'] = policy.merge(host=>resolvers.map(&:dup))
       groups << group
@@ -78,11 +78,12 @@ module ViawispOverlay
   def hook(path)
     state = YAML.safe_load(File.read("#{BASE}/state",4096))
     name = state.fetch('name')
-    return unless /\A[[:alnum:]_.-]{1,96}\.yaml\z/.match?(name) && path=="/tmp/#{name}"
+    return unless /\A[[:alnum:]_.-]{1,96}\.yaml\z/.match?(name)
+    return unless ["/tmp/#{name}", "/tmp/yaml_config_tmp_#{name}"].include?(path)
     active = IO.popen(['uci','-q','get','openclash.config.config_path'], &:read).strip
     return unless active=="/etc/openclash/config/#{name}"
     stat = File.lstat(path)
-    return unless stat.file? && stat.uid.zero? && stat.size.between?(1,4*1024*1024)
+    return unless stat.file? && stat.uid.zero? && stat.nlink==1 && stat.size.between?(1,4*1024*1024)
     atomic(path,render(File.read(path),state))
   end
 end

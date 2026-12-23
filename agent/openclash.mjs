@@ -71,6 +71,8 @@ const summary = z.object({
   network_support:z.object({tools:z.array(z.enum(['curl','nslookup','dig','timeout','su','runuser','setpriv','busybox','sha256sum'])),
     core_path:z.boolean(),ends_exit:z.boolean(),bypass:z.boolean(),socket:z.boolean(),uid:count,root:z.boolean(),hook:z.boolean(),temp:z.boolean(),exit_lines:count,active_lines:count,
     exists:z.boolean(),managed:z.boolean(),nameservers:resolvers,fallback:resolvers,policy_count:count,direct_count:count,
+    overwrite:z.object({argument:count,executable:z.boolean(),layout:z.enum(['prefixed','basename','unknown']),
+      overlay:z.enum(['unmanaged','present','missing'])}).optional(),
     proxy_count:count,dns_enabled:z.boolean(),filter:z.enum(['blacklist','whitelist']),core_standard:z.boolean()}).optional(),
   trace:trace.optional(),
   comparison:z.object({group:z.enum(['Final','Proxies','自动切换']),source_index:z.int().positive(),

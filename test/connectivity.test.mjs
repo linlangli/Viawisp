@@ -59,7 +59,9 @@ test('router backup, rollback on failed verification and explicit restore keep t
   const src=[file('overlay'),file('network'),file('connectivity')].join('\n').replaceAll('/etc/',dir+'/etc/')
     .replaceAll('/tmp/lock/',dir+'/lock/').replace('File.stat(ROOT).uid.zero?', 'File.stat(ROOT).uid==Process.uid')
     .replace("IO.popen(['uci','-q','changes','openclash']", "IO.popen(['true']").replace('sleep 2','sleep 0')
+    .replaceAll('"/tmp/', '"'+dir+'/tmp/').replace('stat.uid.zero?', 'stat.uid==Process.uid')
   writeFileSync(join(dir,'job.rb'),src)
+  writeFileSync(join(dir,'uci'),'#!/bin/sh\necho "'+dir+'/etc/openclash/config/home.yaml"\n',{mode:0o700})
   writeFileSync(join(dir,'sha256sum'),'#!/bin/sh\nexec shasum -a 256 "$@"\n',{mode:0o700})
   const code=`
     require 'fileutils'
@@ -82,13 +84,19 @@ test('router backup, rollback on failed verification and explicit restore keep t
       def self.source_digest(path); ViawispNetwork.sha(File.read(path)); end
     end
     module ViawispNetwork
-      def self.facts(*); Hash.new(true).merge('managed'=>false,'proxy_count'=>0,'direct_count'=>0,'exit_lines'=>1); end
+      def self.facts(config,*)
+        init=%q{TMP_CONFIG_FILE="/tmp/yaml_config_tmp_$(uci -q get openclash.config.config_path | awk -F '/' '{print $5}' 2>/dev/null)"}+"\\n"+HOOK+' 2>/dev/null "$TMP_CONFIG_FILE"'
+        overwrite = hook_info(init,File.read(HOOK),config)
+        raise unless overwrite['layout']=='prefixed' && overwrite['argument']==1
+        Hash.new(true).merge('managed'=>false,'proxy_count'=>0,'direct_count'=>0,'exit_lines'=>1,'overwrite'=>overwrite)
+      end
       def self.check(*); {'hosts'=>1,'rows'=>[1,2].map{|i| {'node'=>true,'direct'=>true,'index'=>i}}}; end
       def self.controller_reload(*); true; end
       def self.live?(*); true; end
       def self.normal_https(*); $ok; end
     end
-    def call(op,stamp='-'); ViawispNetwork.apply(op,'cloud.test','owner',stamp,'helper'); end
+    File.chmod(0o700,HOOK)
+    def call(op,stamp='-'); ViawispNetwork.apply(op,'cloud.test','owner',stamp,$helper||'helper'); end
     $ok=false
     plan=call('plan_enable')
     raise plan.inspect unless plan['status']=='ready'
@@ -99,6 +107,30 @@ test('router backup, rollback on failed verification and explicit restore keep t
     enabled=call('apply_enable',plan['revision'])
     raise enabled.inspect unless enabled['status']=='installed' && File.read(ROOT+'/before.yaml')==raw
     raise unless call('plan_enable')['status']=='current'
+    # Simulate a native refresh replacing just the generated profile.
+    before=File.read(HOOK)
+    $helper='updated'
+    File.write(path,raw.sub('MATCH,Final','DOMAIN,cloud.test,Final'))
+    raise unless call('plan_enable')['error']=='incompatible'
+    File.write(path,raw)
+    fix=call('plan_enable')
+    raise fix.inspect unless fix['repair'] && File.read(ROOT+'/overlay.rb')=='helper'
+    raise unless call('apply_enable',plan['revision'])['error']=='changed'
+    $ok=false
+    failed=call('apply_enable',fix['revision'])
+    raise failed.inspect unless failed['error']=='rolled_back' && File.read(ROOT+'/overlay.rb')=='helper' && File.read(path)==raw && File.read(HOOK)==before
+    $ok=true
+    repaired=call('apply_enable',fix['revision'])
+    raise repaired.inspect unless repaired['status']=='installed' && File.read(ROOT+'/overlay.rb')=='updated'
+    raise unless File.read(ROOT+'/repair-'+repaired['backup']+'/before.yaml')==raw && before==File.read(HOOK)
+    raise unless call('plan_enable')['status']=='current'
+    Dir.mkdir('tmp')
+    %w[home.yaml yaml_config_tmp_home.yaml other.yaml yaml_config_tmp_other.yaml].each do |file|
+      temp=ENV.fetch('HOME')+'/tmp/'+file
+      File.write(temp,raw)
+      ViawispOverlay.hook(temp)
+      raise file unless File.read(temp)==(file.end_with?('home.yaml') ? File.read(path) : raw)
+    end
     restored=call('apply_restore',call('plan_restore')['revision'])
     raise restored.inspect unless restored['status']=='restored' && File.read(HOOK)==original && File.read(path)==raw
     raise unless File.read(CORE+'/config/home.yaml')=='unmodified'

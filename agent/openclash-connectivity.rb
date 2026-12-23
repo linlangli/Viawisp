@@ -73,41 +73,70 @@ module ViawispNetwork
     info = facts(config,pid)
     return {'error'=>'unsupported'} unless info.values_at('root','hook','temp','ends_exit','core_path','core_standard').all? &&
       info['exit_lines']==1 && File.size(HOOK)<65536 && OpenClash.controller(config,'configs')['mode']=='rule'
+    support = info['overwrite']
+    return {'error'=>'unsupported'} unless remove ||
+      (support['argument']==1 && support['executable'] && support['layout']!='unknown')
     hook = File.binread(HOOK)
     raw = File.read(path)
+    repair = false
     return {'error'=>'changed'} if File.symlink?(ROOT)
     if File.exist?(ROOT)
       return {'error'=>'changed'} unless File.directory?(ROOT) && File.stat(ROOT).uid.zero? && File.stat(ROOT).mode & 0o077 == 0
-      state = YAML.safe_load(File.read("#{ROOT}/state",4096))
+      previous = File.binread("#{ROOT}/state",4096)
+      helper = File.binread("#{ROOT}/overlay.rb")
+      state = YAML.safe_load(previous)
       saved = File.binread("#{ROOT}/before.sh")
       return {'error'=>'changed'} unless state.values_at('name','host','owner')==[name,host,owner] &&
-        patch(saved)==hook && sha(File.binread("#{ROOT}/overlay.rb"))==state['helper']
-      candidate = ViawispOverlay.render(raw,state,true)
-      return {'status'=>'current','backup'=>state['backup'],'direct'=>live?(config,host,true)} unless remove
-      next_hook = saved
+        patch(saved)==hook && sha(helper)==state['helper']
+      if remove || support['overlay']!='missing'
+        candidate = ViawispOverlay.render(raw,state,true)
+        return {'status'=>'current','backup'=>state['backup'],'direct'=>live?(config,host,true)} unless remove
+        next_hook = saved
+      else
+        # A native refresh can replace the generated YAML while leaving the
+        # owned hook intact. Reject partial overlays and custom DNS settings.
+        return {'error'=>'changed'} unless live?(config,host,false)
+        candidate = ViawispOverlay.render(raw,state)
+        repair = true
+        next_hook = hook
+      end
     else
       return {'status'=>'absent'} if remove && !info['managed']
       return {'error'=>'changed'} if info['managed'] || remove
+    end
+    if !remove
       return {'error'=>'policy'} if info['proxy_count']>0 || info['direct_count']>0 || !info['bypass']
       test = check(config,host,pid)
       good = Array(test['rows']).select { |row| row['node'] && row['direct'] && !row['tcp'] }
       return {'error'=>'dns'} unless good.size>=2
       pool = config.dig('dns','nameserver').map(&:to_s).select { |v| public_v4?(v) }.uniq
-      selected = good.take(2).map { |row| pool.fetch(row['index']-1) }
-      state = {'name'=>name,'host'=>host,'owner'=>owner,'resolvers'=>selected,'hosts'=>test['hosts'],
+      verified = good.map { |row| pool.fetch(row['index']-1) }
+      selected = repair ? state.fetch('resolvers') : verified.take(2)
+      return {'error'=>'dns'} unless (selected - verified).empty?
+      state = (state || {}).merge('name'=>name,'host'=>host,'owner'=>owner,'resolvers'=>selected,'hosts'=>test['hosts'],
                'helper'=>sha(overlay),'had_policy'=>config['dns'].key?('nameserver-policy'),
-               'had_proxy'=>config['dns'].key?('proxy-server-nameserver')}
-      next_hook = patch(hook)
-      candidate = ViawispOverlay.render(raw,state)
+               'had_proxy'=>config['dns'].key?('proxy-server-nameserver'))
+      next_hook ||= patch(hook)
+      candidate ||= ViawispOverlay.render(raw,state)
     end
-    revision = sha([action.split('_').last,source,OpenClash.source_digest(source),sha(raw),sha(hook),sha(overlay),YAML.dump(state)].join("\0"))
+    revision = sha([action.split('_').last,source,OpenClash.source_digest(source),sha(raw),sha(hook),sha(overlay),
+                    repair,previous,support['layout'],YAML.dump(state)].join("\0"))
     summary = {'status'=>'ready','revision'=>revision,'hosts'=>state['hosts'],
                'resolvers'=>state['resolvers'].map { |ns| kind(ns).dup }}
+    summary['repair'] = true if repair
     summary['backup'] = state['backup'] if remove
     return summary unless write
     return {'error'=>'changed'} unless stamp==revision && File.binread(HOOK)==hook && File.read(path)==raw &&
       OpenClash.uci('config_path')==source && OpenClash.active_pid(path)==pid && !File.exist?('/tmp/lock/openclash_subs.lock')
-    unless remove
+    if repair
+      return {'error'=>'changed'} unless File.binread("#{ROOT}/state")==previous && File.binread("#{ROOT}/overlay.rb")==helper
+      backup = File.binread('/dev/urandom',12).unpack('H*').first
+      Dir.mkdir("#{ROOT}/repair-#{backup}",0o700)
+      save("repair-#{backup}/before.yaml",raw)
+      save("repair-#{backup}/before.sh",hook)
+      save("repair-#{backup}/state",previous)
+      save("repair-#{backup}/overlay.rb",helper)
+    elsif !remove
       Dir.mkdir(ROOT,0o700)
       state['backup'] = File.binread('/dev/urandom',12).unpack('H*').first
       save('before.sh',hook)
@@ -115,9 +144,14 @@ module ViawispNetwork
       save('overlay.rb',overlay)
       save('state',YAML.dump(state))
     end
-    backup = state['backup']
+    backup ||= state['backup']
     begin
-      ViawispOverlay.atomic(HOOK,next_hook)
+      if repair
+        ViawispOverlay.atomic("#{ROOT}/overlay.rb",overlay)
+        ViawispOverlay.atomic("#{ROOT}/state",YAML.dump(state))
+      else
+        ViawispOverlay.atomic(HOOK,next_hook)
+      end
       ViawispOverlay.atomic(path,candidate)
       raise unless controller_reload(config,path)
       ok = 3.times.any? do
@@ -130,10 +164,17 @@ module ViawispNetwork
     rescue StandardError
       begin
         raise unless [hook,next_hook].include?(File.binread(HOOK)) && [raw,candidate].include?(File.read(path))
-        ViawispOverlay.atomic(HOOK,hook)
+        if repair
+          raise unless [helper,overlay].include?(File.binread("#{ROOT}/overlay.rb")) &&
+            [previous,YAML.dump(state)].include?(File.binread("#{ROOT}/state"))
+          ViawispOverlay.atomic("#{ROOT}/overlay.rb",helper)
+          ViawispOverlay.atomic("#{ROOT}/state",previous)
+        else
+          ViawispOverlay.atomic(HOOK,hook)
+        end
         ViawispOverlay.atomic(path,raw)
         raise unless controller_reload(config,path) && live?(config,host,remove)
-        File.rename(ROOT,"#{ROOT}.#{backup}") unless remove
+        File.rename(ROOT,"#{ROOT}.#{backup}") unless remove || repair
         {'error'=>'rolled_back','backup'=>backup}
       rescue StandardError
         {'error'=>'unverified','backup'=>backup}
