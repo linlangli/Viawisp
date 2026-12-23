@@ -60,6 +60,8 @@ needs_input 或 needs_selection 按字段提问，将答案填入 next.arguments
 
 心跳离线时可用 viawisp_diagnose 的 router.diagnose，传已有 connection_id 和 check_service=true。仅从软路由访问已绑定实例的公开 HTTPS 入口，不传令牌。区分 DNS、连接、超时、TLS、HTTP 失败和缺少 curl。默认连接失败时会单独复测 IPv4。benchmark 表示连接地址属于 198.18.0.0/15，可能使用 Fake-IP，不能据此断言故障原因。入口可达不能证明上报成功。
 
+用户明确要求对照时，使用 router.diagnose 的 connection_id 和 compare_service=true。内核按 Final、Proxies、自动切换的顺序寻找可核对的当前节点，与 DIRECT 各探测两次已关联服务的公开 HTTPS 入口。会消耗少量流量并可能更新测速记录，不切换节点。空值表示未获得有效延迟，不能单凭延迟判断采集器实际出口或上报是否成功。
+
 ## 恢复与验收
 
 - 有 progress 时先看 steps。continuing 表示仍有后续，waiting 等待用户操作，partial 或 unverified 时报告未完成项。completed_with_skips 说明跳过原因。included 只代表计划合并，merged 才表示合并步骤已核验。不得把单步 succeeded 当成整体完成。

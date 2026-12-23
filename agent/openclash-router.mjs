@@ -481,11 +481,18 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
             return JSON.parse(reply)
           }})
       }
-      if (operation==='link_check') {
+      if (operation==='link_check' || operation==='compare_service') {
         const {result}=await plan(service,{connection_id:args.connection_id,recovery:true},signal)
         if (result.status!=='configured') return fail('collector_required','请核对已关联的采集服务。')
         const url=new URL(service)
         if (url.protocol!=='https:' || url.origin!==service) return fail('https_required','请核对服务地址。')
+        if (operation==='compare_service') {
+          const report=await inspect(result.ssh,signal,{compareOrigin:service})
+          if (!report.comparison) return fail('comparison_unavailable','无法核实运行配置、当前节点或内核测试结果。')
+          return done('diagnosed','已通过内核测试已关联服务的 HTTPS 入口。延迟仅表示本次探测结果，空值表示未取得有效延迟。未切换分组。',{
+            router_id:result.router_id,connection_id:args.connection_id,service,dns:report.dns,
+            router_self_proxy:report.flags.router_self_proxy,...report.comparison})
+        }
         const owner=result.router_id+':'+hash(service)+':'+result.subscription_id
         const response=await remote(result.ssh,'link-check',owner+'\n'+service+'\n',signal)
         const readings=response.split('\n').map(line=>{

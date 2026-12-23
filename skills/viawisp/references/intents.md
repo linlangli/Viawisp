@@ -78,7 +78,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `profile` | `id? string` |
 | `receipt` | `id string` |
 | `receipts` | `{}` |
-| `router.diagnose` | `connection_id? string, ssh? {host string, user? string, port? integer, host_key_alias? string}, router_id? string, check_service? boolean, context_id? string` |
+| `router.diagnose` | `connection_id? string, ssh? {host string, user? string, port? integer, host_key_alias? string}, router_id? string, check_service? boolean, compare_service? boolean, context_id? string` |
 | `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, context_id? string` |
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string, context_id? string` |

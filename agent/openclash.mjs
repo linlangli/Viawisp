@@ -49,7 +49,11 @@ const selection = z.discriminatedUnion('state', [
   z.object({state:z.literal('node'),source_index:count.positive()}),
   z.object({state:z.enum(['direct','reject','missing','unknown'])})
 ])
+const codes = z.array(z.int().min(0).max(599)).length(2)
+const samples = z.array(z.int().positive().max(65535).nullable()).length(2)
 const summary = z.object({
+  comparison:z.object({group:z.enum(['Final','Proxies','自动切换']),source_index:z.int().positive(),
+    direct_ms:samples,proxy_ms:samples,direct_controller:codes,proxy_controller:codes}).optional(),
   router_collector: z.boolean().optional(),
   observation: observation.optional(),
   openclash: version, core: version, memory_kib: count, available_kib: count.nullable(), core_rss_kib: count.nullable(),
@@ -74,7 +78,13 @@ const result = z.union([z.object({
 export async function inspectOpenClash(ssh, signal, settings) {
   let output
   let input = script
-  if (settings) {
+  if (settings?.compareOrigin) {
+    const origin=new URL(settings.compareOrigin)
+    if (origin.protocol!=='https:' || origin.origin!==settings.compareOrigin) throw Error()
+    const encoded=encodeURIComponent(origin.origin+'/.well-known/viawisp')
+    if (!/^[a-zA-Z0-9%._-]+$/.test(encoded)) throw Error()
+    input = `COMPARE_URL = '${encoded}'\n${script}`
+  } else if (settings) {
     const salt = z.string().regex(/^[a-f0-9]{32}$/).parse(settings.salt)
     const seconds = z.union([z.literal(-1), z.literal(1), z.literal(280)]).parse(settings.seconds)
     input = `OBSERVATION_SALT = '${salt}'\nOBSERVATION_SECONDS = ${seconds}\n${observer}\n${script}`
@@ -91,7 +101,7 @@ export async function inspectOpenClash(ssh, signal, settings) {
     { input: output, encoding: 'utf8', timeout: 5000, maxBuffer: 256 * 1024 })
   try {
     const report = result.parse(JSON.parse(data.stdout))
-    if (settings && !report.error && !report.observation) return { error: 'invalid_report' }
+    if (settings && !settings.compareOrigin && !report.error && !report.observation) return { error: 'invalid_report' }
     return report
   } catch {
     return { error: 'invalid_report', message: 'OpenClash 检查结果格式异常，请核对插件和内核版本。' }

@@ -57,18 +57,20 @@ module OpenClash
   end
 
   # Pass the authorization header on stdin, never through argv, a file or a redirect.
-  def controller(config, endpoint, limit = 2 * 1024 * 1024)
+  def controller(config, endpoint, limit = 2 * 1024 * 1024, timeout = 4)
     port = config['external-controller'].to_s[/:(\d{1,5})\z/, 1].to_i
     secret = config['secret'].to_s
     return {} unless port.between?(1, 65535) && !secret.match?(/[[:cntrl:]]/)
-    command = ['curl', '-q', '--noproxy', '*', '-fsS', '--max-time', '4',
+    command = ['curl', '-q', '--noproxy', '*', '-sS', '-w', '%{http_code}', '--max-time', timeout.to_s,
                '-H', '@-', "http://127.0.0.1:#{port}/#{endpoint}"]
     body = IO.popen(command, 'r+') do |io|
       io.puts("Authorization: Bearer #{secret}") unless secret.empty?
       io.close_write
-      io.read(limit + 1)
+      io.read(limit + 4)
     end
-    return {} unless $?.success? && body && body.bytesize <= limit
+    return {} unless $?.success? && body && body.bytesize.between?(3, limit + 3)
+    status = body.slice!(-3, 3).to_i
+    return {'controller_status' => status} unless status == 200
     # OpenClash ships ruby-yaml. On small images ruby-json may be absent.
     data = YAML.safe_load(body)
     data.is_a?(Hash) ? data : {}
@@ -148,6 +150,42 @@ module OpenClash
     index = indices[name]
     return unknown unless index && proxies.key?(name)
     {'state' => 'node', 'source_index' => index}
+  end
+
+  def compare_paths(config, original, proxies, encoded_url)
+    return unless proxies.is_a?(Hash) && proxies.dig('DIRECT', 'type').to_s.downcase == 'direct'
+    groups = config.fetch('proxy-groups', []).group_by { |g| g['name'] }
+    nodes = original.fetch('proxies', [])
+    indices = {}
+    nodes.each_with_index do |node, i|
+      name = node['name']
+      indices[name] = indices.key?(name) ? nil : i + 1
+    end
+    %w[Final Proxies 自动切换].each do |root|
+      choice = selected_node([root], groups, proxies, indices)
+      next unless choice['state'] == 'node'
+      index = choice['source_index']
+      node = nodes[index - 1]
+      name = node['name']
+      live = config.fetch('proxies', []).select { |n| n['name'] == name }
+      keys = %w[type server port]
+      next unless live.size == 1 && !node.values_at(*keys).include?(nil) && node.values_at(*keys) == live.first.values_at(*keys)
+      next if %w[direct reject pass].include?(node['type'].downcase) || %w[. ..].include?(name)
+      encoded = name.bytes.map { |b| '%%%02X' % b }.join
+      statuses = []
+      probe = lambda do |path|
+        reply = controller(config, "proxies/#{path}/delay?timeout=6000&url=#{encoded_url}", 4096, 8)
+        delay = reply['delay']
+        statuses << (delay ? 200 : reply.fetch('controller_status', 0))
+        delay if delay.is_a?(Integer) && delay.between?(1, 65_535)
+      end
+      direct = [probe.call('DIRECT')]
+      proxy = [probe.call(encoded), probe.call(encoded)]
+      direct << probe.call('DIRECT')
+      return {'group' => root, 'source_index' => index, 'direct_ms' => direct, 'proxy_ms' => proxy,
+              'direct_controller' => [statuses.first, statuses.last], 'proxy_controller' => statuses[1, 2]}
+    end
+    nil
   end
 
   def describe(config, proxies, rules, original, observer = nil)
@@ -247,6 +285,9 @@ module OpenClash
       'proxies_read' => !proxies.nil?, 'rules_read' => !rules.nil?,
       'runtime' => describe(config, proxies, rules, original, observer)
     }
+    if defined?(COMPARE_URL) && unchanged.call
+      result['comparison'] = compare_paths(config, original, proxies, COMPARE_URL)
+    end
     if observer
       proxies = rules = nil
       result['observation'] = observer.collect(config, original, path, result, unchanged)

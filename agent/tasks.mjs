@@ -41,7 +41,7 @@ const details = {
 }
 const inputs = {
   discover:{local_only:z.boolean().optional(),cloud_only:z.boolean().optional()},
-  diagnose:{...connection,ssh:target.optional(),router_id:rid.optional(),check_service:z.boolean().optional()},
+  diagnose:{...connection,ssh:target.optional(),router_id:rid.optional(),check_service:z.boolean().optional(),compare_service:z.boolean().optional()},
   status:{...connection,router_id:rid.optional(),view:z.enum(['scenes','rank','priority','selection','collection']).optional(),
     hours:z.int().min(1).max(168).optional(),include_names:z.boolean().optional()},
   plan:{goal:z.enum([...changes,...select]),...details,options:partialOpts.optional()},
@@ -193,9 +193,10 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
 
   async function read(tool,args,signal) {
     if (tool==='diagnose') {
-      if (args.check_service) {
+      if (args.check_service || args.compare_service) {
+        if (args.check_service && args.compare_service) return invalid(tool)
         if (!args.connection_id || args.ssh || args.router_id) return invalid(tool)
-        return normalize(tool,await router('link_check',{connection_id:args.connection_id},signal))
+        return normalize(tool,await router(args.compare_service?'compare_service':'link_check',{connection_id:args.connection_id},signal))
       }
       if (args.router_id) {
         if (args.ssh || args.connection_id) return invalid(tool)

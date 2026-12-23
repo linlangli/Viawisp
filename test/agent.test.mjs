@@ -361,3 +361,23 @@ test('full local MCP manages instance access without disclosing the bearer', asy
   assert.equal(result.structuredContent.result.data.copied, true)
   assert.ok(!JSON.stringify(result).includes(readFileSync(clipboard, 'utf8')))
 })
+
+test('service comparison pins a live proxy, alternates paths and omits identities',()=>{
+  const script=fileURLToPath(new URL('../agent/openclash.rb', import.meta.url))
+  const output=execFileSync('ruby',['-rjson','-r',script,'-e',`
+    def OpenClash.controller(config, endpoint, limit, timeout)
+      expected = ['DIRECT','%61%26%62','%61%26%62','DIRECT'][config['calls']]
+      raise unless endpoint == "proxies/#{expected}/delay?timeout=6000&url=encoded"
+      config['calls'] += 1
+      [{'delay'=>100},{'controller_status'=>504},{'controller_status'=>503},{'delay'=>120}][config['calls']-1]
+    end
+    node={'type'=>'ss','server'=>'private','port'=>443,'name'=>'a&b'}
+    config={'calls'=>0,'proxies'=>[node],'proxy-groups'=>[{'name'=>'Final','type'=>'select','proxies'=>['a&b']}]}
+    live={'Final'=>{'now'=>'a&b','all'=>['a&b']},'DIRECT'=>{'type'=>'Direct'},'a&b'=>{}}
+    result=OpenClash.compare_paths(config,config,live,'encoded')
+    live['Final']['now']='DIRECT'
+    raise if OpenClash.compare_paths(config,config,live,'encoded')
+    puts JSON.generate(result)
+  `],{encoding:'utf8'})
+  assert.deepEqual(JSON.parse(output),{group:'Final',source_index:1,direct_ms:[100,120],proxy_ms:[null,null],direct_controller:[200,200],proxy_controller:[504,503]})
+})
