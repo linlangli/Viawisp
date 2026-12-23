@@ -285,6 +285,13 @@ module OpenClash
       'proxies_read' => !proxies.nil?, 'rules_read' => !rules.nil?,
       'runtime' => describe(config, proxies, rules, original, observer)
     }
+    if defined?(ViawispNetwork) && unchanged.call
+      result['network_support'] = ViawispNetwork.facts(config, pid)
+      result['resolver_test'] = ViawispNetwork.check(config, TEST_ORIGIN, pid) if defined?(TEST_ORIGIN)
+    end
+    if defined?(TRACE_TARGET) && unchanged.call
+      result['trace'] = ServiceTrace.read(config, original, *TRACE_TARGET)
+    end
     if defined?(COMPARE_URL) && unchanged.call
       result['comparison'] = compare_paths(config, original, proxies, COMPARE_URL)
     end
@@ -298,7 +305,7 @@ module OpenClash
   end
 end
 
-if $PROGRAM_NAME == '-'
+if $PROGRAM_NAME == '-' && !defined?(VIAWISP_NETWORK_JOB)
   begin
     puts YAML.dump(OpenClash.report(defined?(OpenClash::Observer) ? OpenClash::Observer.new : nil))
   rescue StandardError

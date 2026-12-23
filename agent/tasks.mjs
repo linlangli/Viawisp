@@ -26,8 +26,8 @@ const service = {domain:endpoint.optional(),method:z.enum(['saved','file','servi
   service_ssh:ssh.optional().describe('只接入已部署的订阅服务主机。绝不能填软路由。')}
 const priorityGoals = ['collection','prioritize','unprioritize']
 const syncGoals = ['sync','unsync','reschedule','refresh']
-const changes = ['connect','link','install','upgrade','uninstall','observe','prepare','test','enable',...priorityGoals,...syncGoals]
-const undo = ['pause','rollback','remove']
+const changes = ['connectivity','connect','link','install','upgrade','uninstall','observe','prepare','test','enable',...priorityGoals,...syncGoals]
+const undo = ['restore_connectivity','pause','rollback','remove']
 const select = sceneKinds.map(id => 'optimize_' + id)
 const details = {
   ...connection,...link,...service,router_id:rid.optional(),kind:kind.optional(),options:opts.optional(),videos:videos.optional(),
@@ -41,7 +41,7 @@ const details = {
 }
 const inputs = {
   discover:{local_only:z.boolean().optional(),cloud_only:z.boolean().optional()},
-  diagnose:{...connection,ssh:target.optional(),router_id:rid.optional(),check_service:z.boolean().optional(),compare_service:z.boolean().optional()},
+  diagnose:{...connection,ssh:target.optional(),router_id:rid.optional(),check_service:z.boolean().optional(),compare_service:z.boolean().optional(),trace_service:z.boolean().optional(),test_resolvers:z.boolean().optional(),verify_subscription:z.boolean().optional()},
   status:{...connection,router_id:rid.optional(),view:z.enum(['scenes','rank','priority','selection','collection']).optional(),
     hours:z.int().min(1).max(168).optional(),include_names:z.boolean().optional()},
   plan:{goal:z.enum([...changes,...select]),...details,options:partialOpts.optional()},
@@ -82,7 +82,7 @@ const serviceRequired=goal=>ask(goal,'service_required','请提供已有服务�
 const invalid=goal=>stop(goal,'input','参数与任务不匹配。请核对目标、业务和本次预检结果。')
 const collectorActions = {install:'install',upgrade:'upgrade',uninstall:'remove'}
 const requiredTool = goal=>goal==='link'?'openclash_save':
-  priorityGoals.includes(goal)||syncGoals.includes(goal)?'viawisp_execute':
+  priorityGoals.includes(goal)||syncGoals.includes(goal)||['connectivity','restore_connectivity'].includes(goal)?'viawisp_execute':
   Object.hasOwn(collectorActions,goal)?'openclash_router_apply':'openclash_policy_apply'
 
 // Only use values returned by an allowlisted handler. Do not forward an
@@ -193,10 +193,14 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
 
   async function read(tool,args,signal) {
     if (tool==='diagnose') {
-      if (args.check_service || args.compare_service) {
-        if (args.check_service && args.compare_service) return invalid(tool)
-        if (!args.connection_id || args.ssh || args.router_id) return invalid(tool)
-        return normalize(tool,await router(args.compare_service?'compare_service':'link_check',{connection_id:args.connection_id},signal))
+      const checks=[args.check_service && 'link_check',args.compare_service && 'compare_service',
+        args.trace_service && 'trace_service',args.test_resolvers && 'test_resolvers',
+        args.verify_subscription && 'verify_download'].filter(Boolean)
+      if (checks.length) {
+        if (checks.length!==1 || !args.connection_id || args.ssh || args.router_id) return invalid(tool)
+        if (checks[0]==='verify_download') return normalize(tool,await syncSubscription(
+          {run,inspect,home,local,exchange,wait},{goal:'verify_download',connection_id:args.connection_id},signal))
+        return normalize(tool,await router(checks[0],{connection_id:args.connection_id},signal))
       }
       if (args.router_id) {
         if (args.ssh || args.connection_id) return invalid(tool)
@@ -276,6 +280,9 @@ export function taskManager({run, inspect=inspectOpenClash, home=homedir(), work
     }
     if (!params.connection_id) return execute?invalid(goal):selectLocal(goal,tool,args,signal)
     const {connection_id}=params
+    if (['connectivity','restore_connectivity'].includes(goal)) {
+      return normalize(goal,await router('network',{connection_id,action:goal,...approval},signal,notify),execute)
+    }
     if (syncGoals.includes(goal)) {
       const change=await syncSubscription({run,inspect,home,local,exchange,wait},args,signal,notify)
       return normalize(goal,change,execute)

@@ -30,7 +30,7 @@ const publishes=new Set(['source.cleanup','source.add','source.detach','subscrip
   'subscription.refresh','subscription.rollback','policy.apply','policy.wizard','policy.batch','profile.patch','monitor.patch',
   'router.prioritize','router.unprioritize'])
 const restarts=new Set(['server.upgrade','server.restore','server.repair','server.setup','server.migrate','server.deploy',
-  'router.install','router.upgrade','router.uninstall'])
+  'router.install','router.upgrade','router.uninstall','router.connectivity','router.restore_connectivity'])
 const conflicts={
   restart:'此操作可能重启组件或短暂中断服务，与禁止重启或中断的要求冲突。',
   publish:'此操作会发布或替换订阅内容，与禁止发布的要求冲突。',

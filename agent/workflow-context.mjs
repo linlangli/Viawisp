@@ -7,7 +7,7 @@ export function contextKind(intent,schema,input={}){
   if(!fields)return
   if(fields.id&&fields.subscription_name)return 'subscription'
   if(intent.startsWith('router.')){
-    if(fields.router_id&&fields.connection_id)return input.check_service||input.connection_id?'local':'cloud'
+    if(fields.router_id&&fields.connection_id)return input.check_service||input.trace_service||input.test_resolvers||input.verify_subscription||input.compare_service||input.connection_id?'local':'cloud'
     if(fields.router_id)return 'cloud'
     if(fields.connection_id)return 'local'
   }

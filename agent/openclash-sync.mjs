@@ -29,7 +29,7 @@ const reasons={
 }
 const digest=z.string().regex(/^[a-f0-9]{64}$/)
 const state=z.object({
-  reason:z.enum(Object.keys(reasons)).nullable(),
+  download_digest:digest.optional(),reason:z.enum(Object.keys(reasons)).nullable(),
   enabled:z.boolean(),minutes:z.int().nonnegative().nullable(),others:z.int().nonnegative(),
   same_address:z.int().nonnegative(),blank:z.int().nonnegative(),retain_rules:z.boolean(),
   scoped:z.boolean(),minute:z.int().min(0).max(59).nullable(),global:z.boolean(),
@@ -44,7 +44,7 @@ const state=z.object({
 const result=z.union([state,z.strictObject({reason:z.enum(Object.keys(reasons))})])
 const blocked=(reason,message,fields={})=>({status:'blocked',reason,...fields,next:{kind:'stop',message}})
 const done=(status,message,fields)=>({status,...fields,next:{kind:'done',message}})
-const clean=({stamp,reason,...safe})=>safe
+const clean=({stamp,reason,download_digest,...safe})=>safe
 const timerRunning=state=>state.timer?.service_enabled && state.timer.service_running &&
   state.timer.owner && state.timer.tab_dir && state.timer.running>0
 const timerStopped=data=>blocked('timer_inactive',
@@ -86,6 +86,20 @@ export async function syncSubscription({run,inspect,home,local,exchange=nativeSy
     return blocked('context_changed','管理服务或订阅地址未通过核验。')
   }
   const expected=createHash('sha256').update(url).digest('hex')
+  if (goal==='verify_download') {
+    const checked=await exchange(ssh,['verify_download',digest.parse(report.source_digest),expected],signal)
+    if (checked.reason || !checked.download_digest) return blocked('unverified','软路由未能校验已绑定的订阅下载，未刷新文件。')
+    const current=await run(['subscription','probe'],{data:{id:subscription_id,mode:'list'}},signal)
+    const publication=current.structuredContent?.result
+    if (current.isError || !Array.isArray(publication?.nodes) || !publication.nodes.length ||
+        digest.parse(publication.digest)!==checked.download_digest) {
+      return blocked('unverified','未核实软路由下载内容与最新发布一致，请核对是否刚刚更新。')
+    }
+    return done('verified','软路由已下载订阅，内容与当前发布一致。未执行刷新或重载。',{
+      connection_id,subscription_id,verified:true,nodes:publication.nodes.length,
+      matches_source:checked.download_digest===report.source_digest,enabled:checked.enabled,
+      minute:checked.minute,minutes:checked.minutes})
+  }
   const read=source=>exchange(ssh,['plan',digest.parse(source),expected],signal)
   const preview=await read(report.source_digest)
   const data={...scope,...clean(preview),phase:policy.status==='observing'?'passive':'none',

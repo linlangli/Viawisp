@@ -6,6 +6,7 @@ import { homedir, hostname } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 import { policyRequest, scenesRequest, registerPolicy, recoveryActions, videoCost, videoCandidate } from './openclash-policy.mjs'
+import { connectivity } from './openclash-connectivity.mjs'
 import { execute } from './ssh.mjs'
 import { openClashWorkflow, safeName } from './openclash-setup.mjs'
 import { inspectOpenClash } from './openclash.mjs'
@@ -444,7 +445,8 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
       if (!auth.url) return fail('service_required','请先通过 Viawisp 接入已有 v2 服务的管理员账号。')
       if (!auth.admin || auth.v1) return fail('service_access','需要本机已有的 v2 管理员权限。单独诊断可使用 viawisp_diagnose。')
       const service=auth.url
-      const recovery=operation.startsWith('policy_') && recoveryActions.includes(args.action)
+      const recovery=operation.startsWith('policy_') && recoveryActions.includes(args.action) ||
+        operation==='network' && args.action==='restore_connectivity'
       // auth status and the saved association are local. Never require a cloud
       // round trip to inspect, disarm or restore an already owned installation.
       const health=recovery ? null : await call('doctor',undefined,signal)
@@ -454,6 +456,16 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
       }
       if (operation.startsWith('policy_') && args.action==='observe' && health.router_observe!==1) {
         return fail('server_upgrade_required','当前云端不支持纯观察窗口，需先升级云端。')
+      }
+      if (operation==='network') {
+        const {result}=await plan(service,{connection_id:args.connection_id,recovery:true},signal)
+        if (result.status!=='configured' || !result.process || !recovery && (result.routing || result.process.available_kib<65536))
+          return fail('collector_required','请核对运行进程、可用内存与临时路由策略。')
+        if (!recovery) {
+          const verified=await openClashWorkflow({run,home,inspect,allowHistory:true})('plan',{connection_id:args.connection_id},signal)
+          if(verified.status!=='verified')return fail('unverified_profile','尚未核对已关联的活动订阅。')
+        }
+        return connectivity(result,args,signal,notify)
       }
       if (operation.startsWith('policy_')) {
         const {result,checksum,arch}=await plan(service,{connection_id:args.connection_id,recovery},signal)
@@ -481,11 +493,27 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
             return JSON.parse(reply)
           }})
       }
-      if (operation==='link_check' || operation==='compare_service') {
+      if (['link_check','compare_service','trace_service','test_resolvers'].includes(operation)) {
         const {result}=await plan(service,{connection_id:args.connection_id,recovery:true},signal)
         if (result.status!=='configured') return fail('collector_required','请核对已关联的采集服务。')
         const url=new URL(service)
         if (url.protocol!=='https:' || url.origin!==service) return fail('https_required','请核对服务地址。')
+        if (operation==='test_resolvers') {
+          const report=await inspect(result.ssh,signal,{testOrigin:service})
+          if (!report.resolver_test?.rows) return fail('resolver_test_unavailable','未取得有效解析检查结果。',{detail:report.resolver_test?.reason??report.error})
+          return done('diagnosed','已在内核运行用户下测试当前 DNS 与服务入口，未写入配置。',{
+            router_id:result.router_id,connection_id:args.connection_id,service,...report.resolver_test,info:report.network_support})
+        }
+        if (operation==='trace_service') {
+          if (!result.process || result.process.available_kib<32768) return fail('trace_unavailable','采集器进程未核实或内存不足。')
+          const report=await inspect(result.ssh,signal,{traceOrigin:service,pid:result.process.pid})
+          if (!report.trace) return fail('trace_unavailable','无法核实采集器连接，检查运行配置和系统支持。')
+          const correlated=Object.keys(report.trace.service_errors?.collector??{}).length>0
+          return done('diagnosed',correlated?'已用采集器本地地址、端口和时间匹配到服务连接错误。请单独核对 collector 统计。':
+            report.trace.route?'已匹配采集器连接。错误统计涵盖该服务最近一小时可读取的日志，可能包含其他客户端。':
+            '本次未匹配采集器路由，不能推断停机或直连。服务错误统计可能包含其他客户端。',{
+              router_id:result.router_id,connection_id:args.connection_id,service,dns:report.dns,...report.trace})
+        }
         if (operation==='compare_service') {
           const report=await inspect(result.ssh,signal,{compareOrigin:service})
           if (!report.comparison) return fail('comparison_unavailable','无法核实运行配置、当前节点或内核测试结果。')

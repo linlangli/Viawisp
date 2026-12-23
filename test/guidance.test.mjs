@@ -310,6 +310,9 @@ test('router service diagnosis uses only a unique trusted local association on e
   assert.equal(q.status,'needs_selection')
   assert.equal(q.field,'connection_id')
   assert.equal(q.next.arguments.input.check_service,true)
+  const trace=await s.flow('diagnose',{intent:'router.diagnose',input:{trace_service:true}})
+  assert.equal(trace.status,'needs_selection')
+  assert.equal(trace.next.arguments.input.trace_service,true)
   connections.length=0
   const missing=await s.next(suggestion)
   assert.equal(missing.next.tool,'viawisp_status')

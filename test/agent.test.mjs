@@ -59,6 +59,7 @@ test('server fingerprint tracks runtime changes independently of local setup and
   const files = bundle()
   assert.equal(files['agent/openclash.rb'], undefined)
   assert.equal(files['agent/openclash-observe.rb'], undefined)
+  assert.equal(files['agent/openclash-trace.rb'], undefined)
   const digest = serverDigest(files)
   assert.equal(JSON.parse(files['package.json']).serverDigest, digest)
   assert.equal(serverDigest(Object.fromEntries(Object.entries(files).reverse())), digest)
@@ -380,4 +381,33 @@ test('service comparison pins a live proxy, alternates paths and omits identitie
     puts JSON.generate(result)
   `],{encoding:'utf8'})
   assert.deepEqual(JSON.parse(output),{group:'Final',source_index:1,direct_ms:[100,120],proxy_ms:[null,null],direct_controller:[200,200],proxy_controller:[504,503]})
+})
+
+test('collector trace only matches owned sockets and exports bounded service error classes',()=>{
+  const code=`
+    meta={'network'=>'tcp','sourcePort'=>'1000','sourceIP'=>'192.0.2.1','host'=>'test.invalid','destinationPort'=>'443'}
+    row={'rule'=>'Match','metadata'=>meta,'chains'=>['private-node','Final'],'download'=>0}
+    trace=OpenClash::ServiceTrace
+    nodes=[{'name'=>'private-node'}]
+    args=[{'1000'=>'192.0.2.1'},'test.invalid',443,nodes]
+    raise if trace.match([row],{},*args.drop(1))
+    raise if trace.match([row],{'1000'=>'192.0.2.2'},*args.drop(1))
+    result=trace.match([row],*args)
+    log='time="2026-01-01T12:00:00+08:00" msg="[TCP] dial Final 192.0.2.1:1000 --> test.invalid:443 error: private-node dial tcp private-ip:443: i/o timeout"'
+    lines=[log,log.sub('12:00','09:00'),log.sub('test.invalid','other.test.invalid'),log.sub('443 error','4430 error')].join("\\n")
+    errors=trace.summarize(lines,'test.invalid',443,Time.utc(2026,1,1,4,1).to_i)
+    stamp=Time.utc(2026,1,1,4,0).to_i
+    dns=log.sub('private-node dial tcp private-ip:443: i/o timeout','private.invalid:443 connect error: dns resolve failed')
+    fail1=trace.summarize(dns,'test.invalid',443,stamp,['private.invalid'],{'192.0.2.1:1000'=>[stamp,stamp+1]})
+    fail2=trace.summarize(dns,'test.invalid',443,stamp,['other.invalid'],{'192.0.2.1:1000'=>[stamp-60,stamp-51]})
+    puts JSON.generate([result,errors,fail1,fail2])
+  `
+  const output=execFileSync('ruby',['-rjson','-r','./agent/openclash.rb','-r','./agent/openclash-trace.rb','-e',code],{encoding:'utf8'})
+  assert.doesNotMatch(output,/private|192\.0|invalid/)
+  const [route,errors,fail1,fail2]=JSON.parse(output)
+  assert.deepEqual(route,{rule:'Match',direct:false,final:true,source_index:1,received:false})
+  assert.deepEqual(errors.counts,{dial_timeout:1})
+  assert.deepEqual(fail1.collector,{dns:1,final:1,proxy_host:1,proxy_resolve_failed:1})
+  assert.deepEqual(fail2.collector,{})
+  assert.deepEqual(fail2.evidence,{dns:1,final:1})
 })

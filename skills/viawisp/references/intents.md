@@ -78,7 +78,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `profile` | `id? string` |
 | `receipt` | `id string` |
 | `receipts` | `{}` |
-| `router.diagnose` | `connection_id? string, ssh? {host string, user? string, port? integer, host_key_alias? string}, router_id? string, check_service? boolean, compare_service? boolean, context_id? string` |
+| `router.diagnose` | `connection_id? string, ssh? {host string, user? string, port? integer, host_key_alias? string}, router_id? string, check_service? boolean, compare_service? boolean, trace_service? boolean, test_resolvers? boolean, verify_subscription? boolean, context_id? string` |
 | `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, context_id? string` |
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string, context_id? string` |
@@ -111,6 +111,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `profile.patch` | `id? string, subscription_name? string, values object, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `profile.remove` | `id string, forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `router.collection` | `router_id? string, mode? standard / latency / paused, seconds? 300 或 360, report_choices? boolean, video_probe? boolean, download_probe? boolean, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
+| `router.connectivity` | `connection_id? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `router.enable` | `connection_id? string, kind? youtube / ps5, verified? true, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `router.install` | `connection_id? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `router.link` | `ssh? {host string, user? string, port? integer, host_key_alias? string}, subscription_id? string, subscription_name? string, forbid? [restart / publish / router / server / write / other_subscriptions]` |
@@ -158,6 +159,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 |---|---|
 | `router.pause` | `connection_id? string, kind? youtube / ps5, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `router.remove` | `connection_id? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
+| `router.restore_connectivity` | `connection_id? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `router.rollback` | `connection_id? string, kind? youtube / ps5, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `server.restore` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, backup string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `subscription.rollback` | `id? string, subscription_name? string, values {version integer}, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |

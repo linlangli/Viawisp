@@ -51,7 +51,28 @@ const selection = z.discriminatedUnion('state', [
 ])
 const codes = z.array(z.int().min(0).max(599)).length(2)
 const samples = z.array(z.int().positive().max(65535).nullable()).length(2)
+const reasons = ['dns','refused','unreachable','reset','tls','dial_timeout','timeout','eof','other']
+const evidence = z.partialRecord(z.enum([...reasons,'final','direct','match','proxy_host','service_host','no_ip','no_such_host','dns_timeout',
+  'proxy_resolve_failed','all_dns_failed','doh_error','udp_error','tcp_error']),count)
+const trace = z.object({
+  socket_seen:z.boolean(),checked_at:count,
+  route:z.object({rule:z.enum(['Domain','DomainSuffix','RuleSet','GeoIP','Match','SrcIPCIDR','other']),
+    direct:z.boolean(),final:z.boolean(),source_index:z.int().positive().nullable(),received:z.boolean()}).nullable(),
+  resolver:z.object({unique_servers:count,domain_nodes:count,nameservers:count,proxy_nameservers:count,respect_rules:z.boolean(),
+    fallback:count,protocols:z.partialRecord(z.enum(['udp','tcp','https','tls','quic','dhcp','system','other']),count)}),
+  service_errors:z.object({earliest:count.nullable(),latest:count,proxy_hosts:count,counts:z.partialRecord(z.enum(reasons),count),
+    evidence,collector:evidence}).nullable()
+})
+const resolvers = z.array(z.enum(['223.5.5.5','223.6.6.6','119.29.29.29','180.76.76.76','114.114.114.114','1.1.1.1','8.8.8.8',
+  'local','ipv4','https','tls','tcp','udp','dhcp','quic','other']))
 const summary = z.object({
+  resolver_test:z.object({reason:z.enum(['uid','scope','failed','ArgumentError','TypeError','Errno::ENOENT','Errno::EPERM']).optional(),
+    hosts:count.optional(),uid:z.boolean().optional(),rows:z.array(z.object({index:count,resolved:count,tcp:z.boolean(),service:z.boolean(),node:z.boolean(),direct:z.boolean()})).max(8).optional()}).optional(),
+  network_support:z.object({tools:z.array(z.enum(['curl','nslookup','dig','timeout','su','runuser','setpriv','busybox','sha256sum'])),
+    core_path:z.boolean(),ends_exit:z.boolean(),bypass:z.boolean(),socket:z.boolean(),uid:count,root:z.boolean(),hook:z.boolean(),temp:z.boolean(),exit_lines:count,active_lines:count,
+    exists:z.boolean(),managed:z.boolean(),nameservers:resolvers,fallback:resolvers,policy_count:count,direct_count:count,
+    proxy_count:count,dns_enabled:z.boolean(),filter:z.enum(['blacklist','whitelist']),core_standard:z.boolean()}).optional(),
+  trace:trace.optional(),
   comparison:z.object({group:z.enum(['Final','Proxies','自动切换']),source_index:z.int().positive(),
     direct_ms:samples,proxy_ms:samples,direct_controller:codes,proxy_controller:codes}).optional(),
   router_collector: z.boolean().optional(),
@@ -78,7 +99,18 @@ const result = z.union([z.object({
 export async function inspectOpenClash(ssh, signal, settings) {
   let output
   let input = script
-  if (settings?.compareOrigin) {
+  if (settings?.testOrigin) {
+    const origin=new URL(settings.testOrigin)
+    if (origin.protocol!=='https:' || origin.port || origin.origin!==settings.testOrigin || !/^[a-zA-Z0-9.-]+$/.test(origin.hostname)) throw Error()
+    const reader=readFileSync(new URL('./openclash-network.rb',import.meta.url),'utf8')
+    input = `TEST_ORIGIN = '${origin.hostname}'\n${reader}\n${script}`
+  } else if (settings?.traceOrigin) {
+    const origin=new URL(settings.traceOrigin)
+    if (origin.protocol!=='https:' || origin.origin!==settings.traceOrigin || !/^[a-zA-Z0-9.-]+$/.test(origin.hostname)) throw Error()
+    const pid=z.int().positive().parse(settings.pid)
+    const reader=readFileSync(new URL('./openclash-trace.rb',import.meta.url),'utf8')
+    input = `TRACE_TARGET = [${pid}, '${origin.hostname}', ${Number(origin.port||443)}]\n${reader}\n${script}`
+  } else if (settings?.compareOrigin) {
     const origin=new URL(settings.compareOrigin)
     if (origin.protocol!=='https:' || origin.origin!==settings.compareOrigin) throw Error()
     const encoded=encodeURIComponent(origin.origin+'/.well-known/viawisp')
@@ -90,7 +122,7 @@ export async function inspectOpenClash(ssh, signal, settings) {
     input = `OBSERVATION_SALT = '${salt}'\nOBSERVATION_SECONDS = ${seconds}\n${observer}\n${script}`
   }
   try {
-    const timeout = AbortSignal.timeout((45 + Math.max(0, settings?.seconds ?? 0)) * 1000)
+    const timeout = AbortSignal.timeout((45 + (settings?.traceOrigin || settings?.testOrigin ? 70 : Math.max(0, settings?.seconds ?? 0))) * 1000)
     output = await execute(ssh, 'ruby -', input, signal ? AbortSignal.any([signal, timeout]) : timeout)
   } catch (error) {
     if (error.message !== 'ssh_or_command_failed') throw error
@@ -101,7 +133,7 @@ export async function inspectOpenClash(ssh, signal, settings) {
     { input: output, encoding: 'utf8', timeout: 5000, maxBuffer: 256 * 1024 })
   try {
     const report = result.parse(JSON.parse(data.stdout))
-    if (settings && !settings.compareOrigin && !report.error && !report.observation) return { error: 'invalid_report' }
+    if (settings?.seconds!==undefined && !report.error && !report.observation) return { error: 'invalid_report' }
     return report
   } catch {
     return { error: 'invalid_report', message: 'OpenClash 检查结果格式异常，请核对插件和内核版本。' }

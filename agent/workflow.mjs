@@ -59,7 +59,7 @@ for(const [intent,schema] of Object.entries(serverInputs))
   })
 for(const [goal,schema] of Object.entries(routerSchemas)){
   if(goal==='connect'||goal==='observe')continue
-  add(['pause','rollback','remove'].includes(goal)?'recover':'plan','router.'+goal,schema,
+  add(['pause','rollback','remove','restore_connectivity'].includes(goal)?'recover':'plan','router.'+goal,schema,
     (ctx,input)=>ctx.router(goal,input))
 }
 add('plan','router.setup',routerSchemas.link,async(ctx,input)=>{
@@ -288,7 +288,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     return {...view,intent,workflow_id,...(draft&&{resumable:true}),next:next(tool,{workflow_id,input:{}})}
   }
   async function rebuild(id,saved,signal){
-    const tool=saved.intent==='server.restore'?'recover':'plan'
+    const tool=['server.restore','router.restore_connectivity'].includes(saved.intent)?'recover':'plan'
     const plan=await dispatch(tool,{intent:saved.intent,input:saved.input},signal,undefined,{...saved,id})
     if(!plan?.persistent||plan.binding!==saved.binding)throw Error('plan_changed')
     return plan
@@ -720,7 +720,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
           next:poll(row.workflow_id)}
       },
       readRouter:async(name,data)=>{
-        if(name==='diagnose'&&data.check_service&&!data.connection_id&&!data.ssh&&!data.router_id){
+        if(name==='diagnose'&&(data.check_service||data.trace_service)&&!data.connection_id&&!data.ssh&&!data.router_id){
           const index=normalized(await router('discover',{local_only:true},signal,notify))
           if(index.status!=='succeeded')return index
           if(index.data.service!==auth.url)return block('context_changed','本机关联不属于当前服务。')
@@ -766,7 +766,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         const step=stage(value.next.message,{...value.data,resolved},async(s,n)=>normalized(
           await router('execute',{...args,confirm:true},s,n)))
         // The router revision covers the prior binary, target artifact, owner and marker.
-        if(goal==='upgrade')step.guard=digest([args.revision,installed?.router])
+        if(['upgrade','connectivity','restore_connectivity'].includes(goal))step.guard=digest([args.revision,installed?.router])
         return step
       }}
     const {forbid,...params}=input
@@ -819,7 +819,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     if(indirect)return block(indirect.reason,indirect.message,{effect:indirect.effect})
     if(forbid)result.data.forbid=forbid
     if(digestAuth(await call('auth status'))!==origin)return block('context_changed','当前实例已变化，请重新预览。')
-    const persistent=Boolean(result.background||['server.site','server.pair','router.upgrade'].includes(intent))
+    const persistent=Boolean(result.background||['server.site','server.pair','router.upgrade','router.connectivity','router.restore_connectivity'].includes(intent))
     const cached=!resume&&!restored&&existing(scope)
     if(cached)return cached
     if(persistent&&!resume){

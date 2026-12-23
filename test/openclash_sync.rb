@@ -85,6 +85,30 @@ class NativeUpdateTest < Minitest::Test
     @router.perform('plan', @expected, nil, nil)
   end
 
+  def test_read_only_download_uses_only_the_saved_url
+    @data['viawisp_sync'] = 'config_subscribe'
+    @data['viawisp_sync.name'] = 'home'
+    @data['viawisp_sync.address'] = @url
+    bin = File.join(@dir, 'curl')
+    File.write(bin, <<~'SH')
+      #!/bin/sh
+      case "$*" in *subscriptions*) exit 1;; esac
+      read -r line
+      case "$line" in *service.test/subscriptions/*.yaml*) printf 'config200';; *) exit 1;; esac
+    SH
+    File.chmod(0o700, bin)
+    prior = ENV['PATH']
+    ENV['PATH'] = @dir + ':' + prior
+    result = @router.perform('verify_download', @expected, nil, nil)
+    assert_equal Digest::SHA256.hexdigest('config'), result['download_digest']
+    refute_includes result.to_s, @url
+    assert_nil @router.requested
+    @data['viawisp_sync.address'] = @url + 'other'
+    assert_equal 'different', @router.perform('verify_download', @expected, nil, nil)['reason']
+  ensure
+    ENV['PATH'] = prior if prior
+  end
+
   def test_refuse_conflicts_and_stale_plans
     old = plan['stamp']
     @data['@config_subscribe[1]'] = 'config_subscribe'

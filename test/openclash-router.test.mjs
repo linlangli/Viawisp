@@ -34,7 +34,14 @@ async function fixture(t) {
     runtime:{nodes:1,active_nodes:1,aligned_nodes:1,groups:[{type:'url-test'}]},
     observation:{runtime:'f'.repeat(64),network:'1'.repeat(16),path_digest:'c'.repeat(64)}
   }
-  const inspect=async()=>({...report,available_kib:state.memory})
+  const inspect=async(target,signal,settings)=>{
+    if(settings?.traceOrigin) {
+      assert.deepEqual(settings,{traceOrigin:service,pid:42})
+      assert.deepEqual(target,ssh)
+      return {...report,trace:state.trace}
+    }
+    return {...report,available_kib:state.memory}
+  }
   const run=async (cmd,{data})=>{
     const key=cmd.join(' ')
     if (state.networkDown && key!=='auth status') {
@@ -437,4 +444,18 @@ test('router commands fit small SSH servers and contain valid shell syntax',()=>
     assert.equal(syntax.status,0,op)
   }
   assert.throws(()=>routerScript('other'))
+})
+
+test('passive service trace requires an owned collector and excludes concurrent checks',async t=>{
+  const f=await fixture(t)
+  const input={...f.idArgs,trace_service:true}
+  assert.equal((await f.task('diagnose',input)).reason,'collector_required')
+  const p=await f.manager.request('plan',f.idArgs)
+  await f.manager.request('apply',{...p.next.arguments,confirm:true})
+  assert.equal((await f.task('diagnose',{...input,check_service:true})).status,'blocked')
+  assert.equal((await f.task('diagnose',input)).reason,'trace_unavailable')
+  f.trace={route:null,socket_seen:true,service_errors:{collector:{dns:1}}}
+  const reply=await f.task('diagnose',input)
+  assert.deepEqual(reply.data.service_errors.collector,{dns:1})
+  assert.deepEqual(f.effects,['install'])
 })

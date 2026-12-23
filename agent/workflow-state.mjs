@@ -33,7 +33,7 @@ const sequencePlan=serverPlan.extend({
     ssh:ssh.optional(),anchor:hash.optional(),...limits})
 })
 const pending=z.discriminatedUnion('intent',[serverPlan,sequencePlan,serverPlan.extend({
-  intent:z.literal('router.upgrade'),
+  intent:z.enum(['router.upgrade','router.connectivity','router.restore_connectivity']),
   input:z.strictObject({connection_id:z.string().regex(/^[a-f0-9]{24}$/).optional(),...limits})
 })])
 const counts=z.strictObject({identity:z.boolean(),build:z.boolean(),inventory:z.boolean(),

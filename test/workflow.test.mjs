@@ -453,7 +453,8 @@ DATA
   assert.equal(readFileSync(join(dir,'installed'),'utf8'),'prepared\n')
 })
 
-test('router upgrade survives process changes only for the approved revision, target and lifetime',async t=>{
+for(const goal of ['upgrade','connectivity','restore_connectivity'])
+test('router '+goal+' survives process changes only for the approved revision, target and lifetime',async t=>{
   const s=fixture(t)
   const input={connection_id:'a'.repeat(24)}
   let revision='b'.repeat(24), free=60000, writes=0
@@ -464,10 +465,10 @@ test('router upgrade survives process changes only for the approved revision, ta
       return {status:'done',data:{},next:{message:'verified'}}
     }
     return {status:'ready',data:{...input,router_id:'f'.repeat(32),free_kib:free},
-      next:{message:'upgrade',arguments:{...input,goal:'upgrade',revision}}}
+      next:{message:goal,arguments:{...input,goal,revision}}}
   }
   const call=(tool,args)=>s.start(true,undefined,router)(tool,args)
-  const preview=()=>call('plan',{intent:'router.upgrade',input})
+  const preview=()=>call(goal==='restore_connectivity'?'recover':'plan',{intent:'router.'+goal,input})
   const p=await preview(), id=p.workflow_id
   assert.equal(p.status,'needs_confirmation')
   assert.equal((await call('execute',p.next.arguments)).status,'needs_confirmation')

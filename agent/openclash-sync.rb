@@ -36,12 +36,35 @@ class OpenClashSync
   def matches?(key)
     url = get("#{key}.address")
     return false unless url
+    checksum_bytes(url) == @expected
+  end
+
+  def checksum_bytes(url)
     hash = IO.popen(['sha256sum'], 'r+') do |io|
       io.write(url)
       io.close_write
       io.read
     end
-    $?.success? && hash[/\A[a-f0-9]{64}/] == @expected
+    $?.success? && hash[/\A[a-f0-9]{64}/]
+  end
+
+  # Verify with the router's normal network path, without touching the active
+  # profile. No redirect, command-line URL, persistent file or response body
+  # in output. Recheck the exact bytes after reading UCI.
+  def download_digest
+    url = get("#{@key}.address").to_s
+    return unless %r{\Ahttps://[a-zA-Z0-9.-]+(?::\d+)?/subscriptions/[a-zA-Z0-9_-]{43}\.yaml\z}.match?(url) &&
+                  checksum_bytes(url) == @expected
+    limit = 4 * 1024 * 1024
+    cmd = ['curl','-q','--noproxy','*','--proto','=https','-fs','--max-time','15',
+           '--max-filesize',limit.to_s,'-w','%{http_code}','-K','-']
+    reply = IO.popen(cmd,'r+',err:'/dev/null') do |io|
+      io.puts(%Q{url = "#{url}"})
+      io.close_write
+      io.read(limit+4)
+    end
+    return unless $?.success? && reply && reply.bytesize.between?(4,limit+3) && reply.end_with?('200')
+    checksum_bytes(reply.byteslice(0,reply.bytesize-3))
   end
 
   def subscription
@@ -365,6 +388,12 @@ class OpenClashSync
     @expected = expected
     state = inspect_state
     return state if action == 'plan' || state['reason']
+    if action == 'verify_download'
+      return {'reason'=>'unverified'} unless state['record']=='matching'
+      value = download_digest
+      return {'reason'=>'unverified'} unless value
+      return state.merge('download_digest'=>value)
+    end
     return {'reason' => 'changed'} unless state['stamp'] == stamp && backup.match?(/\A[a-f0-9]{24}\z/)
     return enable(state['record'], backup) if action == 'sync' && !@meta
     return reschedule if action == 'reschedule' && @meta && @meta['backup'] == backup
