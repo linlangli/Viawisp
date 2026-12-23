@@ -6,8 +6,15 @@ import {resolve,join} from 'node:path'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import {workflows} from '../agent/workflow.mjs'
-import {journal} from '../agent/workflow-state.mjs'
+import {approvalProblem,journal} from '../agent/workflow-state.mjs'
 import {management} from '../agent/management.mjs'
+
+test('terminal diagnostics distinguish expired, absent and cancelled plans',()=>{
+  assert.match(approvalProblem(undefined,100),/找不到/)
+  assert.match(approvalProblem({expires:100},100),/过期/)
+  assert.match(approvalProblem({expires:200},100,'yes'),/已取消/)
+  assert.equal(approvalProblem({expires:200},100),undefined)
+})
 
 function home(t){
   const dir=mkdtempSync(join(tmpdir(),'viawisp-v2-'))

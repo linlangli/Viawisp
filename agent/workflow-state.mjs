@@ -193,18 +193,27 @@ export function journal(home=homedir(),clock=Date.now) {
   }
 }
 
+export function approvalProblem(data,now,answer) {
+  if(!data)return '找不到这条计划，可能已清理、取消或处理。请让 Agent 先核对原计划状态。'
+  if(data.expires<=now)return '计划已过期，请让 Agent 重新预览并使用新编号。'
+  if(answer!==undefined && answer!=='YES')return '未输入完整的大写 YES，本次计划已取消。'
+}
+
 export async function approve(id) {
-  if(!process.stdin.isTTY||!process.stdout.isTTY)throw Error()
+  if(!process.stdin.isTTY||!process.stdout.isTTY)return '请本人在本机交互式终端执行，不能使用管道或重定向。'
+  if(!key.safeParse(id).success)return '计划编号格式不正确，请核对完整命令。'
   const store=journal(), data=store.request(id)
-  if(!data || data.expires<=Date.now())throw Error()
+  const problem=approvalProblem(data,Date.now())
+  if(problem)return problem
   const terminal=createInterface({input:process.stdin,output:process.stdout})
   try{
     console.log('Viawisp · 单次授权',id)
     console.log(data.prompt.replace(/[\p{Cc}\p{Cf}]/gu,' '))
+    console.log('本机时间有效至',new Date(data.expires).toLocaleString('zh-CN',{hour12:false}))
     const answer=await terminal.question('同意上述具体操作请输入 YES，其他输入取消  ')
     if(answer!=='YES'||data.expires<=Date.now()){
       store.cancel(id)
-      throw Error()
+      return approvalProblem(data,Date.now(),answer) || '本次计划已取消。'
     }
     store.accept(id,data)
     console.log('已授权此计划，请返回 Agent 继续。')
