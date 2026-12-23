@@ -51,7 +51,7 @@ const changeQuestion=/是否|有没有|需要吗|要不要|能不能|检查|看�
 const targetIntents=new Set(['workflow.run','policy.wizard','subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
   'subscription.rollback','profile.patch','monitor.patch','monitor','network','history','policy.batch','policy.batch.compile','policy.compile','policy.apply','subscription'])
 
-export function recommend(request,env,lookup){
+export function recommend(request,env,lookup,repair){
   const picks=new Map()
   let forbid=[]
   const result=message=>{
@@ -85,7 +85,11 @@ export function recommend(request,env,lookup){
   forbid=restrictions(clauses)
   const positive=clauses.filter(c=>!negative.test(c))
   const selected=positive.join('，'),excluded=clauses.filter(c=>negative.test(c)).join('，')
-  const resolve=part=>targets(part,excluded,env,masked.labels)
+  if(repair){
+    const denied=excluded.replace(/(?:其他|其它|别的)订阅/g,'').replace(/「([^」]+)」/g,(q,v)=>masked.labels.get(v)??q)
+    if(env.subscriptions?.some(row=>row.name&&denied.includes(row.name)))repair.excluded=true
+  }
+  const resolve=part=>targets(part,excluded,env,masked.labels,repair?.allowMissing?repair:undefined)
   const joined=selected.toLowerCase()
   const hasRouter=routerWords.test(joined),hasServer=serverWords.test(joined)
   const component=hasServer||hasRouter?joined:text.toLowerCase()
@@ -289,7 +293,8 @@ export function summarize(result,tool,intent){
   if((action==='policy.batch'||action==='policy.batch.compile')&&data.page){
     const count=data.groups?.length??data.saved
     outcome='已暂存 '+count+' 组改动，'+(status==='needs_input'?'等待填写':'等待选择')
-    scope=data.mode==='compile'?'本轮只做离线编译，不保存。':'草稿仅在当前会话有效，整批预览后才可申请授权。'
+    scope=data.mode==='compile'?'本轮只做离线编译，不保存。':result.resumable?'本机 24 小时内可恢复，恢复后须重新核对整批。':
+      data.draft==='session_only'?'本批含无法保存的内容，仅当前会话有效。':'整批预览后才可申请授权。'
     step=result.message
   }
   if(['constraint_conflict','unsupported_condition','incomplete_request'].includes(result.reason))step=result.message

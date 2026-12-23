@@ -1,5 +1,5 @@
-// Only the session owns this draft. The client may select a displayed index
-// or answer one text field. No group array or authority is restored from text.
+// Replies select a displayed index or provide a single text field. Restored
+// editors have already been bound to the original subscription and policy.
 import {domainToASCII} from 'node:url'
 import {isIP} from 'node:net'
 import {templates,templateGroups} from './templates.mjs'
@@ -98,7 +98,7 @@ export function editBatch(ctx,profile,guard,readOnly,requested){
       ...(error&&{reason:error,correction:correction(error,page,'retry')})}
   }
 
-  if(!state)return show()
+  if(!reply)return show()
   const {action,name}=reply
   if(action==='cancel'||reply.text==='取消整批')return ctx.block('cancelled','整批编辑已取消，未生成计划。')
   if(reply.text==='返回'){

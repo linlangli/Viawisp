@@ -51,14 +51,21 @@ test('an explicit unknown name never becomes the only subscription, even after a
     const g=await guide(phrase)
     assert.ok(g.data?.candidates?.[0]?.needs_target,phrase)
     const r=await ask(phrase)
-    assert.equal(r.status,'needs_input',phrase)
+    const mixed=phrase.includes('验证日常')
+    assert.equal(r.status,mixed?'needs_input':'needs_selection',phrase)
     assert.equal(r.correction.code,'target_required')
-    assert.equal(r.session_id,undefined)
+    if(mixed)assert.equal(r.session_id,undefined)
+    else{
+      assert.deepEqual(r.choices.map(c=>c.id),['daily'])
+      assert.equal(r.form.answer,'choice')
+      assert.equal(r.next.arguments.input.session_id,r.session_id)
+      assert.equal(r.approval,undefined)
+    }
     assert.equal(audit.preview,undefined)
     assert.equal(audit.verified,undefined)
   }
   assert.equal((await ask('验证订阅下载')).data.id,'daily')
-  assert.equal((await ask('刷新旅行订阅')).status,'needs_input')
+  assert.equal((await ask('刷新旅行订阅')).status,'needs_selection')
   assert.equal((await ask('刷新订阅')).data.preview.id,'daily')
 })
 
@@ -181,7 +188,8 @@ test('exact names, overlapping names, multiple names and missing context cannot 
   assert.equal((await guide('刷新日常·三机场订阅')).next.arguments.input.id,'extended')
   assert.equal((await guide('刷新日常订阅')).next.arguments.input.id,'daily')
   assert.equal((await guide('改名日常订阅')).next.arguments.input.id,'daily')
-  for(const request of ['刷新日常·备用订阅','刷新日常订阅，然后验证「出差」订阅','验证日常和「日常·三机场」订阅下载',
+  assert.equal((await ask('刷新日常·备用订阅')).status,'needs_selection')
+  for(const request of ['刷新日常订阅，然后验证「出差」订阅','验证日常和「日常·三机场」订阅下载',
     '刷新日常订阅和旅行订阅','刷新刚才那条订阅','刷新旅行的订阅，日常不用动']){
     assert.equal((await ask(request)).status,'needs_input',request)
   }

@@ -3,10 +3,12 @@
 import {z} from 'zod'
 import {key} from './workflow-state.mjs'
 import {correction,retryAnswer} from './workflow-correction.mjs'
+import {shortView} from './workflow-choice.mjs'
 import {regionList} from './workflow-phrases.mjs'
 
 const text=z.string().trim().min(1).max(300).refine(s=>!/:\/\/|[\x00-\x08\x0e-\x1f]/.test(s))
 const start=z.strictObject({request:text})
+const change=z.strictObject({session_id:key,action:z.literal('change_target')})
 const answer=z.union([
   z.strictObject({session_id:key,choice:z.int().positive()}),
   z.strictObject({session_id:key,answer:z.union([text,z.boolean(),z.int()])})
@@ -39,9 +41,10 @@ function expand(q,{choice,answer}){
   }
 }
 
-export function simpleWizard(questions,handle,block,clock){
+export function simpleWizard(questions,plans,handle,block,clock){
   return async(input,signal,notify)=>{
-    const invoke=(tool,params)=>handle(tool,params,signal,notify)
+    const meta={short:true}
+    const invoke=(tool,params)=>handle(tool,params,signal,notify,meta)
     let result
     if(Object.hasOwn(input,'request')){
       const parsed=start.safeParse(input)
@@ -59,6 +62,9 @@ export function simpleWizard(questions,handle,block,clock){
             message:'请核对目标并补充完整请求，不会只执行部分操作。'+guide.message}
         result=await invoke(guide.next.tool.slice(8),guide.next.arguments)
       }else result=guide
+    }else if(change.safeParse(input).success){
+      meta.change=input.session_id
+      result=await invoke('plan',{})
     }else{
       const parsed=answer.safeParse(input)
       if(!parsed.success){
@@ -70,23 +76,21 @@ export function simpleWizard(questions,handle,block,clock){
       }
       const id=input.session_id,q=questions.get(id)
       if(!q||q.expires<=clock())return block('expired','问题已过期或已回答，请核对原任务。')
+      meta.seed=q.seed
       const value=expand(q,parsed.data)
       if(!value)return {...block('invalid_answer','答案不符合本次问题，请按原编号和指定格式回答。'),correction:retryAnswer(q,id,true)}
       result=await invoke(q.tool,{workflow_id:id,input:value})
     }
     const q=questions.get(result.workflow_id)
+    const pending=q??plans.get(result.workflow_id)
+    if(pending&&!pending.persistent&&meta.seed&&['needs_selection','needs_input','needs_confirmation'].includes(result.status)){
+      pending.seed??=meta.seed
+      if(result.field!=='id')result={...result,can_change_target:true}
+    }
     if(!q||!shortField(q)||!['needs_selection','needs_input'].includes(result.status))return result
     // Pause/resume are fully specified by discovery. The only missing
     // value in a short edit is a new name, even after a duplicate choice.
     if(q.intent==='subscription.edit'&&q.field==='values')q.renameOnly=true
-    const session_id=result.workflow_id,field=shortField(q)
-    const kind=field==='choice'?'choice':'answer'
-    const hint=field==='regions'?'填写地区名，如日本和新加坡，或填保留。':
-      field==='new_name'?'只填已确认的新名称，不能用启停指令或布尔值代替。':
-      kind==='choice'?(q.editor?result.message:'')+'请按原顺序展示，等用户选择编号。':result.message
-    return {...result,session_id,form:{...result.form,answer:kind,field},
-      next:{tool:'viawisp_plan',arguments:{input:{session_id}}},
-      transition:{...result.transition,allowed_tool:'viawisp_plan'},
-      summary:{...result.summary,next_step:(result.correction?.expected??hint)+' 只在 next.arguments.input 补 '+kind+'。'}}
+    return shortView(result,shortField(q))
   }
 }

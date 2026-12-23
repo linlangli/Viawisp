@@ -9,7 +9,9 @@
 3. 新来源先提供简称，再由本人执行 `viawisp import-source`，将一次性编号填入本轮 answer。向导按单一来源预览追加并发布。等待本人批准后按原 next 执行。只有 viawisp_execute 可以提交。拒绝后停止。
 4. workflow.run 按 progress.steps 核对整项任务。included 表示计划合并，merged 表示合并操作已完成。invalid_content 表示下载检查已确认失败并进入条件分支。finished 统计已处理步骤，skipped 单列。继续按 next 核对下载。partial、unverified、stopped 都不能宣告全部完成。遇到 incomplete_request、unsupported_condition 或目标不清时，请用户澄清，勿自行删减条件。
 
-如果指定名称没有准确匹配，target_required 要求先核对目标，再将名称用「」标明并保留完整请求。暂停或恢复订阅可直接说明方向，改名问题只填新名称。多分组进入 review 时核对 data.groups 与原话的每一项，一致后按编号继续整批处理。详见[分组与编译](guides.md#分组与编译)。
+如果指定名称没有准确匹配，target_required 要求先核对目标。提供 choices 时，即使只有一条订阅，也要由用户明确选定。超过 8 项按 pagination 和本页编号翻页，每次换用最新 session_id。没有候选时请用「」标明完整名称并保留全部条件。暂停或恢复订阅可直接说明方向，改名问题只填新名称。多分组进入 review 时核对 data.groups 与原话的每一项，一致后按编号继续整批处理。详见[分组与编译](guides.md#分组与编译)。
+
+用户要求改选其他订阅且 can_change_target 为真时，调用 `viawisp_plan({"input":{"session_id":"原问题或预览编号","action":"change_target"}})`。预览用 workflow_id。旧问题或预览失效，原操作、触发条件与排除项保留。选择新订阅后，先前的目标相关答案和授权都不会迁移。若未提供更正入口，先停止原操作，核对完整请求。
 
 ## 意图工作流
 
@@ -25,7 +27,7 @@
 - 指定已有来源时可省略 source.add 的 values。只有一个可追加来源时插件会补入预览。source.detach 和 subscription.bind 缺少 values 时始终先选。根据原需求核对 choices，form.answer=choice 时以 `{"choice":2}` 回答第 2 项。订阅、分组和模板也支持编号。subscription.edit 追问 values 时可以只填 `{"name":"通勤"}` 或 `{"paused":false}`。不要同时提交编号和其他字段。需要新增来源时请走私密导入。
 - level=summary 表示省略了一部分查询数据。长清单先列 8 条，data.totals 给出总数。完整信息按 more 原样调用 workflow.detail，最多保留 5 分钟，仅限当前实例及 MCP 进程。缓存淘汰后重新做只读查询。more 不能替代 next。授权、风险和变更预览不截断。
 - 同一台管理电脑上用 `viawisp_status({})` 的 data.resumable 找到未提交的问答、预览或后续步骤。核对 intent、id、steps 和 forbid 后按对应 resume 调用 `viawisp_plan({"intent":"workflow.resume","input":{"task_id":"原草稿编号"}})`。仅恢复仍可核实的目标，普通草稿不继承授权，恢复后用新编号。绑定变化时停止。原已提交的任务按 workflows 和回执查询。
-- 本机草稿最长保留 24 小时。支持 workflow.run、已有分组的 policy.wizard、刷新订阅、暂停或恢复订阅以及已有来源和策略的选择等。只保存允许的标识、步骤、限制和校验摘要。自定义名称、地区列表、私密导入编号、SSH 参数等不随草稿落盘。没有 resumable 标记的普通问答或预览需重新发起。
+- 本机草稿最长保留 24 小时。支持 workflow.run、已有分组的 policy.wizard、刷新订阅、暂停或恢复订阅以及已有来源和策略的选择等。只保存允许的标识、步骤、限制和校验摘要。policy.batch 还可保存编辑页、已有分组和引用的校验摘要、模板和地区代码。自定义名称、新域名、私密导入编号、SSH 参数和用户原话不随草稿落盘。没有 resumable 标记的普通问答或预览需重新发起。
 - 默认本机协议 2 对 standard 和 high 风险的写操作都要求本人单次批准。客户端模式的 execute 会请求本人确认。终端模式须由本人执行 approval.command，拒绝、过期或目标变化后不可执行原预览。普通配置的预览依赖原 MCP 进程。不可把风险等级或模型传入的 confirm 当成授权。
 - recovery.read_only 表示仅对故障做只读检查。evidence 记录核对结果，incomplete=true 表示检查未完成。下载未通过时核对暂停、绑定和来源，再查历史。回执丢失时按原编号复查，不能把只读检查本身当成执行成功。实例身份异常时停止变更。即使建议恢复，也要单独预览并获得本人批准。
 

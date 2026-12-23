@@ -89,7 +89,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 
 ## viawisp_plan
 
-简易向导只传 input.request，保留条件，勿传链接或凭证。按 next 补 choice 或 answer。仅查询或预览。高级模式传 intent。policy.batch 批量编辑分组。
+简易向导只传 input.request，保留条件，勿传链接或凭证。按 next 补 choice 或 answer。可按编号翻页。can_change_target 时可用 session_id 和 action=change_target 重新选。仅查询或预览。高级模式传 intent。policy.batch 批量编辑分组。
 
 参数 `intent? string, input? object, workflow_id? string`
 

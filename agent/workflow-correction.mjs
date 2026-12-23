@@ -1,7 +1,7 @@
 // Diagnostics are drawn only from fixed messages and schema keys. Never echo
 // the invalid payload or turn an authorization failure into a retry.
 const tips={
-  target_required:'先核对目标。明确指定的名称不可替换为默认项或上一条记录。',
+  target_required:'先请用户核对目标，勿代选唯一项或上次目标。',
   invalid_domains:'请填写域名，例如 example.org，多个域名用逗号分隔。不能含链接、端口或路径。',
   group_exists:'该名称已占用，请换一个组名。',
   invalid_group_name:'请输入 1 至 80 个字符的组名，不能使用链接或保留名。',

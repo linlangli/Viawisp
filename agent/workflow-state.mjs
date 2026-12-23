@@ -7,6 +7,7 @@ import {join} from 'node:path'
 import {linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,writeFileSync,renameSync,unlinkSync} from 'node:fs'
 import {createInterface} from 'node:readline/promises'
 import {z} from 'zod'
+import {batchSnapshot} from './workflow-batch-draft.mjs'
 import {ledger} from './workflow-progress.mjs'
 import {ssh} from './ssh.mjs'
 import {reportSchema} from './workflow-diff.mjs'
@@ -63,7 +64,8 @@ const challenge=z.strictObject({expires:z.number().int(),prompt:z.string().max(1
 // only. Never serialize an arbitrary operation input or a remote response.
 const draftSchema=z.strictObject({
   origin:hash,expires:z.int(),phase:z.enum(['question','preview','continuation']),
-  intent:z.enum(['workflow.run','policy.wizard','subscription.refresh','subscription.edit',
+  batch:batchSnapshot.optional(),
+  intent:z.enum(['workflow.run','policy.wizard','policy.batch','subscription.refresh','subscription.edit',
     'source.add','source.detach','subscription.bind']),
   ledger:ledger.optional(),target:hash.optional(),guard:hash.optional(),group:hash.optional(),selection:hash.optional(),label:hash.optional(),
   input:z.strictObject({id:resource.optional(),steps:sequenceSteps.optional(),anchor:hash.optional(),
@@ -126,7 +128,7 @@ export function journal(home=homedir(),clock=Date.now) {
   return {get,list,draft,
     saveDraft(id,data){
       const row=draftSchema.safeParse({...data,expires:clock()+ttl})
-      if(!row.success)return false
+      if(!row.success||Buffer.byteLength(JSON.stringify(row.data))>8192)return false
       list()
       write(id,'draft',row.data)
       return true

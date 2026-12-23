@@ -91,7 +91,7 @@ export function maskLabels(request){
   return {text,labels}
 }
 
-export function targets(text,excluded,env,labels){
+export function targets(text,excluded,env,labels,repair){
   const rows=env.subscriptions??[]
   const names=new Set(rows.map(r=>r.name).filter(Boolean))
   const found=new Set()
@@ -100,14 +100,21 @@ export function targets(text,excluded,env,labels){
   const clauses=text.split(/，|(?:完成后|通过后|成功后|结束后|之后|同时|并且|并|再)(?=再?(?:验证|检查|刷新|更新|重发|恢复|暂停))/)
   for(const clause of clauses){
     const name=subject(clause,names,labels)
-    if(name===null||name&&!names.has(name))return null
+    if(name===null)return null
     if(name)found.add(name)
   }
   if(found.size>1)return null
   const [name]=found
-  excluded=excluded.replace(quotes,(q,value)=>labels?.get(value)??q)
+  excluded=excluded.replace(/(?:其他|其它|别的)订阅/g,'').replace(quotes,(q,value)=>labels?.get(value)??q)
   if(rows.some(r=>r.name&&excluded.includes(r.name)&&(!name||r.name===name)))return null
   if(!name)return {}
+  if(!names.has(name)){
+    // The second parsing pass is for issuing a mandatory numbered question
+    // only. Compound/ambiguous names cannot be collapsed onto one choice.
+    if(!repair||!names.size||name.length>80||/(?:和|与|及|、|还有|或者|那条|这条|上一条|刚才|刚刚)/.test(name))return null
+    repair.unmatched=true
+    return {}
+  }
   const matches=rows.filter(r=>r.name===name)
   if(matches.length>1)return {subscription_name:name}
   return /^[a-zA-Z0-9_-]{1,64}$/.test(matches[0]?.id??'')?{id:matches[0].id}:null

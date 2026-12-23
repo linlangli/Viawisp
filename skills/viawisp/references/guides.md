@@ -7,6 +7,8 @@
 - 当 viawisp_plan 说明含「简易向导」时，常规配置可直接传 `{"input":{"request":"给日常加个机场，然后重新发布并验证下载"}}`。保留用户条件与排除项，不传链接或凭证。只推荐入口时仍用 discover。不要为同一请求同时启动两个流程。
 - 返回 session_id 时按 next 在 input 里补一个 choice 或 answer，沿用本轮编号。选择题从 1 开始，文字题按 summary.next_step 回答。新机场只接收本人通过 `viawisp import-source` 获得的一次性编号。遇到不支持的字段按原 next 走高级模式。简易向导无法批准或执行。
 - 有 form.answer=choice 时按 choices 原顺序让用户选，只在 next.arguments.input 填 `{"choice":1}`（从 1 开始）。核对 completion 自动补全的目标。不要自行选解绑、改绑或把新机场当作已有来源。
+- 有 pagination 时每页最多 8 项，另含翻页选项。按本页从 1 开始的编号填 choice，选择上一页或下一页后换用新 session_id。不要沿用前一页编号或假定只存在本页候选。
+- 用户明确要求更换订阅且 can_change_target 为真时，调用 viawisp_plan，input 仅填 session_id 和 action=change_target。预览阶段将 workflow_id 填入 session_id。旧问题或预览随即失效。请用户选择替代项，保留条件，重新核实来源、名称和编辑内容。已经执行的操作不能更正。
 - discover 直接返回 needs_selection 时，展示同名候选的编号、ID、策略和可用的更新时间，等用户选择。用原 workflow_id 和 choice 继续。不要改为列出全部订阅、猜测第一条或直接报告完成。
 - 优先读 summary。需要完整清单或证据时原样调用 more，详情是原查询的快照。它不推进 next。不要从截短的清单推断目标唯一。
 
@@ -23,13 +25,15 @@
 - “日常的自动切换分组改成基础模式，AI 组只保留日本和新加坡”会进入 review。逐项核对 data.groups 的组名、模板、地区和 region_only。仅限地区时必须核实唯一的 AI 来源组。按原编号选整批预览、只读编译或取消。内容不符时取消重述全部要求，不能删减 requested 或只提交第一组。
 - 选已有分组或新增，选模板。地区属于该策略全部 AI 来源组。引用只能从所列分组、DIRECT 或 REJECT 中选。替换列表时逐一勾选，保留和清空含义不同。域名只填域名本身。
 - 每次加入草稿后用 data.groups 核对已选变更，可重编或撤回。撤回只移除草稿中的改动。取消整批不会提交。文字题可填“返回”或“取消整批”。每题有效五分钟，仅当前 MCP 进程可接续。
+- resumable 为真时，重启后在同一台管理电脑调用空参数 viawisp_status，按订阅、page、group_count 和限制核对 data.resumable，使用对应 resume 重新打开。旧编号与授权不可复用。恢复后核对当前页，整批预览需要重新生成并批准。原策略、绑定或权限发生变化时停止。
+- 草稿最多保存 24 小时。只读编译、未选择任何组的初始页、含新建组名或新域名的草稿以及超出存储限制的内容不落盘。data.draft 为 session_only 时请在本轮完成。
 - 完成时一次编译整批。只读模式至此停止。编辑模式还需核对整批差异、影响、克隆和关联设备，单独批准一次。变化或验证失败须停止。发布后按 next 验证下载，离线编译不代表实际节点可用。
 
 ## 订阅与机场
 
 1. 高级模式先用 `viawisp_discover({"request":"验证订阅下载"})` 传简短目标，保留用户排除项，去掉链接、凭证和私密编号。按 candidates 和原话核对范围。唯一匹配按 next 查询或预览。needs_target 时先确认目标。推荐不会授权操作。无匹配或需要完整环境时用 `viawisp_discover({})`。只查格式时传 `{"intent":"server.upgrade"}`。按需查[自动生成的参数表](intents.md)和[示例](management.md#意图工作流)。指定名称或 ID 必须原样传入。未指定时可省略唯一目标，有歧义请用户选择。
 
-名称含标点或动词时用「」标明。收到 target_required 时先核对原名称，可用只读 subscription 查看清单，再带准确名称、条件和限制重新提问。即使只剩一个目标或刚查询过其他目标也不能替代。一次出现多个不同名称时请用户核对操作范围。
+名称含标点或动词时用「」标明。收到 target_required 时，有 choices 就由用户明确选择当前页编号，再按原 next 补 choice。没有 choices 时用只读 subscription 查清单，带准确名称、条件和限制重新提问。即使只剩一个目标或刚查询过其他目标也不能替代。一次出现多个不同名称时请用户核对操作范围。
 
 接入并创建订阅用 subscription.setup。已有来源用 source.add 追加，source.detach 解绑。新增机场只接受本人通过 `viawisp import-source` 取得的一次性编号，不能传原始链接。订阅改名或暂停用 subscription.edit。订阅验证用 subscription.verify，刷新用 subscription.refresh。管理连接与订阅下载链接用途不同。
 
