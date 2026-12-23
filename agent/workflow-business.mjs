@@ -3,7 +3,8 @@
 import {z} from 'zod'
 import {templateGroups,templates} from './templates.mjs'
 import {serverStep} from './workflow-server.mjs'
-import {digest,sequenceSteps} from './workflow-state.mjs'
+import {digest} from './workflow-state.mjs'
+import {sequenceError,sequenceSteps,stepName} from './workflow-rules.mjs'
 import {ssh} from './ssh.mjs'
 
 const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
@@ -15,7 +16,7 @@ export const wizardInput=z.strictObject({...target,
   include:group.include,domains:group.domains
 })
 export const sequenceInput=z.strictObject({...target,
-  steps:sequenceSteps.describe('按用户顺序。升级只放首步，清理和刷新各限一次。每步按 next 继续。'),
+  steps:sequenceSteps.describe('按顺序。首步升级可用 needed。success 要求上一步成功。failure 仅用于下载验证明确失败后刷新。'),
   ssh:ssh.optional(),source_id:resource.optional().describe('仅当前清理步骤，按候选选择一个来源。'),
   anchor:z.string().regex(/^[a-f0-9]{64}$/).optional().describe('仅原样传回 next 中的值，不自行生成。')
 })
@@ -120,25 +121,62 @@ async function cleanup(ctx,input){
   return result
 }
 
-export function sequenceAnchor(origin,id,steps){return digest([origin,id,steps])}
+// Only an observed, same-target negative can enter the recovery branch.
+// An unavailable service, a malformed reply or a failed write stops the flow.
+function confirmedFailure(result,id){
+  return result.status==='blocked'&&result.reason==='download_unverified'&&
+    result.data?.id===id&&result.data.invalid_content===true
+}
+async function conditionalRefresh(ctx,id){
+  const plan=await ctx.manage({action:'subscription.refresh',id})
+  if(!plan.apply)return plan
+  const apply=plan.apply
+  plan.message='订阅下载验证未通过，链接失效或内容无效。'+plan.message
+  plan.apply=async(signal,notify)=>{
+    const current=await ctx.query({action:'subscription.verify',id},signal)
+    if(!confirmedFailure(current,id))
+      return ctx.block('condition_changed','下载已恢复或结果无法核实，未触发刷新。')
+    return apply(signal,notify)
+  }
+  return plan
+}
+
 export async function businessFlow(ctx,input){
-  const {id,steps,source_id,ssh}=input
-  const [step,...remaining]=steps
-  if(remaining.includes('server.upgrade')||ssh&&step!=='server.upgrade'||source_id&&step!=='source.cleanup'||
-    steps.filter(s=>s==='source.cleanup').length>1||steps.filter(s=>s==='subscription.refresh').length>1)
-    return ctx.block('invalid_sequence','升级仅可在首步。清理和刷新各限一次，目标参数仅用于当前步骤。')
-  let result
-  if(step==='server.upgrade')result=await serverStep(ctx,step,ssh?{ssh}:{})
-  if(step==='subscription.verify')result=await ctx.query({action:step,id})
-  if(step==='subscription.refresh')result=await ctx.manage({action:step,id})
-  if(step==='source.cleanup')result=await cleanup(ctx,input)
-  // Detach already re-publishes this subscription in one transaction.
-  const merged=step==='source.cleanup'&&!!result.apply&&remaining[0]==='subscription.refresh'
+  const {id,steps,source_id,ssh,forbid}=input
+  const error=sequenceError(input)
+  if(error)return ctx.block('invalid_sequence',error)
+  const remaining=steps.slice(1),skipped=[]
+  let step=stepName(steps[0]),condition=steps[0].when,result
+  if(step==='server.upgrade'){
+    result=await serverStep(ctx,step,{...(ssh&&{ssh}),...(condition&&{when:condition})})
+    if(!result.apply&&result.status==='succeeded')result.data.skipped=true
+  }else if(step==='subscription.verify'){
+    result=await ctx.query({action:step,id})
+    if(remaining[0]?.when==='failure'){
+      if(result.status==='succeeded'&&result.data?.verified===true&&result.data.id===id){
+        skipped.push(...remaining.splice(0).map(stepName))
+        result.message+=' 验证通过，跳过仅失败时执行的分支。'
+      }else if(confirmedFailure(result,id)){
+        step=remaining.shift().step
+        condition='failure'
+        result=await conditionalRefresh(ctx,id)
+      }
+    }
+  }else if(step==='subscription.refresh')result=await ctx.manage({action:step,id})
+  else result=await cleanup(ctx,input)
+
+  // Conditional successors never run on a skipped step. Unconditional
+  // successors (e.g. checking a subscription after a no-op upgrade) may run.
+  if(result.data?.skipped&&remaining[0]?.when==='success')
+    skipped.push(...remaining.splice(0).map(stepName))
+  const merged=step==='source.cleanup'&&!!result.apply&&stepName(remaining[0])==='subscription.refresh'
   if(merged)remaining.shift()
-  result.data={...result.data,sequence:{step,remaining,merged,subscription:id}}
+  if(remaining[0]?.when==='success')remaining[0]=remaining[0].step
+  result.data={...result.data,sequence:{step,remaining,merged,subscription:id,skipped,
+    ...(condition&&{condition}),...(forbid&&{forbid})}}
   if(!result.apply&&result.status!=='succeeded')return result
   if(remaining.length){
-    const follow={intent:'workflow.run',input:{id,steps:remaining,anchor:sequenceAnchor(ctx.origin,id,remaining)}}
+    const follow={intent:'workflow.run',input:{id,steps:remaining,...(forbid&&{forbid})}}
     if(result.apply)result.continuation=follow
     else result.next={tool:'viawisp_plan',arguments:follow}
   }

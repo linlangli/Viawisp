@@ -5,6 +5,8 @@ require 'yaml'
 
 # Download exactly what the client would receive. Never expose the URL or body.
 module SubscriptionCheck
+  class InvalidContent < RuntimeError; end
+  FAILURE = '订阅下载或 YAML 内容验证失败，请核对原链接与发布状态。'
   module_function
 
   def download(origin, token)
@@ -14,7 +16,18 @@ module SubscriptionCheck
     http.open_timeout = 6
     http.read_timeout = 25
     response = http.get("/subscriptions/#{token}.yaml")
-    raise '下载失败' unless response.code == '200' && !response.body.to_s.empty?
+    # A missing link or a completed download with invalid content is
+    # distinguishable from transport, authentication and service failures.
+    raise InvalidContent, FAILURE if %w[404 410].include?(response.code)
+    raise '下载失败' unless response.code == '200'
+    validate(response)
+  rescue InvalidContent
+    raise
+  rescue StandardError
+    raise FAILURE
+  end
+
+  def validate(response)
     config = YAML.safe_load(response.body, permitted_classes: [], permitted_symbols: [], aliases: true)
     nodes = config.fetch('proxies')
     raise '节点列表无效' unless nodes.is_a?(Array) && !nodes.empty? && nodes.all? do |n|
@@ -26,7 +39,7 @@ module SubscriptionCheck
     raise '规则无效' unless rules.is_a?(Array) && rules.all? { |r| r.is_a?(String) && !r.empty? }
     {'verified' => true, 'nodes' => nodes.size, 'groups' => groups.size, 'rules' => rules.size}
   rescue StandardError
-    raise '订阅下载或 YAML 内容验证失败，请核对原链接与发布状态。'
+    raise InvalidContent, FAILURE
   end
 
   def inventory(rows)

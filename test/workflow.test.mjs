@@ -555,3 +555,38 @@ test('a combined upgrade survives restart and releases only the pinned verificat
   assert.notEqual(refresh.workflow_id,plan.workflow_id)
   assert.equal(s.writes.length,1)
 })
+
+test('conditional server check skips a matching build, stops on unknown and resumes a verified upgrade',async t=>{
+  const s=fixture(t)
+  const flow=s.start(false,async()=>{})
+  const discovery=await flow('discover',{request:'检查服务端是否需要升级，需要就升级，升级完成后验证订阅下载，失败就停止，软路由不要动'})
+  const steps=[{step:'server.upgrade',when:'needed'},'subscription.verify']
+  assert.deepEqual(discovery.next.arguments.input.steps,steps)
+  const plan=()=>flow('plan',{intent:'workflow.run',input:{id:'one',steps}})
+  s.active=undefined
+  assert.equal((await plan()).reason,'version_unknown')
+  s.active='target'
+  const single=await flow('discover',{request:'检查服务端是否需要升级，需要就升级'})
+  assert.deepEqual(single.next.arguments,{intent:'server.upgrade',input:{when:'needed'}})
+  assert.equal((await flow('plan',single.next.arguments)).data.skipped,true)
+  const skipped=await plan()
+  assert.equal(skipped.data.skipped,true)
+  assert.equal(skipped.transition.state,'continuing')
+  assert.equal((await flow('plan',skipped.next.arguments)).data.verified,true)
+  assert.equal(s.writes.length,0)
+  s.active='old'
+  const preview=await plan()
+  assert.equal(preview.status,'needs_confirmation',preview.message)
+  const submitted=await flow('execute',preview.next.arguments)
+  assert.equal(submitted.transition.state,'polling')
+  assert.equal(submitted.transition.allowed_tool,'viawisp_status')
+  const during=s.store.get(preview.workflow_id)
+  assert.equal((await flow('plan',during.follow)).reason,'context_changed')
+  await s.start().runJob(preview.workflow_id)
+  const done=await s.start()('status',{workflow_id:preview.workflow_id})
+  assert.equal(done.status,'succeeded',done.message)
+  const check=await s.start()('plan',done.next.arguments)
+  assert.equal(check.status,'succeeded',check.message)
+  assert.equal(check.transition.state,'completed')
+  assert.equal(s.writes.length,1)
+})

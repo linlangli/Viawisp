@@ -9,6 +9,7 @@ import {createInterface} from 'node:readline/promises'
 import {z} from 'zod'
 import {ssh} from './ssh.mjs'
 import {reportSchema} from './workflow-diff.mjs'
+import {limits,sequenceSteps,stepName} from './workflow-rules.mjs'
 
 export const key=z.string().regex(/^[a-f0-9]{32}$/)
 export const nonce=()=>randomBytes(16).toString('hex')
@@ -18,21 +19,20 @@ const domain=z.string().max(253).regex(/^[a-zA-Z0-9.-]+$/)
 const snapshot=z.string().regex(/^[a-f0-9]{24}$/)
 const onboard=z.literal(true).optional()
 const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
-export const sequenceSteps=z.array(z.enum(['server.upgrade','subscription.verify','source.cleanup','subscription.refresh'])).min(1).max(5)
 const serverInput=z.strictObject({domain:domain.optional(),ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),onboard,
-  backup:snapshot.optional(),service:z.enum(['nginx','caddy']).optional(),accept_acme_terms:z.boolean().optional()})
+  when:z.literal('needed').optional(),backup:snapshot.optional(),service:z.enum(['nginx','caddy']).optional(),accept_acme_terms:z.boolean().optional(),...limits})
 const serverPlan=z.strictObject({
   intent:z.enum(['server.upgrade','server.restore','server.backup','server.repair','server.setup','server.site','server.pair']),
   origin:hash,input:serverInput,expires:z.number().int(),binding:hash,terminal:z.boolean()
 })
 const sequencePlan=serverPlan.extend({
   intent:z.literal('workflow.run'),
-  input:z.strictObject({id:resource,steps:sequenceSteps.refine(s=>s[0]==='server.upgrade'),
-    ssh:ssh.optional(),anchor:hash.optional()})
+  input:z.strictObject({id:resource,steps:sequenceSteps.refine(s=>stepName(s[0])==='server.upgrade'),
+    ssh:ssh.optional(),anchor:hash.optional(),...limits})
 })
 const pending=z.discriminatedUnion('intent',[serverPlan,sequencePlan,serverPlan.extend({
   intent:z.literal('router.upgrade'),
-  input:z.strictObject({connection_id:z.string().regex(/^[a-f0-9]{24}$/).optional()})
+  input:z.strictObject({connection_id:z.string().regex(/^[a-f0-9]{24}$/).optional(),...limits})
 })])
 const counts=z.strictObject({identity:z.boolean(),build:z.boolean(),inventory:z.boolean(),
   total:z.int().nonnegative(),downloads:z.int().nonnegative(),failed:z.int().nonnegative(),skipped:z.int().nonnegative()})
@@ -48,7 +48,7 @@ const record=z.strictObject({
   heartbeat:z.number().int().optional(),reason:z.string().regex(/^[a-z_]{1,64}$/).optional(),
   job:z.union([serverPlan,sequencePlan]).optional(),check:check.optional(),verification:counts.optional(),applied:z.boolean().optional(),
   follow:z.union([
-    z.strictObject({intent:z.literal('workflow.run'),input:z.strictObject({id:resource,steps:sequenceSteps,anchor:hash})}),
+    z.strictObject({intent:z.literal('workflow.run'),input:z.strictObject({id:resource,steps:sequenceSteps,anchor:hash,...limits})}),
     z.strictObject({intent:z.enum(['server.setup','server.connect']),input:z.strictObject({
       domain,onboard,ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),service_ssh:ssh.optional(),
       method:z.literal('service_ssh').optional()})}),
@@ -92,11 +92,11 @@ export function journal(home=homedir(),clock=Date.now) {
     file(nonce(),'tmp')
     const rows=[]
     for(const name of readdirSync(dir)){
-      if(!/^[a-f0-9]{32}\.(json|tmp|request|approved|plan|claim)$/.test(name))continue
+      if(!/^[a-f0-9]{32}\.(json|tmp|request|approved|plan|claim|used)$/.test(name))continue
       const path=join(dir,name)
       const st=lstatSync(path,{throwIfNoEntry:false})
       if(!st?.isFile())continue
-      if(Date.now()-st.mtimeMs>(/\.(json|claim)$/.test(name)?ttl:600000)){
+      if(Date.now()-st.mtimeMs>(/\.(json|claim|used)$/.test(name)?ttl:600000)){
         try{unlinkSync(path)}catch{}
       }else if(name.endsWith('.json')){
         const row=get(name.slice(0,32))
@@ -122,6 +122,11 @@ export function journal(home=homedir(),clock=Date.now) {
       return true
     },
     claim:id=>write(id,'claim',{}),
+    advanced:anchor=>read(anchor.slice(0,32),'used',key),
+    advance(anchor,id){
+      try{write(anchor.slice(0,32),'used',key.parse(id));return true}
+      catch(e){if(e.code==='EEXIST')return false;throw e}
+    },
     start(row){list();write(row.workflow_id,'json',record.parse(row))},
     finish:row=>write(row.workflow_id,'json',record.parse(row),true),
     challenge:(id,data)=>write(id,'request',challenge.parse(data)),

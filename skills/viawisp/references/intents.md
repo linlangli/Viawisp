@@ -73,62 +73,62 @@
 
 ## viawisp_plan
 
-workflow.run 按 steps 逐步执行升级、验证、清理或刷新。policy.wizard 引导选择分组和模板。subscription.setup 引导接入、导入、建策略、发布和验证。server.setup 优先复用，server.upgrade 仅升级当前服务，router.upgrade 单独预览。按 next 补充字段。
+workflow.run 按 steps 和 when 逐步预览升级、验证、清理或刷新。保留 forbid 限制，按 next 继续。policy.wizard 引导配置分组。subscription.setup 引导接入和发布。server.setup 优先复用，server.upgrade 仅升级服务端，router.upgrade 单独预览。
 
 参数 `intent? string, input? object, workflow_id? string`
 
 | intent | input |
 |---|---|
-| `auth.migrate` | `{}` |
-| `client.enable` | `id string, role? read / manage, days? integer` |
-| `client.revoke` | `id string` |
-| `client.rotate` | `id string, role? read / manage, days? integer` |
-| `device.disable` | `id? string, subscription_name? string, context_id? string` |
-| `device.enable` | `id? string, subscription_name? string, network? string, minutes? integer, context_id? string` |
-| `device.probe` | `id? string, subscription_name? string, mode network / download / youtube / both, node? string, video? string, context_id? string` |
-| `device.run` | `id? string, subscription_name? string, network? string, context_id? string` |
-| `monitor.patch` | `id? string, subscription_name? string, values {ai_monitor? boolean, auto_monitor? string 或 null, auto_monitor_ms? integer 或 null}, context_id? string` |
-| `policy.apply` | `id? string, subscription_name? string, groups [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], context_id? string` |
-| `policy.wizard` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], context_id? string` |
-| `profile.create` | `id string, values object` |
-| `profile.patch` | `id? string, subscription_name? string, values object, context_id? string` |
-| `profile.remove` | `id string` |
-| `router.collection` | `router_id? string, mode? standard / latency / paused, seconds? 300 或 360, report_choices? boolean, video_probe? boolean, download_probe? boolean, context_id? string` |
-| `router.enable` | `connection_id? string, kind? youtube / ps5, verified? true, context_id? string` |
-| `router.install` | `connection_id? string, context_id? string` |
-| `router.link` | `ssh? {host string, user? string, port? integer, host_key_alias? string}, subscription_id? string, subscription_name? string` |
-| `router.optimize_ps5` | `connection_id? string, context_id? string` |
-| `router.optimize_youtube` | `connection_id? string, context_id? string` |
-| `router.prepare` | `connection_id? string, options? {youtube? {nodes? [integer], height? 1080 或 2160, streams? integer}, ps5? {nodes? [integer], device? string, game? string, region? string, destination? string, port? integer, echo? string, echo_port? integer}}, context_id? string` |
-| `router.prioritize` | `router_id? string, kind? youtube / ps5, verified? true, layout? flat / nested, context_id? string` |
-| `router.refresh` | `connection_id? string, context_id? string` |
-| `router.reschedule` | `connection_id? string, context_id? string` |
-| `router.setup` | `ssh? {host string, user? string, port? integer, host_key_alias? string}, subscription_id? string, subscription_name? string` |
-| `router.sync` | `connection_id? string, context_id? string` |
-| `router.test` | `connection_id? string, kind? youtube / ps5, videos? [string], context_id? string` |
-| `router.uninstall` | `connection_id? string, context_id? string` |
-| `router.unprioritize` | `router_id? string, kind? youtube / ps5, context_id? string` |
-| `router.unsync` | `connection_id? string, context_id? string` |
-| `router.upgrade` | `connection_id? string, context_id? string` |
-| `server.backup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, context_id? string` |
-| `server.connect` | `domain? string, onboard? true, method? saved / file / service_ssh, service_ssh? {host string, user? string, port? integer, sudo? boolean}` |
-| `server.pair` | `ssh {host string, user? string, port? integer, sudo? boolean}` |
-| `server.repair` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, context_id? string` |
-| `server.setup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, proxy? external / caddy, onboard? true` |
-| `server.site` | `domain string, ssh {host string, user? string, port? integer, sudo? boolean}, service nginx / caddy, accept_acme_terms boolean` |
-| `server.upgrade` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, context_id? string` |
-| `source.add` | `id? string, subscription_name? string, values {source_id string} 或 {source_id string, name string, handle string}, context_id? string` |
-| `source.detach` | `id? string, subscription_name? string, values {source_id string}, context_id? string` |
-| `source.import` | `id string, values {name string, handle string}` |
-| `source.remove` | `id string` |
-| `subscription.bind` | `id? string, subscription_name? string, values {profile string}, context_id? string` |
-| `subscription.create` | `id? string, values? {name string}` |
-| `subscription.edit` | `id? string, subscription_name? string, values {name? string, paused? boolean}, context_id? string` |
-| `subscription.refresh` | `id? string, subscription_name? string, context_id? string` |
-| `subscription.remove` | `id? string, subscription_name? string, context_id? string` |
-| `subscription.setup` | `domain? string, source_id? string, source_name? string, handle? string, profile_id? string` |
-| `subscription.unbind` | `id? string, subscription_name? string, context_id? string` |
-| `workflow.run` | `id? string, subscription_name? string, steps [server.upgrade / subscription.verify / source.cleanup / subscription.refresh], ssh? {host string, user? string, port? integer, sudo? boolean}, source_id? string, anchor? string, context_id? string` |
+| `auth.migrate` | `forbid? [restart / publish / router / server / write]` |
+| `client.enable` | `id string, role? read / manage, days? integer, forbid? [restart / publish / router / server / write]` |
+| `client.revoke` | `id string, forbid? [restart / publish / router / server / write]` |
+| `client.rotate` | `id string, role? read / manage, days? integer, forbid? [restart / publish / router / server / write]` |
+| `device.disable` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `device.enable` | `id? string, subscription_name? string, network? string, minutes? integer, forbid? [restart / publish / router / server / write], context_id? string` |
+| `device.probe` | `id? string, subscription_name? string, mode network / download / youtube / both, node? string, video? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `device.run` | `id? string, subscription_name? string, network? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `monitor.patch` | `id? string, subscription_name? string, values {ai_monitor? boolean, auto_monitor? string 或 null, auto_monitor_ms? integer 或 null}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `policy.apply` | `id? string, subscription_name? string, groups [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], forbid? [restart / publish / router / server / write], context_id? string` |
+| `policy.wizard` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], forbid? [restart / publish / router / server / write], context_id? string` |
+| `profile.create` | `id string, values object, forbid? [restart / publish / router / server / write]` |
+| `profile.patch` | `id? string, subscription_name? string, values object, forbid? [restart / publish / router / server / write], context_id? string` |
+| `profile.remove` | `id string, forbid? [restart / publish / router / server / write]` |
+| `router.collection` | `router_id? string, mode? standard / latency / paused, seconds? 300 或 360, report_choices? boolean, video_probe? boolean, download_probe? boolean, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.enable` | `connection_id? string, kind? youtube / ps5, verified? true, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.install` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.link` | `ssh? {host string, user? string, port? integer, host_key_alias? string}, subscription_id? string, subscription_name? string, forbid? [restart / publish / router / server / write]` |
+| `router.optimize_ps5` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.optimize_youtube` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.prepare` | `connection_id? string, options? {youtube? {nodes? [integer], height? 1080 或 2160, streams? integer}, ps5? {nodes? [integer], device? string, game? string, region? string, destination? string, port? integer, echo? string, echo_port? integer}}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.prioritize` | `router_id? string, kind? youtube / ps5, verified? true, layout? flat / nested, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.refresh` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.reschedule` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.setup` | `ssh? {host string, user? string, port? integer, host_key_alias? string}, subscription_id? string, subscription_name? string, forbid? [restart / publish / router / server / write]` |
+| `router.sync` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.test` | `connection_id? string, kind? youtube / ps5, videos? [string], forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.uninstall` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.unprioritize` | `router_id? string, kind? youtube / ps5, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.unsync` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.upgrade` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `server.backup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `server.connect` | `domain? string, onboard? true, method? saved / file / service_ssh, service_ssh? {host string, user? string, port? integer, sudo? boolean}, forbid? [restart / publish / router / server / write]` |
+| `server.pair` | `ssh {host string, user? string, port? integer, sudo? boolean}, forbid? [restart / publish / router / server / write]` |
+| `server.repair` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `server.setup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, proxy? external / caddy, onboard? true, forbid? [restart / publish / router / server / write]` |
+| `server.site` | `domain string, ssh {host string, user? string, port? integer, sudo? boolean}, service nginx / caddy, accept_acme_terms boolean, forbid? [restart / publish / router / server / write]` |
+| `server.upgrade` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, when? needed, forbid? [restart / publish / router / server / write], context_id? string` |
+| `source.add` | `id? string, subscription_name? string, values {source_id string} 或 {source_id string, name string, handle string}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `source.detach` | `id? string, subscription_name? string, values {source_id string}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `source.import` | `id string, values {name string, handle string}, forbid? [restart / publish / router / server / write]` |
+| `source.remove` | `id string, forbid? [restart / publish / router / server / write]` |
+| `subscription.bind` | `id? string, subscription_name? string, values {profile string}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `subscription.create` | `id? string, values? {name string}, forbid? [restart / publish / router / server / write]` |
+| `subscription.edit` | `id? string, subscription_name? string, values {name? string, paused? boolean}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `subscription.refresh` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `subscription.remove` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `subscription.setup` | `domain? string, source_id? string, source_name? string, handle? string, profile_id? string, forbid? [restart / publish / router / server / write]` |
+| `subscription.unbind` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `workflow.run` | `id? string, subscription_name? string, steps [server.upgrade / subscription.verify / source.cleanup / subscription.refresh 或 {step server.upgrade / subscription.verify / source.cleanup / subscription.refresh, when success / failure / needed}], ssh? {host string, user? string, port? integer, sudo? boolean}, source_id? string, anchor? string, forbid? [restart / publish / router / server / write], context_id? string` |
 
 ## viawisp_recover
 
@@ -138,12 +138,12 @@ workflow.run 按 steps 逐步执行升级、验证、清理或刷新。policy.wi
 
 | intent | input |
 |---|---|
-| `router.pause` | `connection_id? string, kind? youtube / ps5, context_id? string` |
-| `router.remove` | `connection_id? string, context_id? string` |
-| `router.rollback` | `connection_id? string, kind? youtube / ps5, context_id? string` |
-| `server.restore` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, backup string, context_id? string` |
-| `subscription.rollback` | `id? string, subscription_name? string, values {version integer}, context_id? string` |
-| `undo` | `id string` |
+| `router.pause` | `connection_id? string, kind? youtube / ps5, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.remove` | `connection_id? string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `router.rollback` | `connection_id? string, kind? youtube / ps5, forbid? [restart / publish / router / server / write], context_id? string` |
+| `server.restore` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, backup string, forbid? [restart / publish / router / server / write], context_id? string` |
+| `subscription.rollback` | `id? string, subscription_name? string, values {version integer}, forbid? [restart / publish / router / server / write], context_id? string` |
+| `undo` | `id string, forbid? [restart / publish / router / server / write]` |
 
 ## viawisp_execute
 

@@ -1,5 +1,7 @@
 // Only catalogued operations, fixed options and verified inventory IDs can be suggested.
 import {impact} from './management.mjs'
+import {enforceGuidance,groupRequest,restrictions,tasksInOrder} from './workflow-language.mjs'
+import {stepName} from './workflow-rules.mjs'
 
 const labels={
   'workflow.run':'按步骤处理订阅','source.cleanup':'核对失效机场','policy.wizard':'引导配置分组策略',
@@ -39,7 +41,7 @@ const rules=[
 ]
 const serverWords=/服务端|服务器|云端|服务|部署|实例|主机|快照/
 const routerWords=/软路由|路由器|采集器|openclash|纯观察|被动观察|业务活动/
-const negative=/不要|不需要|暂不|不用|无需|禁止|先不|保持不变|(?:别|不)(?:动|升级|更新|改|执行|清理|移除|去掉|解绑|删除|刷新|重发|重新发布|验证|配置)/
+const negative=/不能|不允许|不许|不得|不要|不需要|暂不|不用|无需|禁止|先不|保持不变|(?:别|不)(?:碰|影响|调整|操作|动|升级|更新|改|执行|清理|移除|去掉|解绑|删除|刷新|重发|重新发布|验证|配置)/
 const readOnly=/只读|仅查|只查|只看|仅看|光看|只想知道|不做(?:任何)?修改|只检查|仅检查/
 const changeQuestion=/是否|有没有|需要吗|要不要|能不能|检查|看看|查一下|[吗？?]/
 const targetIntents=new Set(['workflow.run','policy.wizard','subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
@@ -58,26 +60,14 @@ function targets(text,excluded,env){
   return {}
 }
 
-// Recognize only explicit verbs in the user's order. Unsupported combinations
-// stay separate recommendations and never become implicit writes.
-function sequence(text){
-  if(routerWords.test(text)||/是否|有没有|要不要|能不能|[吗？?]|配置|修改|添加|部署|备份|回滚|恢复/.test(text))return
-  const patterns=[
-    ['server.upgrade',/(?:升级|更新)(?:一下)?(?:服务器|服务端|云端)|(?:服务器|服务端|云端)升级/g],
-    ['subscription.verify',/(?:核验|验证|检查)(?:一下)?[^，]{0,24}?(?:订阅|下载)|下载验证/g],
-    ['source.cleanup',/(?:清理|移除|去掉|解绑|删除)[^，]{0,12}?(?:失效|无效|不可用)[^，]{0,8}?(?:机场|来源)/g],
-    ['subscription.refresh',/刷新|重新发布|重发|更新订阅/g]
-  ]
-  const steps=patterns.flatMap(([step,re])=>Array.from(text.matchAll(re),m=>({step,index:m.index})))
-    .sort((a,b)=>a.index-b.index).map(x=>x.step)
-  if(steps.length>5||steps.lastIndexOf('server.upgrade')>0||steps.filter(x=>x==='source.cleanup').length>1||
-    steps.filter(x=>x==='subscription.refresh').length>1)return
-  if(steps.includes('source.cleanup')||steps.length>1&&/订阅|下载/.test(text))return steps
-}
-
 export function recommend(request,env,lookup){
   const picks=new Map()
-  const result=message=>({candidates:[...picks.values()].slice(0,3),message})
+  let forbid=[]
+  const result=message=>{
+    const candidates=[...picks.values()].slice(0,3)
+    const denied=enforceGuidance(candidates,forbid)
+    return denied?{...denied,candidates:[]}:{candidates,message}
+  }
   const readonly=readOnly.test(request)
   const add=(intent,input={})=>{
     const tool=intent==='network'?'diagnose':lookup(intent)
@@ -90,10 +80,12 @@ export function recommend(request,env,lookup){
     add('auth.migrate')
     return result('请先核实原服务并单独预览凭证迁移。')
   }
-  const text=request.replace(/https?:\/\/\S+/gi,'').replace(/要不要/g,'是否需要')
+  const text=request.replace(/https?:\/\/\S+/gi,'').replace(/要不要/g,'是否需要').replace(/能不能/g,'是否可以')
   const clauses=text.replace(/(升级|更新)(服务器|服务端|软路由)(?=(?:先|暂时)?不(?:升级|更新))/g,'$1$2，')
+    .replace(/(升级|服务端|服务器|机场|来源|订阅)(?=(?:不要|禁止|不能|不得)(?:重启|中断|发布|重发|重新发布))/g,'$1，')
     .replace(/(软路由|服务器|服务端|采集器)(?=(?:先|暂时)?(?:不|别|保持不变))/g,'，$1')
-    .split(/[，。！；,;!\n]|但是|不过|然后/u).map(x=>x.trim()).filter(Boolean)
+    .split(/[，。！；,;!\n]|但是|但(?=不要|不准|禁止|不能|别)|不过|然后/u).map(x=>x.trim()).filter(Boolean)
+  forbid=restrictions(clauses)
   const positive=clauses.filter(c=>!negative.test(c))
   const selected=positive.join('，'),excluded=clauses.filter(c=>negative.test(c)).join('，')
   const joined=selected.toLowerCase()
@@ -102,12 +94,20 @@ export function recommend(request,env,lookup){
   const prior=/(?:上次|上回|刚才|之前|最近).*(?:升级|任务|完成|结果|进度|执行)|任务进度|执行进度/.test(joined)
   const linkCheck=hasRouter&&/连通|连不|连上|连接|访问|可达|https|离线|上报失败/.test(joined)&&
     /服务|云端|https/.test(joined)&&!/升级|部署/.test(joined)
-  const steps=!readonly&&sequence(joined)
+  const group=!readonly&&groupRequest(selected)
+  const task=!prior&&!readonly&&!hasRouter&&tasksInOrder(joined)
+  if(task?.reason)return {...task,candidates:[]}
   if(prior){
     add('workflow.latest',{scope,...(/升级/.test(joined)&&{upgrade:true})})
-  }else if(steps){
+  }else if(task?.steps){
     const target=targets(selected,excluded,env)
-    add('workflow.run',target&&{...target,steps})
+    add('workflow.run',target&&{...target,steps:task.steps})
+  }else if(task?.upgrade){
+    add('server.upgrade',{when:'needed'})
+  }else if(group){
+    const {target:phrase,...options}=group
+    const target=targets(phrase,excluded,env)
+    add('policy.wizard',target&&{...target,...options})
   }else if(linkCheck){
     add('router.diagnose',{check_service:true})
   }else for(const phrase of positive){
@@ -134,6 +134,10 @@ export function recommend(request,env,lookup){
     }
   }
   if(!picks.size)return result('请说明目标和操作，或用空参数查看全部意图。')
+  if(forbid.length){
+    const denied=enforceGuidance([...picks.values()],forbid)
+    if(denied)return {...denied,candidates:[]}
+  }
   if(!env.service||env.permission!=='admin'||env.server_check==='admin_required'){
     for(const name of [...picks.keys()]){
       if(['policy.templates','server.connect','workflow.latest'].includes(name))continue
@@ -224,7 +228,10 @@ export function summarize(result,tool,intent){
   if(key==='subscription.verify'||data.skipped)scope='只读检查，无配置变更。'
   if(data.sequence?.merged)scope+=' 已合并重复刷新。'
   if(status==='succeeded'&&action==='workflow.run'&&next?.arguments?.intent==='workflow.run'&&next.arguments.input?.steps?.length)
-    step='下一步'+labels[next.arguments.input.steps[0]]+'，按 next 继续。'
+    step='下一步'+labels[stepName(next.arguments.input.steps[0])]+'，按 next 继续。'
+  if(data.sequence?.skipped?.length)outcome+='。条件不满足，已跳过'+data.sequence.skipped.map(s=>labels[s]).join('、')
+  if(data.sequence?.condition==='failure')scope+=' 下载验证未通过，刷新前会再次核验。'
+  if(result.reason==='constraint_conflict'||result.reason==='unsupported_condition')step=result.message
   if(result.diff?.description)scope+=' '+result.diff.description
   return {title,outcome,impact:scope,next_step:result.recovery?.advice??step}
 }

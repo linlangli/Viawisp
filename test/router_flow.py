@@ -104,6 +104,24 @@ else:
     raise RuntimeError("unexpected SSH command")
 """
 
+INVALID_SUBSCRIPTION = """
+import assert from 'node:assert/strict'
+import {Client} from '@modelcontextprotocol/sdk/client/index.js'
+import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
+const client=new Client({name:'download-test',version:'1'})
+await client.connect(new StdioClientTransport({command:'./bin/viawisp',args:['mcp'],env:process.env,stderr:'ignore'}))
+try {
+  const response=await client.callTool({name:'viawisp_plan',arguments:{intent:'workflow.run',
+    input:{steps:['subscription.verify',{step:'subscription.refresh',when:'failure'}]}}})
+  const r=response.structuredContent?.result
+  assert.equal(r?.status,'needs_confirmation',r?.reason)
+  assert.equal(r.data.sequence.condition,'failure')
+  assert.equal(r.data.action,'subscription.refresh')
+  assert.equal(r.transition.state,'awaiting_approval')
+  assert.ok(!JSON.stringify(r).includes('private-'))
+} finally {await client.close()}
+"""
+
 FLOW = """
 import {execFileSync} from 'node:child_process'
 import assert from 'node:assert/strict'
@@ -163,6 +181,14 @@ try {
       context_id:verified.context.context_id,steps:['subscription.verify']}})
     assert.equal(sequence.data.sequence.subscription,item.id)
     assert.equal(sequence.data.verified,true)
+    const conditional=await invoke('discover',{request:'验证订阅下载，失败才刷新'})
+    const skipped=await invoke('plan',conditional.next.arguments)
+    assert.equal(skipped.transition.state,'completed')
+    assert.equal(skipped.next,undefined)
+    assert.deepEqual(skipped.data.sequence.skipped,['subscription.refresh'])
+    const refusal=await workflow.callTool({name:'viawisp_discover',arguments:{request:'清理失效机场，不要重新发布'}})
+    assert.equal(refusal.structuredContent.result.reason,'constraint_conflict')
+    assert.equal(refusal.structuredContent.result.next,undefined)
     const network=await invoke('diagnose',{intent:'network',input:{id:item.id}})
     assert.equal(network.data.diagnosis.read_only,true)
     assert.equal(network.data.diagnosis.probe_started,false)
@@ -473,7 +499,7 @@ def check(folder):
         assert (package / path).exists(), path
     for file in ("workflow.mjs", "workflow-server.mjs", "workflow-state.mjs", "workflow-worker.mjs",
                  "workflow-jobs.mjs", "workflow-checks.mjs", "workflow-business.mjs",
-                 "workflow-diff.mjs", "workflow-context.mjs"):
+                 "workflow-diff.mjs", "workflow-context.mjs", "workflow-language.mjs", "workflow-rules.mjs"):
         assert (package / "agent" / file).exists()
     assert (package / "agent/tasks.mjs").exists()
     assert (package / "agent/management.mjs").exists()
@@ -565,6 +591,11 @@ def check(folder):
                 env["TEST_TEMPLATE"] = "1"
             subprocess.run(["node", "--input-type=module", "-e", FLOW], cwd=package, check=True, env=env)
             assert not (folder / "owner").exists()
+            if os.getenv("MIHOMO_CORE"):
+                with store.transaction() as db:
+                    store.replace(db, sid, "proxies: []\n# private-invalid-fixture\n", "{}")
+                subprocess.run(["node", "--input-type=module", "-e", INVALID_SUBSCRIPTION],
+                               cwd=package, check=True, env=env)
             import router_metrics as rm
             base = source.replace("name: auto, type: url-test", "name: 自动切换, type: url-test, lazy: false")
             base += """- {name: YouTube, type: select, proxies: [自动切换, DIRECT, private-node, private-second]}

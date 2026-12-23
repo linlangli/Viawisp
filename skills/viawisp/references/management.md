@@ -113,3 +113,20 @@
 - policy.wizard 依次选择 group、preset 和所需地区。basic 使用客户端自动测速，performance 使用现有综合优选，privacy 使用现有 AI 优选。regions 用 keep 保留，或传两位大写地区代码数组，影响此策略全部 AI 来源组。可选 include 和 domains 整组替换，省略保留。向导核对离线编译与应用预览，显示共享策略和历史数据影响。发布通过后按 next 验证下载。多个组同时调整可直接使用 policy.compile 和 policy.apply。
 - 查询成功后可复用返回的 context.context_id，放在下一次支持此字段的 input 中。只在当前 MCP 进程和实例内有效，15 分钟过期。订阅、服务、云端 router_id 和本机 connection_id 分开绑定。切换目标时删除旧引用并显式指定新目标。引用不含授权。过期或歧义时按 next 重新查询确认。
 - diff.changes 列出可安全展示的预期字段差异。phase 为 planned、pending、verified 或 unverified。只有 verified 可按 verification 中的回执或验收结果报告本步完成。未验证时不能宣称已生效。abbreviated=true 时仅有摘要。diff.recovery.available 为真时可按 intent 和 input 单独预览恢复，不能自动执行。有 check 时先按该查询核实最新回执。恢复配置无法找回被清除的历史数据。
+
+## 条件、约束与状态
+
+仅适用于支持这些字段的本机协议 2。先用 discover 推荐，核对用户的对象、顺序、条件及禁止事项。出现多目标或未识别的业务名称时让用户选择，不把未知名称替换成唯一目标。分组向导会核对实际组名，不能未经许可创建分组。
+
+| 条件 | workflow.run 的 input.steps |
+|---|---|
+| 订阅下载失败才刷新 | `["subscription.verify",{"step":"subscription.refresh","when":"failure"}]` |
+| 刷新成功后才验证 | `["subscription.refresh",{"step":"subscription.verify","when":"success"}]` |
+| 按需升级，随后验证 | `[{"step":"server.upgrade","when":"needed"},"subscription.verify"]` |
+
+- 普通字符串步骤在前一步完成或无需变更时继续。success 要求前置操作成功，前一步被跳过时会跳过该分支及其后续步骤。needed 仅用于首步服务升级，未知构建时停止。构建不同只允许进入预检和预览。
+- failure 仅可紧随 subscription.verify 触发 subscription.refresh。明确返回 404、410 或已下载内容无法通过 YAML 配置检查时才预览。验证通过则跳过该分支及后续步骤。写入前再次核对，条件变化时停止。超时、认证错误、未知回执、发布失败和拒绝授权均不能触发此分支。
+- 写操作可在 input.forbid 中列出禁止的副作用。restart 禁止重启或短暂中断，publish 禁止重发或替换内容，router 保护软路由及其登记和家庭排序，server 禁止修改服务端部署，write 禁止写入。约束仅适用于当前请求及其流程，不会成为全局设置。预览显示移除登记等间接影响时也会检查。
+- 例如 `viawisp_plan({"intent":"workflow.run","input":{"id":"daily","steps":["subscription.verify",{"step":"subscription.refresh","when":"failure"}],"forbid":["router"]}})`。以 data.sequence.condition、skipped 和 message 为准，向用户说明已跳过的操作。
+- transition 描述当前状态。awaiting_input 和 awaiting_selection 按提示澄清，awaiting_approval 必须按当前授权方式确认。polling 只查原编号，continuing 按 next 进入下一步，review 仅进行指示的核对或独立恢复预览。completed 表示该流程完成，stopped 表示停止。terminal=true 时不要继续该流程。
+- 续接步骤须照抄 next.arguments，保留 anchor、订阅、条件、限制和顺序。只读步骤产生的续接引用在当前进程保留五分钟。写步骤的后续入口仅在原任务核验成功后开放，有效期随本机任务记录。transition_used 时查询原任务，禁止重建写操作。恢复或重试仍须遵守原要求并单独授权。

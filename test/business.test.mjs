@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
+import {execFileSync} from 'node:child_process'
 import {join} from 'node:path'
 import {workflows} from '../agent/workflow.mjs'
 import {journal} from '../agent/workflow-state.mjs'
@@ -29,7 +30,10 @@ function setup(t){
       case 'source list':return reply(sources)
       case 'profile list':return reply([profile])
       case 'subscription verify daily':
-      case 'subscription verify spare':return reply({verified:!s.bad,id:cmd[2],nodes:8,groups:2,rules:4})
+      case 'subscription verify spare':
+        if(s.unknown)throw Error('offline')
+        if(s.bad)return reply({verified:false,id:cmd[2],reason:'invalid_content'})
+        return reply({verified:true,id:cmd[2],nodes:8,groups:2,rules:4})
       case 'server policy_compile':
       case 'server task_plan':{
         const {action,id,values}=data.body
@@ -39,6 +43,7 @@ function setup(t){
           preview.after.sources=profile.sources.filter(k=>k!==values.source_id)
         }
         if(action==='policy.apply'){
+          if(s.removesRouter)preview.router_enrollments_removed=['router']
           const [{name,preset}]=values.groups
           preview.compilation={validation:'offline_mihomo_groups',live_nodes_checked:false,
             bindings:[{name,preset}],changes:[{name,before:profile.groups[0],after:{type:'fallback',source:'ai'}}]}
@@ -293,4 +298,213 @@ test('diff projects safe fields, distinguishes intention and receipt, and never 
   assert.equal(reportResult(settings,{status:'running'}).phase,'pending')
   const dir=join(s.home,'.config/viawisp/workflows')
   for(const f of readdirSync(dir))assert.doesNotMatch(readFileSync(join(dir,f),'utf8'),/新名字|日常/)
+})
+
+test('if verification fails then refresh is conditional, stops on unknowns and rechecks before execution',async t=>{
+  const s=setup(t)
+  const guide=await s.guide('验证日常订阅下载，失败才刷新')
+  assert.deepEqual(guide.next.arguments.input.steps,['subscription.verify',{step:'subscription.refresh',when:'failure'}])
+  const success=await s.next(guide)
+  assert.equal(success.next,undefined)
+  assert.equal(success.transition.state,'completed')
+  assert.deepEqual(success.data.sequence.skipped,['subscription.refresh'])
+  s.unknown=true
+  const unavailable=await s.next(guide)
+  assert.equal(unavailable.reason,'download_unverified')
+  assert.notEqual(unavailable.next?.tool,'viawisp_plan')
+  s.unknown=false
+  s.bad=true
+  const refresh=await s.next(guide)
+  assert.equal(refresh.status,'needs_confirmation')
+  assert.equal(refresh.data.action,'subscription.refresh')
+  assert.equal(refresh.transition.state,'awaiting_approval')
+  assert.match(refresh.message,/验证未通过/)
+  s.bad=false
+  assert.equal((await s.next(guide)).transition.state,'completed')
+  assert.equal((await s.next(refresh)).reason,'condition_changed')
+  assert.equal(s.writes.length,0)
+  s.bad=true
+  const again=await s.next(guide)
+  assert.equal((await s.next(again)).status,'succeeded')
+  assert.deepEqual(s.writes.map(x=>x.action),['subscription.refresh'])
+})
+
+test('constraints block indirect effects before approval and survive questions and subsequent steps',async t=>{
+  const s=setup(t)
+  for(const prompt of ['清理日常订阅里失效的机场，不要重新发布','只升级服务端，不要重启服务',
+    '更新日常订阅，但禁止发布','配置日常的分组，不要重发','升级服务器，不能中断服务',
+    '升级服务端不要重启','清理失效机场但不要重新发布']){
+    const result=await s.guide(prompt)
+    assert.equal(result.reason,'constraint_conflict',prompt)
+    assert.equal(result.next,undefined)
+    assert.equal(result.transition.terminal,true)
+  }
+  const direct=await s.plan('workflow.run',{id:'daily',steps:['subscription.verify','source.cleanup'],forbid:['publish']})
+  assert.equal(direct.reason,'constraint_conflict')
+  assert.equal((await s.plan('router.upgrade',{forbid:['router']})).reason,'constraint_conflict')
+  assert.equal((await s.plan('server.upgrade',{forbid:['restart']})).reason,'constraint_conflict')
+  const wizard=await s.plan('policy.wizard',{id:'daily',forbid:['router']})
+  assert.equal((await s.next(wizard,{group:'自动切换',forbid:[]})).reason,'context_changed')
+  s.removesRouter=true
+  const changed=await s.plan('policy.wizard',{id:'daily',group:'自动切换',preset:'basic',forbid:['router']})
+  assert.equal(changed.reason,'constraint_conflict')
+  assert.equal(s.approvals.length,0)
+  assert.equal(s.writes.length,0)
+})
+
+test('normalization extracts template, subscription and group independently and preserves ordered requests',async t=>{
+  const s=setup(t)
+  for(const prompt of ['把日常的自动切换分组改成基础模式','帮我把「日常」的「自动切换」分组改成基础模式',
+    '把日常的自动切换组切换到客户端测速模式']){
+    const r=await s.guide(prompt)
+    assert.deepEqual(r.next?.arguments,{intent:'policy.wizard',input:{id:'daily',group:'自动切换',preset:'basic'}},prompt)
+    assert.equal((await s.next(r)).status,'needs_confirmation')
+  }
+  assert.equal((await s.guide('把「未知」的「自动切换」分组改为基础模式')).next.arguments.intent,'subscription')
+  assert.equal((await s.guide('把日常的「东京自动切换」分组改成基础模式')).next.arguments.input.group,undefined)
+  const guide=await s.guide('更新日常订阅，成功后再验证下载')
+  assert.deepEqual(guide.next.arguments.input.steps,['subscription.refresh',{step:'subscription.verify',when:'success'}])
+  const preview=await s.next(guide)
+  assert.equal(preview.transition.state,'awaiting_approval')
+  assert.equal(preview.transition.allowed_tool,'viawisp_execute')
+  const done=await s.next(preview)
+  assert.equal(done.transition.state,'continuing')
+  assert.equal((await s.next(done)).data.verified,true)
+  assert.equal((await s.guide('验证日常订阅下载，失败才升级服务端')).reason,'unsupported_condition')
+})
+
+test('issued transitions pin the entire plan and prevent replay even after restart',async t=>{
+  const s=setup(t)
+  const checked=await s.plan('workflow.run',{id:'daily',steps:['subscription.verify','subscription.refresh'],forbid:['router']})
+  const input=checked.next.arguments.input
+  assert.deepEqual(input.forbid,['router'])
+  assert.equal((await s.plan('workflow.run',{...input,forbid:[]})).reason,'context_changed')
+  assert.equal((await s.plan('workflow.run',{...input,anchor:'0'.repeat(64)})).reason,'context_changed')
+  const preview=await s.next(checked)
+  const completed=await s.next(preview)
+  assert.equal(completed.transition.terminal,true)
+  s.start()
+  const repeated=await s.next(checked)
+  assert.equal(repeated.reason,'transition_used')
+  assert.deepEqual(repeated.next,{tool:'viawisp_status',arguments:{workflow_id:preview.workflow_id}})
+  assert.equal((await s.next(preview)).status,'succeeded')
+  assert.equal(s.writes.length,1)
+})
+
+test('a scoped selection cannot be answered with an unrelated valid subscription',async t=>{
+  const s=setup(t)
+  s.subscriptions.push({id:'daily2',name:'日常',pid:'p'})
+  const choice=await s.plan('workflow.run',{subscription_name:'日常',steps:['subscription.refresh']})
+  assert.equal(choice.field,'id')
+  assert.equal((await s.next(choice,{id:'spare'})).reason,'context_changed')
+  assert.equal(s.writes.length,0)
+})
+
+test('colloquial failure gates survive punctuation, reject unsupported predicates and never execute a fresh write',async t=>{
+  const s=setup(t)
+  for(const request of ['验证日常订阅下载，若失败，请帮我重新发布','日常订阅下载失败才刷新',
+    '检查日常订阅下载，如果失败就刷新，否则不动','验证日常订阅下载，失败才刷新，刷新成功后验证下载',
+    '如果验证日常订阅失败，就刷新',
+    '验证日常订阅下载，失败才刷新，别碰软路由']){
+    const guide=await s.guide(request)
+    assert.equal(guide.next?.arguments.input.steps?.[1].when,'failure',request)
+    const result=await s.next(guide)
+    assert.equal(result.status,'succeeded')
+    assert.equal(result.next,undefined)
+  }
+  for(const request of ['检查日常订阅，如果节点少于10个就刷新','检查日常订阅，如果失败则清理失效的机场']){
+    const r=await s.guide(request)
+    assert.equal(r.reason,'unsupported_condition')
+    assert.equal(r.next,undefined)
+  }
+  const input={id:'daily',steps:[{step:'subscription.refresh',when:'failure'}]}
+  assert.equal((await s.plan('workflow.run',input)).reason,'invalid_sequence')
+  const pick=await s.plan('workflow.run',{steps:['subscription.verify','subscription.refresh']})
+  assert.equal((await s.next(pick,{id:'daily',source_id:'extra'})).reason,'context_changed')
+  assert.equal(s.writes.length,0)
+})
+
+test('a skipped cleanup cannot unlock an explicitly success-only write',async t=>{
+  const s=setup(t)
+  s.samples[1].state='cache'
+  const skip=await s.plan('workflow.run',{id:'daily',steps:['source.cleanup',{step:'subscription.refresh',when:'success'}]})
+  assert.equal(skip.status,'succeeded')
+  assert.equal(skip.next,undefined)
+  assert.deepEqual(skip.data.sequence.skipped,['subscription.refresh'])
+  assert.equal(s.writes.length,0)
+})
+
+test('fixed 16-request routing set resolves a single entrance, target, order and conditions without writing',async t=>{
+  const s=setup(t)
+  const upgrade='server.upgrade',verify='subscription.verify',refresh='subscription.refresh',wizard='policy.wizard'
+  const cases=[
+    ['升级服务端，软路由暂时不用升级',upgrade],
+    ['不要升级服务端，只升级软路由','router.upgrade'],
+    ['只查服务器有没有更新','versions'],
+    ['帮我看看上次升级有没有完成','workflow.latest'],
+    ['验证日常订阅下载',verify,'daily'],
+    ['检查日常的网络质量','network','daily'],
+    ['升级服务端，然后验证日常订阅下载',[upgrade,verify],'daily'],
+    ['清理日常订阅中失效的机场，重新发布并验证下载',['source.cleanup',refresh,verify],'daily'],
+    ['先验证日常订阅下载，再重新发布，再验证下载',[verify,refresh,verify],'daily'],
+    ['用向导配置日常订阅的分组',wizard,'daily'],
+    ['把日常的自动切换分组改成基础模式',wizard,'daily'],
+    ['更新日常订阅，成功后再验证下载',[refresh,{step:verify,when:'success'}],'daily'],
+    ['验证日常订阅下载，失败才刷新',[verify,{step:refresh,when:'failure'}],'daily'],
+    ['只看服务器是否有更新，别升级','versions'],
+    ['先别清理失效机场，只验证日常订阅下载',verify,'daily'],
+    ['把日常订阅改名为旅行，先别执行','subscription.edit','daily']
+  ]
+  for(const [phrase,expected,target] of cases){
+    const r=await s.guide(phrase)
+    assert.equal(r.data.candidates.length,1,phrase)
+    const {intent,input}=r.next.arguments
+    assert.deepEqual(intent==='workflow.run'?input.steps:intent,expected,phrase)
+    assert.equal(input.id,target,phrase)
+    assert.notEqual(r.transition.allowed_tool,'viawisp_execute')
+  }
+  assert.equal(s.writes.length,0)
+})
+
+test('download evidence separates invalid content and stale links from permission and transport errors',()=>{
+  // Use the shipped Ruby checker. The fake HTTP client never opens a socket.
+  const program=String.raw`
+    require './lib/subscription_check'
+    require 'uri'
+    class StubHttp
+      attr_accessor :use_ssl, :open_timeout, :read_timeout, :response
+      def get(_)
+        raise Net::ReadTimeout if response == :timeout
+        response
+      end
+    end
+    stub = StubHttp.new
+    Net::HTTP.define_singleton_method(:new) { |*args| stub }
+    response = Struct.new(:code, :body)
+    def check
+      SubscriptionCheck.download(URI('https://fixture.invalid'), 'a' * 43)
+      :verified
+    rescue SubscriptionCheck::InvalidContent
+      :invalid
+    rescue RuntimeError
+      :unknown
+    end
+    stub.response = response.new('200', 'proxies: [{name: example, type: ss}]')
+    raise unless check == :verified
+    ['proxies: []', 'invalid: [', ''].each do |content|
+      stub.response = response.new('200', content)
+      raise unless check == :invalid
+    end
+    %w[404 410].each do |code|
+      stub.response = response.new(code, '')
+      raise unless check == :invalid
+    end
+    %w[301 401 403 429 500 502 503].each do |code|
+      stub.response = response.new(code, '')
+      raise unless check == :unknown
+    end
+    stub.response = :timeout
+    raise unless check == :unknown
+  `
+  execFileSync('ruby',['-e',program],{cwd:new URL('../',import.meta.url)})
 })

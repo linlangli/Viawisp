@@ -964,7 +964,12 @@ class PilotRemote < PilotMenu
                entry = server_request(origin, client_token(origin, access_settings, 'subscriptions'), 'GET',
                                       route: "subscriptions/#{identifier(id)}")
                raise '订阅不匹配' unless entry.fetch('id') == id
-               SubscriptionCheck.download(origin, entry.fetch('token')).merge('id' => id)
+               begin
+                 SubscriptionCheck.download(origin, entry.fetch('token')).merge('id' => id)
+               rescue SubscriptionCheck::InvalidContent
+                 raise unless data['report_failure'] == true
+                 {'id' => id, 'verified' => false, 'reason' => 'invalid_content'}
+               end
              when ['subscription', 'probe'] then probe_subscription(data)
              when ['subscription', 'device'] then device_action(data)
              when ['subscription', 'router'] then router_action(data)

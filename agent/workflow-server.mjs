@@ -13,7 +13,7 @@ export const serverInputs={
   'server.site':z.strictObject({domain:hostname,ssh,service:z.enum(['nginx','caddy']),accept_acme_terms:z.boolean()}),
   'server.connect':z.strictObject({domain:endpoint.optional(),onboard,method:z.enum(['saved','file','service_ssh']).optional(),service_ssh:ssh.optional()}),
   ...Object.fromEntries(['upgrade','repair','backup','restore'].map(op=>['server.'+op,z.strictObject({
-    ...target,...(op==='restore'?{backup:z.string().regex(/^[a-f0-9]{24}$/)}:{})
+    ...target,...(op==='upgrade'?{when:z.literal('needed').optional()}:{}),...(op==='restore'?{backup:z.string().regex(/^[a-f0-9]{24}$/)}:{})
   })]))
 }
 const sshQuestion='请提供该服务主机已授权的 SSH 别名或用户名、地址。勿发送密码或私钥。'
@@ -99,6 +99,17 @@ export async function serverStep(ctx,intent,input){
   }
   if(current!==domain || !auth.admin || auth.v1 || auth.migration_pending)
     return block('wrong_service','仅维护当前管理员已连接的实例。请先通过 server.connect 核对目标。')
+  const {when,...params}=input
+  if(intent==='server.upgrade'&&when==='needed'){
+    // Compare this instance only. A different fingerprint alone cannot
+    // establish a version direction or replace the deployment preflight.
+    const state=await ctx.environment()
+    if(state.status!=='succeeded')return state
+    const server=state.data.components?.server
+    if(state.data.service!==auth.url||!['matched','different'].includes(server?.state))
+      return block('version_unknown','无法确认服务端构建，停止按需升级。')
+    if(server.state==='matched')return done({skipped:true},'已核对服务端构建，一致，跳过升级。')
+  }
   const saved=await call('server binding')
   if(saved.domain!==domain || saved.ssh && ssh && !sameHost(saved.ssh,ssh))
     return block('binding_mismatch','主机与已保存关联不一致，先核对连接。')
@@ -118,7 +129,7 @@ export async function serverStep(ctx,intent,input){
   // Scheduled jobs may republish while the image builds. Compare the stable
   // subscription identity and binding, not timestamps or measured node counts.
   const before=intent==='server.upgrade'?await inventory(call):null
-  const plan=await manage({action:intent,...input,domain,ssh:host})
+  const plan=await manage({action:intent,...params,domain,ssh:host})
   if(plan.apply){
     plan.background=true
     const preview=plan.data.preview

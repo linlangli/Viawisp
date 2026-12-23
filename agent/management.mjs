@@ -345,7 +345,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         if(!executing) {task.id=entry.id; delete task.subscription_name}
         if(action==='subscription.verify'){
           if(entry.paused)return stop('paused','订阅已暂停，跳过下载。')
-          const report=await verifyDownload(run,auth.url,entry.id,signal)
+          const report=await verifyDownload(run,auth.url,entry.id,signal,mode==='workflow')
+          if(report?.verified===false)return stop('download_unverified','已确认链接失效或下载内容无效。',{id:entry.id,invalid_content:true})
           if(!report)return stop('download_unverified','下载或 YAML 检查未通过，请核对发布和订阅状态。',mode==='workflow'?{id:entry.id}:{})
           return done(report,'已下载并解析订阅，未启动节点测速。')
         }

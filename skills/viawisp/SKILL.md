@@ -28,6 +28,8 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 ## 连续操作
 
+- 将原话中的“才”“如果”“成功后”“不要”等条件和限制一起交给 discover，核对 next 是否完整保留。按 transition.allowed_tool 及 next 原样继续。terminal=true 时停止当前流程。遇到 constraint_conflict、unsupported_condition 或条件缺失先澄清，禁止拆成无条件任务或移除 forbid 重试。
+- “失败才刷新”仅在确认链接失效或内容无效时预览刷新，超时和结果未知时停止。不要把条件分支改写成普通步骤。详见[条件、约束与状态](references/management.md#条件约束与状态)。
 - 用户说“刚才那条”或“这台”时，按 discover 的 next 复用 context_id。目标冲突、过期或切换实例时重新查询核对。云端登记与本机关联分开使用，禁止互换。
 - 多步请求优先用 workflow.run，先核对 steps 和订阅，逐步按 next 继续。只授权当前写操作。清理仅解绑用户确认的一个候选，拉取失败可能是临时故障。合并刷新后不要再次发布。失败或未核实即停。
 - 分组配置用 policy.wizard，按 field 和 choices 逐项确认，新增组显式传 create=true。只读检查仍用 policy.compile。详见[连续操作示例](references/management.md#连续操作与分组向导)。
