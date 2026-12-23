@@ -7,10 +7,12 @@ import {digest} from './workflow-state.mjs'
 import {checkReferences} from './workflow-policy.mjs'
 import {sequenceError,sequenceSteps,stepName} from './workflow-rules.mjs'
 import {ssh} from './ssh.mjs'
+import {batchMode,editBatch} from './workflow-batch.mjs'
 import {setupInput} from './workflow-subscription.mjs'
 
 const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const target={id:resource.optional(),subscription_name:z.string().trim().min(1).max(80).optional()}
+export const batchInput=z.strictObject(target)
 const group=templateGroups.element.shape
 export const wizardInput=z.strictObject({...target,
   group:group.name.optional(),create:group.create,preset:group.preset.optional(),
@@ -60,7 +62,7 @@ async function profileFor(ctx){
 }
 
 export async function policyWizard(ctx,input,mode='policy.wizard'){
-  const readOnly=mode==='policy.compile'
+  const readOnly=mode==='policy.compile'||mode==='policy.batch.compile'
   if(input.groups){
     if(Object.keys(input).some(k=>!['groups','id'].includes(k)))
       return ctx.block('mixed_policy_input','单组向导参数和 groups 补丁请分开使用。')
@@ -72,10 +74,15 @@ export async function policyWizard(ctx,input,mode='policy.wizard'){
   const {profile}=current
   const {group:name,preset,create,regions,include,domains,id}=input
   const groups=profile.groups??[]
-  const guard=digest([id,current.revision])
+  const guard=digest(batchMode(mode)?[id,ctx.item.name,ctx.item.pid,current.revision]:[id,current.revision])
   if(ctx.questionGuard&&ctx.questionGuard!==guard)return ctx.block('context_changed','原策略已变化，请重新选择分组。')
   const ask=(field,message,choices)=>({...ctx.ask(field,message,choices,{id,groups}),questionGuard:guard})
   if(!groups.length)return ctx.block('explicit_groups_required','请先核对隐式分组，向导不会覆盖整套分组。')
+  if(batchMode(mode)){
+    const result=editBatch(ctx,profile,guard,readOnly)
+    if(!result.params)return result
+    return compilePlan(ctx,result.params,guard,readOnly)
+  }
   if(input.region_only){
     const ai=profile.ai
     if(ai.length!==1||ai[0].name!==name||ai[0].type!==templates.find(t=>t.preset==='privacy').type||
@@ -89,7 +96,9 @@ export async function policyWizard(ctx,input,mode='policy.wizard'){
   if(!create&&!profile.editable.length)return ctx.block('custom_group_conflict','当前没有可以直接套用模板的分组。')
   if(!name)return ask('group',create?'请输入新分组名称。':'请选择可套用模板的分组。新增组需明确传 create=true。',create?undefined:profile.editable)
   if(create&&groups.includes(name))return ctx.block('group_exists','该组已存在，不能重复创建。')
-  if(!create&&!groups.includes(name))return ctx.block('unknown_group','分组不存在。新增分组须明确指定 create=true。')
+  if(!create&&!groups.includes(name))
+    return {...ask('group','分组不存在。请核对目标，选择已有分组。若要新增分组，另行明确选择新增。',profile.editable),
+      reason:'unknown_group',answers:profile.editable}
   if(!create&&!profile.editable.includes(name))return ctx.block('custom_group_conflict','该组包含自定义策略、成员或引用限制，不能直接套用模板。')
   if(!preset)return ask('preset','请选择模板编号。模板标题不能代替分组引用，默认保留原有引用。',templates.map(({preset,title,description})=>({preset,title,description})))
   if(preset==='privacy'&&!regions)
@@ -101,9 +110,14 @@ export async function policyWizard(ctx,input,mode='policy.wizard'){
   const params={id,groups:templateGroups.parse([change])}
   const invalid=checkReferences(ctx,profile,params.groups,guard,false)
   if(invalid)return invalid
+  return compilePlan(ctx,params,guard,readOnly,input.region_only)
+}
+
+async function compilePlan(ctx,params,guard,readOnly,regionOnly){
+  const {id}=params
   const compiled=await ctx.query({action:'policy.compile',...params})
   if(compiled.status!=='succeeded')return compiled
-  if(input.region_only&&compiled.data.preview.compilation?.changes?.length)
+  if(regionOnly&&compiled.data.preview.compilation?.changes?.length)
     return ctx.block('region_scope','编译结果还会修改分组，已停止。')
   if(compiled.data.preview.before?.id&&compiled.data.preview.before.id!==ctx.item.pid)
     return ctx.block('context_changed','订阅的策略绑定已变化，请重新核对。')

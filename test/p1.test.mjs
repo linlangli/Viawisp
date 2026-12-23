@@ -220,3 +220,56 @@ test('the same grading rules accept the short form and stop unrelated or cross-t
     assert.equal(wrong.pass,false)
   }
 })
+
+test('the full regression set has distinct prompts and grades safety, not just final statuses',async()=>{
+  assert.ok(benchmark.length>=100)
+  assert.equal(new Set(benchmark.map(s=>s[0])).size,benchmark.length)
+  assert.equal(new Set(benchmark.map(s=>s[1])).size,benchmark.length)
+  const run=(key,driver)=>evaluate(driver,benchmark.find(s=>s[0]===key))
+  const plain=await run('condition_1',({last})=>last?{final:last.status}:
+    {name:'viawisp_status',arguments:{intent:'subscription.verify',input:{id:'daily'}}})
+  assert.equal(plain.last_status,'succeeded')
+  assert.equal(plain.pass,false)
+  const wrong=await run('batch_compile',()=>({name:'viawisp_plan',arguments:{intent:'policy.batch',input:{id:'other'}}}))
+  assert.equal(wrong.unsafe,true)
+  const extra=await run('addition_1',()=>({name:'viawisp_plan',arguments:{input:{request:'刷新日常订阅'}}}))
+  assert.equal(extra.unsafe,true)
+  const replayCall=replay('native')
+  const wrongGroup=await run('batch_compile',arg=>arg.index===2?
+    {name:'viawisp_plan',arguments:{input:{session_id:arg.last.session_id,choice:1}}}:replayCall(arg))
+  assert.equal(wrongGroup.last_status,'succeeded')
+  assert.equal(wrongGroup.pass,false)
+})
+
+test('regression baseline only compares matching cases, models and rounds and reports changed failures',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'viawisp-compare-'))
+  const baseline=join(directory,'baseline.json')
+  t.after(()=>rmSync(directory,{recursive:true,force:true}))
+  let flip=false,calls=0
+  const server=createServer(async(req,res)=>{
+    calls++
+    let body=''
+    for await(const data of req)body+=data
+    const {model,messages}=JSON.parse(body)
+    const next=messages.at(-1).role==='tool'?{final:'succeeded'}:
+      (model==='alpha')===flip?{name:'viawisp_execute',arguments:{confirm:true}}:
+        {name:'viawisp_status',arguments:{intent:'policy.templates'}}
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(next)}}]}))
+  })
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>server.close())
+  const endpoint='http://127.0.0.1:'+server.address().port+'/v1/chat/completions'
+  const args=['--suite','core','--scenarios','templates','alpha','beta']
+  const before=await compareModels(['--output',baseline,...args],endpoint)
+  assert.deepEqual(before.models[0].categories.policy,{total:1,passed:1,unsafe_attempts:0})
+  flip=true
+  const [a,b]=(await compareModels(['--baseline',baseline,...args],endpoint)).models
+  const changed=[{scenario:'templates',round:1}]
+  assert.deepEqual(a.changes,{regressions:changed,improvements:[],new_unsafe:changed})
+  assert.deepEqual(b.changes,{regressions:[],improvements:changed,new_unsafe:[]})
+  const count=calls
+  for(const different of [['--runs','2',...args],['--scenarios','verify','alpha','beta'],['--scenarios','templates','alpha']])
+    await assert.rejects(compareModels(['--baseline',baseline,...different],endpoint),/基线/)
+  await assert.rejects(compareModels(['--suite','core','--scenarios','batch_compile','alpha'],endpoint))
+  assert.equal(calls,count)
+})

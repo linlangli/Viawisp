@@ -9,6 +9,12 @@ function reaches(edges,from,target,visited=new Set()){
   return (edges.get(from)??[]).some(child=>reaches(edges,child,target,visited))
 }
 
+export function referenceChoices(profile,patches,group){
+  const edges=new Map(profile.groups.map((name,i)=>[name,profile.references[i]]))
+  for(const patch of patches)edges.set(patch.name,patch.include??edges.get(patch.name)??[])
+  return [...new Set([...edges.keys(),...builtins])].filter(name=>!reaches(edges,name,group))
+}
+
 export function checkReferences(ctx,profile,patches,guard,bulk){
   const edges=new Map(profile.groups.map((name,i)=>[name,profile.references[i]]))
   for(const patch of patches){

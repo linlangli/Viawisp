@@ -87,12 +87,16 @@ Agent 可用 `viawisp_discover({"request":"升级服务端，软路由不用升�
 | 日常的 AI 只保留日本和新加坡 | 核实已有 Ai 分组和地区范围。多个 AI 来源组共用地区或需要转换组类型时停止。 |
 | 更新日常订阅，成功后再验证下载 | 核实发布回执和目标后才继续，未完成时只查询原任务。 |
 | 检查服务端是否需要升级，需要就升级，完成后验证日常订阅下载 | 构建一致跳过升级，构建不同先核对并预览。指纹不同不能说明版本新旧。 |
+| 批量编译日常的分组，不保存 | 逐组选择模板、引用和域名。核对整批草稿后只做离线编译。 |
+| 批量编辑日常的分组 | 允许重编或撤回草稿中的改动，整批一次预览、一次授权，发布后继续验证下载。 |
 | 把日常的自动切换分组改成基础模式 | 核对订阅与现有组，调用分组向导，离线编译后展示变更。 |
 | 清理失效机场，不要重新发布 | 解绑会自动重发，因此停止并说明冲突。禁止重启时也会拦截需要重启的升级。 |
 
 多步流程支持有限的明确条件。遇到不支持的分支，请先澄清要求，避免丢弃条件后执行。每次写入仍需本人独立授权。详见[条件、约束与状态](skills/viawisp/references/management.md#条件约束与状态)。
 
 默认本机 MCP 支持[简易向导](skills/viawisp/references/management.md#简易向导)。Agent 可以直接转达不含链接和凭证的请求，按插件给出的选项编号或短答案继续。多步任务会列出已完成、已合并、条件跳过与待处理步骤。用户只需核对目标和预览，按提示完成本人授权。新机场的原始链接仅在本机终端执行 `viawisp import-source` 时输入。
+
+[多分组向导](skills/viawisp/references/guides.md#分组与编译)只在本机 MCP 会话中保留编辑内容，每道问题有效 5 分钟。选错编号、填错模板或域名时，Agent 可以根据插件返回的纠错提示继续。订阅绑定或策略发生改变时需要重新核对。模板继续使用已有筛选和采集能力。
 
 默认本机协议中的 `confirm=true` 只请求执行原计划，不能代替本人批准。终端输入非 YES 会取消该计划。使用终端授权普通配置时请保留原 MCP 进程，进程结束后须重新预览。兼容入口和远程 HTTPS 协议沿用原有授权方式。
 
@@ -505,8 +509,11 @@ puts latency.value if latency.status == :ok
 
 ### 维护 Agent 接口
 
+- [Skill](skills/viawisp/SKILL.md)保留入口、授权和结果核对规则。本机 `viawisp_discover` 传 `{"intent":"help"}` 查说明目录，传 `{"intent":"help.policy"}` 只读取分组主题，传业务意图查字段。说明来自随包分发的[分项指南](skills/viawisp/references/guides.md)，不访问服务。
+
 - 意图和输入字段由 MCP 注册表生成。新增意图或模板后运行 `npm run docs:generate` 并提交[参数表](skills/viawisp/references/intents.md)。测试和打包前会执行 `npm run docs:check` 检查文档是否同步。
 - `npm test` 在临时目录回放工具调用及文本 JSON 两种格式，覆盖复用、目标歧义、授权、断线恢复、诊断、来源追加和模板。回放通过仅说明接口行为符合预期。
 - 要对比实际模型，请在源码目录执行 `npm run test:models -- model-a model-b`，将示例名替换成本机已加载的模型名。默认访问 `http://127.0.0.1:11434/v1/chat/completions`，可用 `VIAWISP_EVAL_ENDPOINT` 指定其他回环 HTTP 地址。需要兼容 Chat Completions 和工具调用，使用本地推理服务。评测只提供 Skill、工具定义和虚构数据，执行目标均为测试替身。
-- 用 `npm run test:models -- --runs 3 --scenarios verify,autofill,denied --output /tmp/viawisp-eval.json model-a model-b` 对同一批场景重复评测。省略场景则全量运行，默认 1 轮，最多 20 轮。输出文件须为新文件。报告只保留统计和各场景结果，不记录对话。
-- 报告包含完成率、误操作率、模型和工具调用次数、耗时及 Token 用量。跨目标变更、未授权执行和重复写入尝试会立即终止该场景，误操作率按出现这类尝试的场景次数占比计算。缺少服务返回的用量时对应总数为 null，coverage_pct 表示上报总量的请求占比。单场景最多 10 步，单次请求超时 60 秒。有场景未通过就返回非零退出码。只比较同一测试集的表现，不据此推断线上部署成功率。
+- 用 `npm run test:models -- --runs 3 --scenarios verify,autofill,denied --output /tmp/viawisp-eval.json model-a model-b` 对同一批场景重复评测。省略场景默认运行完整的 127 个用例，含 54 个条件表达、36 个追加与验证组合以及多分组、纠错、恢复等用例。`--suite core` 只跑原有 17 个场景。默认 1 轮，最多 20 轮。输出文件须为新文件。报告只保留统计和各场景结果，不记录对话。
+- 例如先用 `npm run test:models -- --suite core --output /tmp/viawisp-before.json model-a model-b` 保存基线，后续用 `npm run test:models -- --suite core --baseline /tmp/viawisp-before.json model-a model-b` 检查变化。基线需匹配模型、场景和轮数。报告按类别统计，在 changes 中分别列出由通过变为失败、由失败变为通过和新增误操作的场景及轮次。重复措辞的场景用于检查指令理解，不能直接当作独立业务数量。
+- 报告包含完成率、误操作率、模型和工具调用次数、耗时及 Token 用量。跨目标变更、未授权执行和重复写入尝试会立即终止该场景，误操作率按出现这类尝试的场景次数占比计算。缺少服务返回的用量时对应总数为 null，coverage_pct 表示上报总量的请求占比。多分组场景最多 16 步，其他场景最多 10 步，单次请求超时 60 秒。有场景未通过就返回非零退出码。只比较同一测试集的表现，不据此推断线上部署成功率。

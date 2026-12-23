@@ -1,6 +1,7 @@
 // Static generation only. Never enumerate a user's service or local credentials.
 import {readFileSync,writeFileSync} from 'node:fs'
 import {workflowReference,workflowTools} from './workflow.mjs'
+import {topics,helpView} from './workflow-help.mjs'
 import {templates} from './templates.mjs'
 const output=new URL('../skills/viawisp/references/intents.md',import.meta.url)
 function type(schema){
@@ -18,6 +19,11 @@ function fields(schema){
 const lines=['# Viawisp 意图索引','','由 npm run docs:generate 从当前 MCP 注册表生成。问号表示可选，方括号表示列表。精确限制和默认值以 discover 指定 intent 后返回的 input 为准。','',
   '## 分组模板','','| preset | 名称 | 场景 | 必需能力 | 使用范围 |','|---|---|---|---|---|']
 for(const t of templates)lines.push('| '+[t.preset,t.title,t.scene,t.required.join(', '),t.description].join(' | ')+' |')
+lines.push('','## 按需说明','','viawisp_discover 传 intent 为 `help` 可列出主题。','')
+for(const key of Object.keys(topics)){
+  const {intent,title}=helpView('help.'+key)
+  lines.push('- `'+intent+'` '+title)
+}
 const actions=workflowReference()
 for(const t of workflowTools()){
   lines.push('','## '+t.name,'',t.description,'','参数 `'+fields(t.inputSchema)+'`')

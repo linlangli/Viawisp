@@ -232,6 +232,27 @@ try {
       const read=await simple({session_id:areas.session_id,answer:'日本和新加坡'})
       assert.equal(read.data.preview.compilation.validation,'offline_mihomo_groups')
       assert.equal(read.approval,undefined)
+      const guide=await invoke('discover',{intent:'help.policy'})
+      assert.match(guide.data.guide,/policy.batch.compile/)
+      let batch=await simple({request:'批量编译订阅的分组，不保存'})
+      const choose=async(action,name)=>{
+        const choice=batch.choices?.findIndex(c=>c.action===action&&(!name||c.name===name))+1
+        assert.ok(choice>0,action+' '+batch.status+' '+batch.reason)
+        batch=await simple({session_id:batch.session_id,choice})
+      }
+      await choose('edit','自动切换')
+      await choose('preset','performance')
+      await choose('save')
+      await choose('edit','Ai')
+      await choose('preset','privacy')
+      batch=await simple({session_id:batch.session_id,answer:'日本和新加坡'})
+      await choose('save')
+      assert.equal(batch.data.groups.length,2)
+      await choose('finish')
+      assert.equal(batch.status,'succeeded',batch.reason)
+      assert.equal(batch.data.preview.compilation.bindings.length,2)
+      assert.equal(batch.data.preview.compilation.validation,'offline_mihomo_groups')
+      assert.equal(batch.approval,undefined)
       const start=await invoke('status',{intent:'policy.compile',input:{id:item.id}})
       assert.equal(start.field,'group')
       const select=async (question,find)=>{

@@ -5,6 +5,7 @@ import {normalizeRequest,regionRequest} from './workflow-phrases.mjs'
 import {stepName} from './workflow-rules.mjs'
 
 const labels={
+  'policy.batch':'批量编辑分组','policy.batch.compile':'批量编译分组',
   'workflow.run':'按步骤处理订阅','source.cleanup':'核对失效机场','policy.wizard':'引导配置分组策略',
   versions:'检查组件版本','workflow.latest':'查询最近任务',
   'server.setup':'检查并复用服务或部署','server.connect':'接入已有服务','server.upgrade':'升级服务端',
@@ -46,7 +47,7 @@ const negative=/不能|不允许|不许|不得|不要|不需要|暂不|不用|�
 const readOnly=/只读|仅查|只查|只是?看|仅看|光看|只想知道|不做(?:任何)?修改|只(?:做)?检查|仅检查|(?:不|别)(?:要)?(?:动|改|修改)配置|仅查看|只查看|(?:^|[，,。\s])(?:不修改|不改动|不执行任何操作|禁止写入)(?=$|[，,。\s])/
 const changeQuestion=/是否|有没有|需要吗|要不要|能不能|检查|看看|查一下|[吗？?]/
 const targetIntents=new Set(['workflow.run','policy.wizard','subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
-  'subscription.rollback','profile.patch','monitor.patch','monitor','network','history','policy.compile','policy.apply','subscription'])
+  'subscription.rollback','profile.patch','monitor.patch','monitor','network','history','policy.batch','policy.batch.compile','policy.compile','policy.apply','subscription'])
 
 // Resolve against the current inventory only. Never parse an ID, SSH host,
 // private import handle, new name or permission from a natural-language request.
@@ -103,11 +104,15 @@ export function recommend(request,env,lookup){
   const linkCheck=hasRouter&&/连通|连不|连上|连接|访问|可达|https|离线|上报失败/.test(joined)&&
     /服务|云端|https/.test(joined)&&!/升级|部署/.test(joined)
   const compile=/编译/.test(selected)
-  const group=!readonly&&!compile&&(regionRequest(selected)??groupRequest(selected))
+  const batch=/(?:多个|多组|批量|一批|几个|[两二三四五六七八九十0-9]+个).{0,16}(?:分组|策略组)|多(?:分组|策略组)|(?:分组|策略组).{0,8}批量/.test(selected)&&
+    /编译|批量|向导|编辑|修改|配置|调整|设置|新增|添加|新建|创建/.test(selected)
+  const group=!batch&&!readonly&&!compile&&(regionRequest(selected)??groupRequest(selected))
   if(group?.reason)return {...group,candidates:[]}
   const rename=!readonly&&/^(?:请|帮我|给我|把|将|\s)*[「“"]?([^」”"，]{1,80}?)[」”"]?(?:订阅)?改(?:成|为)[^，]{1,80}$/.exec(selected)
   const task=!prior&&!readonly&&!hasRouter&&tasksInOrder(joined)
   if(task?.reason)return {...task,candidates:[]}
+  if(batch&&(task?.steps||task?.upgrade||/升级|部署|添加机场|追加来源|清理机场|订阅改名|验证下载/.test(selected)))
+    return {reason:'incomplete_request',message:'批量分组和其他操作需要分别核对目标与先后条件，尚未发起操作。',candidates:[]}
   const uncovered=!prior&&!readonly&&checkCoverage(joined,task,excluded)
   if(uncovered)return {...uncovered,candidates:[]}
   if(prior){
@@ -118,6 +123,8 @@ export function recommend(request,env,lookup){
       ...(task.steps.includes('source.add')&&/(?:新的|全新|新机场)/.test(selected)&&{addition:'new'})})
   }else if(task?.upgrade){
     add('server.upgrade',{when:'needed'})
+  }else if(batch){
+    add(compile||readonly||/检查|核对|查看|只看/.test(selected)?'policy.batch.compile':'policy.batch',targets(selected,excluded,env))
   }else if(compile){
     const {target:phrase,...options}=compileRequest(selected)
     const target=targets(phrase,excluded,env)
@@ -178,7 +185,7 @@ export function recommend(request,env,lookup){
   }
   for(const name of [...picks.keys()]){
     if(['source.add','source.detach'].includes(name)&&env.server?.source_workflows===false||
-      ['policy.compile','policy.apply','policy.wizard'].includes(name)&&env.server?.policy_templates===false||
+      ['policy.compile','policy.apply','policy.wizard','policy.batch','policy.batch.compile'].includes(name)&&env.server?.policy_templates===false||
       env.server_check==='upgrade_required'&&/^(source|profile|subscription|policy|monitor)\./.test(name)&&lookup(name)==='plan'){
       picks.delete(name)
       if(readonly||lookup(name)==='status'||serverWords.test(excluded))add('versions',{scope:'server'})
@@ -207,7 +214,7 @@ export function summarize(result,tool,intent){
   const {status,data={},next}=result
   const action=result.intent??intent
   const actual=data.action??data.sequence?.step??result.diff?.action
-  const key=['subscription.setup','workflow.run','policy.wizard'].includes(action)&&Object.hasOwn(labels,actual)?actual:action
+  const key=['subscription.setup','workflow.run','policy.wizard','policy.batch'].includes(action)&&Object.hasOwn(labels,actual)?actual:action
   const title=labels[key]??({discover:'发现可用功能',status:'查询任务',diagnose:'诊断',recover:'恢复操作',plan:'预览操作',execute:'执行任务'})[tool]
   const read=['discover','diagnose','status'].includes(tool)&&!result.workflow_id
   let scope=read?'只读检查，无配置变更。':impact[key]??(key?.startsWith('server.')?'仅涉及服务端及其管理连接，软路由不变。':
@@ -262,6 +269,12 @@ export function summarize(result,tool,intent){
     step='下一步'+labels[stepName(next.arguments.input.steps[0])]+'，按 next 继续。'
   if(data.sequence?.skipped?.length)outcome+='。条件不满足，已跳过'+data.sequence.skipped.map(s=>labels[s]).join('、')
   if(data.sequence?.condition==='failure')scope+=' 下载验证未通过，刷新前会再次核验。'
+  if((action==='policy.batch'||action==='policy.batch.compile')&&data.page){
+    const count=data.groups?.length??data.saved
+    outcome='已暂存 '+count+' 组改动，'+(status==='needs_input'?'等待填写':'等待选择')
+    scope=data.mode==='compile'?'本轮只做离线编译，不保存。':'草稿仅在当前会话有效，整批预览后才可申请授权。'
+    step=result.message
+  }
   if(result.reason==='constraint_conflict'||result.reason==='unsupported_condition')step=result.message
   if(result.diff?.description)scope+=' '+result.diff.description
   return {title,outcome,impact:scope,next_step:result.recovery?.advice??step}

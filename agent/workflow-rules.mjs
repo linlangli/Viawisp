@@ -27,7 +27,7 @@ export function sequenceError({steps,ssh,source_id,addition,source_name,handle})
 }
 
 const publishes=new Set(['source.cleanup','source.add','source.detach','subscription.create','subscription.setup',
-  'subscription.refresh','subscription.rollback','policy.apply','policy.wizard','profile.patch','monitor.patch',
+  'subscription.refresh','subscription.rollback','policy.apply','policy.wizard','policy.batch','profile.patch','monitor.patch',
   'router.prioritize','router.unprioritize'])
 const restarts=new Set(['server.upgrade','server.restore','server.repair','server.setup','server.migrate','server.deploy',
   'router.install','router.upgrade','router.uninstall'])
@@ -73,6 +73,13 @@ const transitions={
 export function transition(result){
   const {status,next,field,workflow_id}=result
   const [state,...allowed]=transitions[status]??['stopped']
+  // An invalid answer blocks this submission, not the outstanding question.
+  const retry=result.correction?.retry
+  if(status==='blocked'&&!next&&result.correction?.code==='invalid_answer'&&retry&&
+    ['viawisp_plan','viawisp_status','viawisp_diagnose','viawisp_recover'].includes(retry.tool)){
+    result.next=retry
+    return {state:'awaiting_input',terminal:false,field:result.correction.field,allowed_tool:retry.tool}
+  }
   const args=next?.arguments
   if(next){
     const valid=allowed.includes(next.tool.slice(8))&&

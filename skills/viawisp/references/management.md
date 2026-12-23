@@ -113,6 +113,12 @@
 
 ## 连续操作与分组向导
 
+默认本机协议可按需查询说明，`viawisp_discover({"intent":"help"})` 查目录，`help.policy` 只返回分组说明，`help.wizard` 解释纠错。不要在首次请求加载整份参数表。
+
+- 多组只编译用 `viawisp_status({"intent":"policy.batch.compile","input":{"id":"daily"}})`，整批预览用 `viawisp_plan({"intent":"policy.batch","input":{"id":"daily"}})`。使用当前实例核对过的订阅替换示例 ID。简易向导可传“批量编辑日常的分组”。
+- 按 [分组与编译](guides.md#分组与编译) 和 question 的 choices、form、next 继续。展示已选内容和影响，编号从 1 开始。新增、保留、替换、清空必须符合用户意图。每个问题有效 5 分钟，批量草稿不写入磁盘，重启后需要重建。
+- 输入错误时按 correction.field、expected 和 action 处理。用本轮 next 或 correction.retry 补一个答案，不替用户换目标或移除限制。遇到目标漂移、授权拒绝和结果未知时停止。详见[向导与纠错](guides.md#向导与纠错)。
+
 仅用于默认本机协议 2。用 discover 查意图是否可用。一次组合只针对当前实例的一条订阅。尊重用户顺序和排除项。
 
 | 用户目标 | 首次调用 |
@@ -125,7 +131,7 @@
 
 - steps 最多五步。升级或追加来源只放在首步，刷新和清理各限一次。追加和清理分开操作。data.sequence 标明当前步骤、剩余任务和是否合并刷新。每步完成按 next 原样传递目标和 anchor，不能自行换目标。running 只查原任务。停止或失败时之前完成的步骤保留，不批量回退。服务升级仍会验收全部订阅。
 - source.cleanup 只把上次发布中拉取失败、无可用缓存且候选数为零的来源列作候选。无法对应来源或没有其他确认在线的来源时不解绑。存在多个候选时按 source_id 选择一个。解绑会重新发布，merged=true 表示已包含紧随的刷新。没有候选时跳过清理，仍按用户要求执行后续步骤。
-- 单组优先使用向导。只编译使用 viawisp_status 的 policy.compile，省略 groups。修改使用 viawisp_plan 的 policy.wizard。两者均按 group、preset、regions 逐步收集缺少的字段。basic 使用客户端自动测速，performance 使用现有综合优选，privacy 使用现有 AI 优选。regions 用 keep 保留，或传两位大写地区代码数组，影响此策略全部 AI 来源组。只读分支到离线编译为止，修改分支还会核对应用预览并要求授权。多个组同时调整可直接使用 groups 传给 policy.compile 和 policy.apply。
+- 单组优先使用向导。只编译使用 viawisp_status 的 policy.compile，省略 groups。修改使用 viawisp_plan 的 policy.wizard。两者均按 group、preset、regions 逐步收集缺少的字段。basic 使用客户端自动测速，performance 使用现有综合优选，privacy 使用现有 AI 优选。regions 用 keep 保留，或传两位大写地区代码数组，影响此策略全部 AI 来源组。只读分支到离线编译为止，修改分支还会核对应用预览并要求授权。多个组同时调整优先使用批量向导，已有完整补丁时可继续用 groups 传给 policy.compile 和 policy.apply。
 - 例如只检查「日常」的 Ai 组并允许日本，传 `{"intent":"policy.compile","input":{"subscription_name":"日常","group":"Ai","preset":"privacy","regions":["JP"]}}`。禁止把模板名自动拼入 include。引用和域名列表省略时保持不变，空列表表示清空。引用只能指向真实分组、同批新增分组或 DIRECT、REJECT。出现 unknown_group_reference 时按编号选择保留整组原有引用或替换指定错误项，仍然使用原工具和原编号。自引用和循环引用会被拒绝。
 - 查询成功后可复用返回的 context.context_id，放在下一次支持此字段的 input 中。只在当前 MCP 进程和实例内有效，15 分钟过期。订阅、服务、云端 router_id 和本机 connection_id 分开绑定。切换目标时删除旧引用并显式指定新目标。引用不含授权。过期或歧义时按 next 重新查询确认。
 - diff.changes 列出可安全展示的预期字段差异。phase 为 planned、pending、verified 或 unverified。只有 verified 可按 verification 中的回执或验收结果报告本步完成。未验证时不能宣称已生效。abbreviated=true 时仅有摘要。diff.recovery.available 为真时可按 intent 和 input 单独预览恢复，不能自动执行。有 check 时先按该查询核实最新回执。恢复配置无法找回被清除的历史数据。

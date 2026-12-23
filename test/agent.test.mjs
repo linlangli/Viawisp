@@ -91,7 +91,7 @@ test('repeated install and conflict protection', t => {
   assert.ok(existsSync(join(dest, 'references/openclash.md')))
   assert.ok(existsSync(join(dest, 'references/router.md')))
   assert.ok(existsSync(join(dest, 'references/tasks.md')))
-  for(const file of ['intents.md','legacy.md']){
+  for(const file of ['intents.md','legacy.md','guides.md']){
     assert.ok(existsSync(join(dest,'references',file)))
     assert.ok(existsSync(join(env.CLAUDE_CONFIG_DIR,'skills/viawisp/references',file)))
   }

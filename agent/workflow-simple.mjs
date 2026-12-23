@@ -2,6 +2,7 @@
 // never grant approval, execute, poll a guessed ID, or choose between targets.
 import {z} from 'zod'
 import {key} from './workflow-state.mjs'
+import {retryAnswer} from './workflow-correction.mjs'
 import {regionList} from './workflow-phrases.mjs'
 
 const text=z.string().trim().min(1).max(300).refine(s=>!/:\/\/|[\x00-\x08\x0e-\x1f]/.test(s))
@@ -13,6 +14,7 @@ const answer=z.union([
 const simpleFields=new Set(['regions','source_name','handle','group','domain','seconds','name','profile_id'])
 function shortField(q){
   if(q.options)return 'choice'
+  if(q.editor)return 'answer'
   if(q.intent==='subscription.edit'&&q.field==='values')return 'name_or_paused'
   if(simpleFields.has(q.field))return q.field
 }
@@ -53,11 +55,17 @@ export function simpleWizard(questions,handle,block,clock){
       }else result=guide
     }else{
       const parsed=answer.safeParse(input)
-      if(!parsed.success)return block('invalid_request','仅传 session_id 和一个 choice 或 answer。')
+      if(!parsed.success){
+        const pending=questions.get(input.session_id)
+        const invalid=block('invalid_request','仅传 session_id 和一个 choice 或 answer。')
+        if(pending&&pending.expires>clock()&&shortField(pending))
+          invalid.correction=retryAnswer(pending,input.session_id,true)
+        return invalid
+      }
       const id=input.session_id,q=questions.get(id)
       if(!q||q.expires<=clock())return block('expired','问题已过期或已回答，请核对原任务。')
       const value=expand(q,parsed.data)
-      if(!value)return block('invalid_answer','答案不符合本次问题，请按原编号和指定格式回答。')
+      if(!value)return {...block('invalid_answer','答案不符合本次问题，请按原编号和指定格式回答。'),correction:retryAnswer(q,id,true)}
       result=await invoke(q.tool,{workflow_id:id,input:value})
     }
     const q=questions.get(result.workflow_id)
@@ -66,10 +74,10 @@ export function simpleWizard(questions,handle,block,clock){
     const kind=field==='choice'?'choice':'answer'
     const hint=field==='regions'?'填写地区名，如日本和新加坡，或填保留。':
       field==='name_or_paused'?'新名称填文本，暂停填 true，恢复填 false。':
-      kind==='choice'?'请按原顺序展示，等用户选择编号。':result.message
+      kind==='choice'?(q.editor?result.message:'')+'请按原顺序展示，等用户选择编号。':result.message
     return {...result,session_id,form:{...result.form,answer:kind,field},
       next:{tool:'viawisp_plan',arguments:{input:{session_id}}},
       transition:{...result.transition,allowed_tool:'viawisp_plan'},
-      summary:{...result.summary,next_step:hint+' 只在 next.arguments.input 补 '+kind+'。'}}
+      summary:{...result.summary,next_step:(result.correction?.expected??hint)+' 只在 next.arguments.input 补 '+kind+'。'}}
   }
 }

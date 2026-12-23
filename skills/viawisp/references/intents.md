@@ -10,15 +10,27 @@
 | performance | 服务端综合优选 | auto | network | 沿用服务器自动切换排序和客户端故障切换，服务器延迟不能代表家庭网络。 |
 | privacy | AI 优选 | ai | network, chatgpt | 沿用 AI 优选规则，允许地区作用于当前策略全部 AI 来源组，不按地区顺序排序。 |
 
+## 按需说明
+
+viawisp_discover 传 intent 为 `help` 可列出主题。
+
+- `help.wizard` 向导与纠错
+- `help.policy` 分组与编译
+- `help.subscription` 订阅与机场
+- `help.sequence` 条件与连续任务
+- `help.server` 服务部署与授权
+- `help.router` 采集与软路由
+- `help.recovery` 恢复与验收
+
 ## viawisp_discover
 
-起点。request 传简短目标，勿传地址或凭证。重名时直接展示 choices，等用户选择后按 next 传 input.choice，勿猜目标。空参数发现环境和意图。传 intent 查格式。
+request 只推荐入口，保留条件，去除链接或凭证。空参数发现环境。intent 查单项格式，help 查说明目录，help.policy 查分组向导。
 
 参数 `intent? string, local_only? boolean, request? string`
 
 ## viawisp_status
 
-只读。policy.compile 省略 groups 即进入只读向导，按编号选分组和模板，模板标题不能当作引用。versions 查版本，workflow.latest 查最近任务。按 workflow_id 查阶段、备份及验收。subscription.verify 验证下载。空参数列出任务和草稿。详情按 more 调用 workflow.detail。
+只读查询。subscription.verify 验证下载，policy.compile 编译单组，policy.batch.compile 编译多组。按 workflow_id 查任务，空参数列任务与草稿。详情按 more。
 
 参数 `intent? string, input? object, workflow_id? string`
 
@@ -30,6 +42,7 @@
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
 | `network` | `id? string, subscription_name? string, router_id? string, context_id? string` |
+| `policy.batch.compile` | `id? string, subscription_name? string, context_id? string` |
 | `policy.compile` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], region_only? true, groups? [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], context_id? string` |
 | `policy.templates` | `{}` |
 | `profile` | `id? string` |
@@ -59,6 +72,7 @@
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
 | `network` | `id? string, subscription_name? string, router_id? string, context_id? string` |
+| `policy.batch.compile` | `id? string, subscription_name? string, context_id? string` |
 | `policy.compile` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], region_only? true, groups? [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], context_id? string` |
 | `policy.templates` | `{}` |
 | `profile` | `id? string` |
@@ -75,7 +89,7 @@
 
 ## viawisp_plan
 
-简易向导只传 input.request，保留条件，不传地址或凭证。按 next 补 choice 或 answer。仅查询和预览。高级模式用 intent，workflow.run 核对 progress，workflow.resume 恢复草稿。policy.wizard 配置分组。subscription.setup 接入发布。server.setup 优先复用，server.upgrade 仅升级服务端，router.upgrade 单独预览。
+简易向导只传 input.request，保留条件，勿传链接或凭证。按 next 补 choice 或 answer。仅查询或预览。高级模式传 intent。policy.batch 批量编辑分组。
 
 参数 `intent? string, input? object, workflow_id? string`
 
@@ -91,6 +105,7 @@
 | `device.run` | `id? string, subscription_name? string, network? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `monitor.patch` | `id? string, subscription_name? string, values {ai_monitor? boolean, auto_monitor? string 或 null, auto_monitor_ms? integer 或 null}, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `policy.apply` | `id? string, subscription_name? string, groups [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
+| `policy.batch` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `policy.wizard` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], region_only? true, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `profile.create` | `id string, values object, forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `profile.patch` | `id? string, subscription_name? string, values object, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |

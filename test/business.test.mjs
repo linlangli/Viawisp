@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {conditionCases,additionCases} from './agent-scenarios.mjs'
 import assert from 'node:assert/strict'
 import {mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -1036,16 +1037,12 @@ test('task history follows checked anchors and cannot be supplied or edited by t
 
 test('54 combinations of a download check, failure condition and refresh skip a healthy link',async t=>{
   const s=setup(t)
-  for(const check of ['先检查日常订阅','验证日常订阅下载','检查日常订阅链接']){
-    for(const gate of ['失败才','如果失败就','有问题再','打不开再','不行再','下载不通再']){
-      for(const action of ['刷新','更新','重新发布']){
-        const request=check+'，'+gate+action
-        const r=await s.flow('plan',{input:{request}})
-        assert.equal(r.progress?.state,'completed_with_skips',request)
-        assert.equal(r.data.verified,true)
-        assert.equal(r.next,undefined)
-      }
-    }
+  assert.equal(conditionCases.length,54)
+  for(const request of conditionCases){
+    const r=await s.flow('plan',{input:{request}})
+    assert.equal(r.progress?.state,'completed_with_skips',request)
+    assert.equal(r.data.verified,true)
+    assert.equal(r.next,undefined)
   }
   assert.equal(s.previews.length,0)
   assert.equal(s.approvals.length,0)
@@ -1054,18 +1051,229 @@ test('54 combinations of a download check, failure condition and refresh skip a 
 
 test('36 compound addition requests retain every requested step before asking for the source',async t=>{
   const s=setup(t)
-  for(const add of ['给日常加个机场','给日常追加来源','给日常添加机场','给日常加一个机场']){
-    for(const joiner of ['，','，然后','然后']){
-      for(const tail of ['验证下载','重新发布并验证下载','再重新发布然后验证日常订阅下载']){
-        const request=add+joiner+tail
-        const r=await s.flow('plan',{input:{request}})
-        assert.equal(r.progress?.state,'waiting',request)
-        assert.equal(r.field,'addition')
-        const expected=['source.add',...(tail.includes('发布')?['subscription.refresh']:[]),'subscription.verify']
-        assert.deepEqual(r.progress.steps.map(item=>item.step),expected,request)
-      }
-    }
+  assert.equal(additionCases.length,36)
+  for(const {prompt:request,steps} of additionCases){
+    const r=await s.flow('plan',{input:{request}})
+    assert.equal(r.progress?.state,'waiting',request)
+    assert.equal(r.field,'addition')
+    assert.deepEqual(r.progress.steps.map(item=>item.step),steps,request)
   }
   assert.equal(s.previews.length,0)
   assert.equal(s.writes.length,0)
+})
+
+function batchEditor(s){
+  const simple=input=>s.flow('plan',{input})
+  let page
+  return {
+    get result(){return page},
+    async open(request='批量编辑日常的分组'){return page=await simple({request})},
+    async pick(action,name){
+      const choice=page.choices?.findIndex(c=>c.action===action&&(!name||c.name===name))+1
+      assert.ok(choice>0,JSON.stringify({action,name,page}))
+      return page=await simple({session_id:page.session_id,choice})
+    },
+    async type(answer){return page=await simple({session_id:page.session_id,answer})}
+  }
+}
+test('batch wizard compiles two groups, keeps the draft on correction and never asks for a write in read-only mode',async t=>{
+  const s=setup(t),e=batchEditor(s)
+  s.profile.groups.push({name:'Ai',source:'ai',type:'fallback'})
+  const first=await e.open('批量编译日常的分组，不保存')
+  assert.equal(first.data.mode,'compile',JSON.stringify(first))
+  assert.equal(first.editor,undefined)
+  const invalid=await s.flow('plan',{input:{session_id:first.session_id,choice:99}})
+  assert.equal(invalid.transition.terminal,false)
+  assert.deepEqual(invalid.next,invalid.correction.retry)
+  assert.equal(invalid.correction.max,first.choices.length)
+  assert.equal(invalid.correction.retry.arguments.input.session_id,first.session_id)
+  await e.pick('edit','自动切换')
+  await e.pick('preset','performance')
+  await e.pick('references')
+  await e.pick('toggle','Ai')
+  await e.pick('done')
+  await e.pick('domains')
+  await e.pick('replace')
+  const wrong=await e.type('bad.example/path?secret')
+  assert.equal(wrong.correction.code,'invalid_domains')
+  assert.doesNotMatch(JSON.stringify(wrong),/secret/)
+  await e.type('video.example，VIDEO.example')
+  await e.pick('save')
+  await e.pick('edit','Ai')
+  await e.pick('preset','privacy')
+  assert.equal((await e.type('日本和未知地区')).correction.code,'invalid_regions')
+  await e.type('日本和新加坡')
+  const refs=await e.pick('references')
+  assert.deepEqual(refs.choices.filter(c=>c.action==='toggle').map(c=>c.name),['DIRECT','REJECT'])
+  await e.pick('keep')
+  const summary=await e.pick('save')
+  assert.match(summary.summary.outcome,/已暂存 2 组/)
+  const groups=[{name:'自动切换',preset:'performance',include:['Ai'],domains:['video.example']},
+    {name:'Ai',preset:'privacy',allowed_regions:['JP','SG']}]
+  assert.deepEqual(summary.data.groups,groups)
+  const result=await e.pick('finish')
+  assert.equal(result.status,'succeeded',JSON.stringify(result))
+  assert.deepEqual(s.compiled[0].values.groups,groups)
+  assert.equal(s.compiled.length,1)
+  assert.equal(s.previews.length+s.writes.length+s.approvals.length,0)
+})
+
+test('batch uses a single guarded publication and one receipt followed by verification',async t=>{
+  const s=setup(t),e=batchEditor(s)
+  await e.open()
+  await e.pick('create')
+  assert.equal((await e.type('返回')).data.page,'groups')
+  await e.pick('create')
+  assert.equal((await e.type('自动切换')).correction.code,'group_exists')
+  await e.type('影音')
+  await e.pick('preset','basic')
+  await e.pick('save')
+  await e.pick('edit','自动切换')
+  await e.pick('preset','performance')
+  await e.pick('references')
+  await e.pick('toggle','影音')
+  await e.pick('done')
+  await e.pick('save')
+  await e.pick('remove')
+  assert.equal((await e.pick('drop','影音')).reason,'reference_in_use')
+  await e.pick('back')
+  const preview=await e.pick('finish')
+  assert.equal(preview.status,'needs_confirmation',JSON.stringify(preview))
+  assert.equal(preview.risk,'high')
+  assert.equal(s.approvals.length+s.writes.length,0)
+  assert.equal(s.compiled.length,1)
+  assert.equal(s.previews.length,1)
+  assert.deepEqual(s.compiled[0],s.previews[0])
+  assert.equal(s.previews[0].values.groups.length,2)
+  const written=await s.next(preview)
+  assert.equal(written.next?.arguments.intent,'subscription.verify',JSON.stringify(written))
+  assert.equal((await s.next(written)).data.verified,true)
+  assert.equal(s.writes.length,1)
+  assert.equal(s.approvals.length,1)
+  assert.deepEqual(s.writes[0],s.previews[0])
+  assert.equal(s.routerCalls.length,0)
+})
+
+test('batch input cannot change targets, bypass permissions, revive stale edits or publish a drifting preview',async t=>{
+  const s=setup(t)
+  assert.equal((await s.plan('policy.batch',{id:'daily',groups:[]})).correction.field,'input')
+  const q=await s.read('policy.batch.compile',{id:'daily'})
+  assert.equal((await s.next(q,{choice:1,id:'spare'})).reason,'context_changed')
+  assert.equal((await s.next(q,{choice:1})).data.page,'preset')
+  assert.equal((await s.next(q,{choice:1})).status,'blocked')
+  const e=batchEditor(s)
+  await e.open()
+  s.profile.groups[0].type='select'
+  assert.equal((await e.pick('edit')).reason,'context_changed')
+  await e.open()
+  assert.equal((await e.pick('cancel')).reason,'cancelled')
+  await e.open()
+  s.now+=301000
+  assert.equal((await e.pick('edit')).reason,'expired')
+  assert.equal(s.compiled.length,0)
+  await e.open()
+  await e.pick('edit')
+  await e.pick('preset','basic')
+  await e.pick('save')
+  s.drift=true
+  assert.equal((await e.pick('finish')).reason,'context_changed')
+  s.auth.admin=false
+  assert.equal((await s.plan('policy.batch',{id:'daily'})).reason,'admin_required')
+  assert.equal(s.writes.length+s.approvals.length,0)
+})
+
+test('field repairs use only known paths, offer real preset choices and never reflect the input value',async t=>{
+  const s=setup(t)
+  const result=await s.read('policy.compile',{id:'daily',groups:[{name:'自动切换',preset:'secret-preset'}]})
+  assert.equal(result.correction.field,'groups.0.preset')
+  assert.deepEqual(result.correction.choices,['basic','performance','privacy'])
+  assert.doesNotMatch(JSON.stringify(result),/secret-preset/)
+  assert.equal(s.compiled.length,0)
+})
+
+test('topic discovery returns one packaged section, never queries the user or expands an arbitrary path',async t=>{
+  const fail=()=>assert.fail('help does not access a service')
+  const dispatch=workflows({run:fail,manager:fail,router:fail,store:journal(setup(t).home)})
+  const query=intent=>dispatch('discover',{intent})
+  const index=await query('help')
+  assert.ok(index.data.topics.length>=7)
+  assert.equal(index.data.guide,undefined)
+  for(const {intent,title} of index.data.topics){
+    const topic=await query(intent)
+    assert.equal(topic.data.title,title)
+    assert.ok(topic.data.guide.length>10)
+    assert.doesNotMatch(topic.data.guide,/^## /m)
+    assert.equal(topic.next,undefined)
+  }
+  assert.equal((await query('help.__proto__')).reason,'unknown_intent')
+  assert.equal((await query('help.nonexistent')).status,'blocked')
+  assert.doesNotMatch((await query('help.policy')).data.guide,/router.diagnose/)
+  assert.equal((await query('policy.batch')).data.tool,'viawisp_plan')
+  assert.equal((await query('policy.batch.compile')).data.tool,'viawisp_status')
+})
+
+test('numbered correction is scoped to available groups and rechecks the original profile',async t=>{
+  const s=setup(t)
+  const input={id:'daily',preset:'performance',group:'错误名称'}
+  const edit=()=>s.read('policy.compile',input)
+  const q=await edit()
+  assert.equal(q.correction.action,'choose')
+  assert.deepEqual(q.choices,['自动切换'])
+  assert.equal((await s.next(q,{group:'自动切换'})).status,'blocked')
+  const compiled=await s.next(q,{choice:1})
+  assert.equal(compiled.status,'succeeded')
+  assert.deepEqual(s.compiled[0].values.groups,[{name:'自动切换',preset:'performance'}])
+  const stale=await edit()
+  s.profile.groups[0].type='select'
+  assert.equal((await s.next(stale,{choice:1})).reason,'context_changed')
+  assert.equal(s.writes.length+s.previews.length,0)
+})
+
+test('batch questions retain exclusions, use exact duplicate targets and discard unpublished drafts on restart',async t=>{
+  const s=setup(t)
+  const guarded=await s.plan('policy.batch',{id:'daily',forbid:['publish']})
+  assert.equal(guarded.reason,'constraint_conflict')
+  const e=batchEditor(s)
+  s.subscriptions.push({...s.item,id:'same'})
+  const duplicate=await e.open('批量编辑日常的分组，不要动软路由')
+  assert.equal(duplicate.field,'id')
+  const q=await s.flow('plan',{input:{session_id:duplicate.session_id,choice:1}})
+  assert.equal(q.data.id,'daily')
+  assert.equal(q.data.page,'groups')
+  assert.equal(q.resumable,undefined)
+  const fake=await s.flow('plan',{workflow_id:q.workflow_id,input:{choice:1,forbid:[]}})
+  assert.equal(fake.status,'blocked')
+  s.start()
+  assert.equal((await s.flow('plan',{input:{session_id:q.session_id,choice:1}})).reason,'expired')
+  s.subscriptions.pop()
+  await e.open('批量编辑日常的分组，不要动软路由')
+  await e.pick('edit')
+  await e.pick('preset','basic')
+  await e.pick('save')
+  s.removesRouter=true
+  assert.equal((await e.pick('finish')).reason,'constraint_conflict')
+  assert.equal(s.writes.length+s.approvals.length,0)
+})
+
+test('bad single-group templates become numbered options without retaining untrusted text',async t=>{
+  const s=setup(t)
+  const prompt=await s.read('policy.compile',{id:'daily',group:'自动切换',preset:'private-invalid-template'})
+  assert.equal(prompt.correction?.code,'unknown_preset')
+  assert.doesNotMatch(JSON.stringify(prompt),/private-invalid-template/)
+  assert.equal((await s.next(prompt,{preset:'basic'})).status,'blocked')
+  const compiled=await s.next(prompt,{choice:2})
+  assert.equal(compiled.status,'succeeded')
+  assert.deepEqual(s.compiled[0].values.groups,[{name:'自动切换',preset:'performance'}])
+  assert.equal(s.previews.length,0)
+})
+
+test('multi-group wording selects the right path and never drops a second operation',async t=>{
+  const s=setup(t)
+  for(const phrase of ['配置日常的两个分组','日常的多分组向导','批量编辑日常的分组'])
+    assert.equal((await s.guide(phrase)).next?.arguments.intent,'policy.batch',phrase)
+  for(const phrase of ['批量查看日常分组','批量编辑日常分组，不保存','只编译日常的多个分组'])
+    assert.equal((await s.guide(phrase)).next?.arguments.intent,'policy.batch.compile',phrase)
+  const mixed=await s.guide('批量编辑日常分组，然后升级服务端')
+  assert.equal(mixed.reason,'incomplete_request')
+  assert.equal(mixed.next,undefined)
 })
