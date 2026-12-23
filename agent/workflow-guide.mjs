@@ -2,6 +2,7 @@
 import {impact} from './management.mjs'
 
 const labels={
+  'workflow.run':'按步骤处理订阅','source.cleanup':'核对失效机场','policy.wizard':'引导配置分组策略',
   versions:'检查组件版本','workflow.latest':'查询最近任务',
   'server.setup':'检查并复用服务或部署','server.connect':'接入已有服务','server.upgrade':'升级服务端',
   'server.backup':'备份服务端','server.restore':'恢复服务端快照','server.repair':'修复服务端',
@@ -26,10 +27,11 @@ const rules=[
   ['router.discover',/登记|设备列表/],
   ['subscription.verify',/验证.*(下载|订阅)|订阅.*(下载|验证)|下载.*正常|检查.*下载/],
   ['network',/测速|延迟|质量|失败|卡顿|丢包|不稳定|网络异常|诊断|慢/],
-  ['subscription.refresh',/刷新.*订阅|更新.*订阅|订阅.*(刷新|更新)/],
+  ['subscription.refresh',/(刷新|更新|重发|重新发布).*(订阅|那条|这条)|(订阅|那条|这条).*(刷新|更新|重发|重新发布)/],
   ['subscription.edit',/改名|重命名|换个?名|改个?名|改叫|暂停订阅|恢复订阅/],['subscription.rollback',/回退.*订阅|订阅.*回滚/],
   ['source.detach',/(移除|解绑|去掉|删除).*(机场|来源)/],['source.add',/(添加|新增|追加|增加).*(机场|来源)/],
   ['source.import',/导入.*(机场|来源)/],['source',/(查看|列出|检查).*(机场|来源)/],
+  ['policy.wizard',/(策略|分组).*向导|向导.*(策略|分组)|(选择|配置|新增|新建|修改|调整|设置).*分组|配置.*策略/],
   ['policy.apply',/应用.*(策略|模板|分组)/],['profile.patch',/(修改|调整).*(策略|分组)/],
   ['policy.compile',/编译|检查.*(策略|分组)/],['policy.templates',/模板/],
   ['profile',/查看.*(策略|分组)/],['monitor.patch',/(开启|关闭|修改).*监控/],['monitor',/监控/],
@@ -37,10 +39,10 @@ const rules=[
 ]
 const serverWords=/服务端|服务器|云端|服务|部署|实例|主机|快照/
 const routerWords=/软路由|路由器|采集器|openclash|纯观察|被动观察|业务活动/
-const negative=/不要|不需要|暂不|不用|无需|禁止|别(?:动|升级|更新|改)|先不|不更新|不升级|不动|不改|保持不变|不执行/
+const negative=/不要|不需要|暂不|不用|无需|禁止|先不|保持不变|(?:别|不)(?:动|升级|更新|改|执行|清理|移除|去掉|解绑|删除|刷新|重发|重新发布|验证|配置)/
 const readOnly=/只读|仅查|只查|只看|仅看|光看|只想知道|不做(?:任何)?修改|只检查|仅检查/
 const changeQuestion=/是否|有没有|需要吗|要不要|能不能|检查|看看|查一下|[吗？?]/
-const targetIntents=new Set(['subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
+const targetIntents=new Set(['workflow.run','policy.wizard','subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
   'subscription.rollback','profile.patch','monitor.patch','monitor','network','history','policy.compile','policy.apply','subscription'])
 
 // Resolve against the current inventory only. Never parse an ID, SSH host,
@@ -54,6 +56,23 @@ function targets(text,excluded,env){
   if(rows.some(r=>r.name&&excluded.includes(r.name)&&(!matches.length||matches.includes(r))))return null
   if(matches.length===1&&/^[a-zA-Z0-9_-]{1,64}$/.test(matches[0].id))return {id:matches[0].id}
   return {}
+}
+
+// Recognize only explicit verbs in the user's order. Unsupported combinations
+// stay separate recommendations and never become implicit writes.
+function sequence(text){
+  if(routerWords.test(text)||/是否|有没有|要不要|能不能|[吗？?]|配置|修改|添加|部署|备份|回滚|恢复/.test(text))return
+  const patterns=[
+    ['server.upgrade',/(?:升级|更新)(?:一下)?(?:服务器|服务端|云端)|(?:服务器|服务端|云端)升级/g],
+    ['subscription.verify',/(?:核验|验证|检查)(?:一下)?[^，]{0,24}?(?:订阅|下载)|下载验证/g],
+    ['source.cleanup',/(?:清理|移除|去掉|解绑|删除)[^，]{0,12}?(?:失效|无效|不可用)[^，]{0,8}?(?:机场|来源)/g],
+    ['subscription.refresh',/刷新|重新发布|重发|更新订阅/g]
+  ]
+  const steps=patterns.flatMap(([step,re])=>Array.from(text.matchAll(re),m=>({step,index:m.index})))
+    .sort((a,b)=>a.index-b.index).map(x=>x.step)
+  if(steps.length>5||steps.lastIndexOf('server.upgrade')>0||steps.filter(x=>x==='source.cleanup').length>1||
+    steps.filter(x=>x==='subscription.refresh').length>1)return
+  if(steps.includes('source.cleanup')||steps.length>1&&/订阅|下载/.test(text))return steps
 }
 
 export function recommend(request,env,lookup){
@@ -83,8 +102,12 @@ export function recommend(request,env,lookup){
   const prior=/(?:上次|上回|刚才|之前|最近).*(?:升级|任务|完成|结果|进度|执行)|任务进度|执行进度/.test(joined)
   const linkCheck=hasRouter&&/连通|连不|连上|连接|访问|可达|https|离线|上报失败/.test(joined)&&
     /服务|云端|https/.test(joined)&&!/升级|部署/.test(joined)
+  const steps=!readonly&&sequence(joined)
   if(prior){
     add('workflow.latest',{scope,...(/升级/.test(joined)&&{upgrade:true})})
+  }else if(steps){
+    const target=targets(selected,excluded,env)
+    add('workflow.run',target&&{...target,steps})
   }else if(linkCheck){
     add('router.diagnose',{check_service:true})
   }else for(const phrase of positive){
@@ -122,7 +145,7 @@ export function recommend(request,env,lookup){
   }
   for(const name of [...picks.keys()]){
     if(['source.add','source.detach'].includes(name)&&env.server?.source_workflows===false||
-      ['policy.compile','policy.apply'].includes(name)&&env.server?.policy_templates===false||
+      ['policy.compile','policy.apply','policy.wizard'].includes(name)&&env.server?.policy_templates===false||
       env.server_check==='upgrade_required'&&/^(source|profile|subscription|policy|monitor)\./.test(name)&&lookup(name)==='plan'){
       picks.delete(name)
       if(readonly||lookup(name)==='status'||serverWords.test(excluded))add('versions',{scope:'server'})
@@ -150,7 +173,8 @@ const count=n=>Number.isSafeInteger(n)&&n>=0
 export function summarize(result,tool,intent){
   const {status,data={},next}=result
   const action=result.intent??intent
-  const key=action==='subscription.setup'&&Object.hasOwn(labels,data.action)?data.action:action
+  const actual=data.action??data.sequence?.step??result.diff?.action
+  const key=['subscription.setup','workflow.run','policy.wizard'].includes(action)&&Object.hasOwn(labels,actual)?actual:action
   const title=labels[key]??({discover:'发现可用功能',status:'查询任务',diagnose:'诊断',recover:'恢复操作',plan:'预览操作',execute:'执行任务'})[tool]
   const read=['discover','diagnose','status'].includes(tool)&&!result.workflow_id
   let scope=read?'只读检查，无配置变更。':impact[key]??(key?.startsWith('server.')?'仅涉及服务端及其管理连接，软路由不变。':
@@ -182,7 +206,7 @@ export function summarize(result,tool,intent){
     else if(data.job)step='请在客户端刷新订阅。'
     if(data.candidates){
       outcome='推荐 '+data.candidates.length+' 个候选意图'
-      step=data.candidates[0]?.needs_target?'先查订阅列表，请用户确认具体目标。':
+      step=data.candidates[0]?.needs_target?'先查询可用目标，请用户核对。':
         next?.tool==='viawisp_discover'?'查看所需字段后补充参数。':
         next?'核对目标后按 next '+(next.tool==='viawisp_plan'||next.tool==='viawisp_recover'?'预览':'查询')+'「'+data.candidates[0].title+'」。':data.message
     }
@@ -197,5 +221,10 @@ export function summarize(result,tool,intent){
   if(status==='blocked'&&result.reason==='paused')outcome='订阅已暂停，跳过下载'
   if(status==='blocked'&&result.reason==='download_unverified')outcome='订阅下载或解析未通过'
   if(status==='needs_confirmation'&&key==='server.upgrade')scope+='先备份，重启时订阅下载可能短暂中断。'
+  if(key==='subscription.verify'||data.skipped)scope='只读检查，无配置变更。'
+  if(data.sequence?.merged)scope+=' 已合并重复刷新。'
+  if(status==='succeeded'&&action==='workflow.run'&&next?.arguments?.intent==='workflow.run'&&next.arguments.input?.steps?.length)
+    step='下一步'+labels[next.arguments.input.steps[0]]+'，按 next 继续。'
+  if(result.diff?.description)scope+=' '+result.diff.description
   return {title,outcome,impact:scope,next_step:result.recovery?.advice??step}
 }

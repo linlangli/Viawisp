@@ -158,10 +158,21 @@ try {
     assert.equal(verified.data.verified,true)
     assert.equal(verified.data.nodes,2)
     assert.ok(!JSON.stringify(verified).includes('private-'))
+    assert.equal(verified.context.id,item.id)
+    const sequence=await invoke('plan',{intent:'workflow.run',input:{
+      context_id:verified.context.context_id,steps:['subscription.verify']}})
+    assert.equal(sequence.data.sequence.subscription,item.id)
+    assert.equal(sequence.data.verified,true)
     const network=await invoke('diagnose',{intent:'network',input:{id:item.id}})
     assert.equal(network.data.diagnosis.read_only,true)
     assert.equal(network.data.diagnosis.probe_started,false)
     if(process.env.TEST_TEMPLATE){
+      const cleanup=await invoke('plan',{intent:'workflow.run',input:{id:item.id,
+        steps:['source.cleanup','subscription.refresh','subscription.verify']}})
+      assert.equal(cleanup.status,'needs_confirmation')
+      assert.equal(cleanup.data.preview.source_id,'missing')
+      assert.equal(cleanup.data.sequence.merged,true)
+      assert.deepEqual(cleanup.data.preview.after.sources,['demo'])
       const input={id:item.id,groups:[{name:'自动切换',preset:'performance'}]}
       const compile=await invoke('status',{intent:'policy.compile',input})
       assert.equal(compile.status,'succeeded',compile.reason)
@@ -171,13 +182,22 @@ try {
       assert.equal(apply.status,'needs_confirmation')
       assert.ok(apply.approval)
       assert.deepEqual(apply.data.preview,compile.data.preview)
+      const wizard=await invoke('plan',{intent:'policy.wizard',input:{id:item.id,group:'自动切换',preset:'performance'}})
+      assert.equal(wizard.status,'needs_confirmation',wizard.reason)
+      assert.deepEqual(wizard.data.preview,compile.data.preview)
+      assert.ok(wizard.diff.changes.some(c=>c.field==='groups'))
       assert.deepEqual((await invoke('status',{intent:'receipts'})).data.receipts,[])
     }
     for(const name of ['workflow-rename',item.name]){
       const preview=await invoke('plan',{intent:'subscription.edit',input:{id:item.id,values:{name}}})
       assert.equal(preview.status,'needs_confirmation')
+      assert.equal(preview.diff.phase,'planned')
+      assert.equal(preview.diff.changes.find(c=>c.field==='name').after,name)
       const executed=await invoke('execute',preview.next.arguments)
       assert.equal(executed.status,'succeeded')
+      assert.equal(executed.diff.phase,'verified')
+      assert.equal(executed.diff.recovery.intent,'undo')
+      assert.deepEqual(executed.diff.changes,preview.diff.changes)
       assert.ok(approvals.at(-1).includes(name))
       assert.equal(preview.risk,'standard')
       assert.equal((await invoke('status',{workflow_id:executed.workflow_id})).status,'succeeded')
@@ -452,7 +472,8 @@ def check(folder):
                  "skills/viawisp/references/intents.md", "skills/viawisp/references/legacy.md"):
         assert (package / path).exists(), path
     for file in ("workflow.mjs", "workflow-server.mjs", "workflow-state.mjs", "workflow-worker.mjs",
-                 "workflow-jobs.mjs", "workflow-checks.mjs"):
+                 "workflow-jobs.mjs", "workflow-checks.mjs", "workflow-business.mjs",
+                 "workflow-diff.mjs", "workflow-context.mjs"):
         assert (package / "agent" / file).exists()
     assert (package / "agent/tasks.mjs").exists()
     assert (package / "agent/management.mjs").exists()
@@ -481,12 +502,16 @@ def check(folder):
     source = json.loads((folder / "window.json").read_text())["source"]
     sid = store.create("test", source)["id"]
     with store.transaction() as db:
+        summary = {}
         if os.getenv("MIHOMO_CORE"):
-            profile = Profile(id="test", name="测试", sources=["demo"], groups="basic")
+            profile = Profile(id="test", name="测试", sources=["demo","missing"], groups="basic")
             db.execute("INSERT INTO profiles VALUES(?,?,?)", ("test",profile.model_dump_json(exclude_none=True),0))
             db.execute("INSERT INTO sources VALUES(?,?,?)", ("demo","demo",store.cipher.encrypt(b"https://example.test/never")))
+            db.execute("INSERT INTO sources VALUES(?,?,?)", ("missing","missing",store.cipher.encrypt(b"https://example.test/missing")))
+            summary["sources"] = [dict(name="demo", state="online", candidates=2),
+                                  dict(name="missing", state="missing", candidates=0)]
         db.execute("INSERT INTO bindings(sid,pid) VALUES(?,?)", (sid, "test"))
-        store.replace(db, sid, source.replace("private-node", "current-node"), "{}")
+        store.replace(db, sid, source.replace("private-node", "current-node"), json.dumps(summary))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         origin = f"https://127.0.0.1:{sock.getsockname()[1]}"

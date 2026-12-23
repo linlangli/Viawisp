@@ -96,3 +96,20 @@
 - **远程授权**　先用 client 查现有独立客户端和旧共享授权。新建 `{"goal":"manage","task":{"action":"client.enable","id":"tablet","role":"read","days":30}}`，权限可选 read 或 manage，期限 1–365 天。两种权限均可查看全实例设备报告，manage 还可修改采集和排序。轮换用 client.rotate，明确指定新的权限与期限。撤销用 client.revoke。启用、轮换将覆盖本机剪贴板，提醒关闭剪贴板同步、粘贴至可信客户端 Bearer 栏后清空。勿读取或索取凭证。旧共享凭证需另行撤销。
 - **服务**　server.deploy、server.migrate、server.upgrade、server.backup、server.repair 必须填 ssh 和 domain。deploy 可传 proxy。先核对已有部署、反代与权限，保留旧实例数据。安装依赖、配对、配置站点等准备工作通过完整版原有专用工具另行完成。完成后检查连接与原订阅，报告快照编号。
 - **恢复**　使用 viawisp_recover，传 goal=manage。配置撤销用 task.action=undo 和回执 id，仅限 can_undo=true、24 小时内且配置未变化。策略撤销会重新检测。恢复历史发布用 subscription.rollback、订阅 id 和 values.version，会撤回家庭排序。恢复服务器快照用 server.restore、domain、ssh 和 backup。三者均要先预览确认。撤销配置不恢复设备登记、历史测量或被删除的订阅。
+
+## 连续操作与分组向导
+
+仅用于默认本机协议 2。用 discover 查意图是否可用。一次组合只针对当前实例的一条订阅。尊重用户顺序和排除项。
+
+| 用户目标 | 首次调用 |
+|---|---|
+| 升级后验证下载 | `viawisp_plan({"intent":"workflow.run","input":{"subscription_name":"日常","steps":["server.upgrade","subscription.verify"]}})` |
+| 核对失效来源、重新发布、验证 | `viawisp_plan({"intent":"workflow.run","input":{"id":"daily","steps":["source.cleanup","subscription.refresh","subscription.verify"]}})` |
+| 逐步配置已有分组 | `viawisp_plan({"intent":"policy.wizard","input":{"id":"daily"}})` |
+| 新增优选分组 | `viawisp_plan({"intent":"policy.wizard","input":{"id":"daily","group":"办公","create":true,"preset":"privacy","regions":"keep"}})` |
+
+- steps 最多五步。升级只放在首步，刷新和清理各限一次。data.sequence 标明当前步骤、剩余任务和是否合并刷新。每步完成按 next 原样传递目标和 anchor，不能自行换目标。running 只查原任务。停止或失败时之前完成的步骤保留，不批量回退。服务升级仍会验收全部订阅。
+- source.cleanup 只把上次发布中拉取失败、无可用缓存且候选数为零的来源列作候选。无法对应来源或没有其他确认在线的来源时不解绑。存在多个候选时按 source_id 选择一个。解绑会重新发布，merged=true 表示已包含紧随的刷新。没有候选时跳过清理，仍按用户要求执行后续步骤。
+- policy.wizard 依次选择 group、preset 和所需地区。basic 使用客户端自动测速，performance 使用现有综合优选，privacy 使用现有 AI 优选。regions 用 keep 保留，或传两位大写地区代码数组，影响此策略全部 AI 来源组。可选 include 和 domains 整组替换，省略保留。向导核对离线编译与应用预览，显示共享策略和历史数据影响。发布通过后按 next 验证下载。多个组同时调整可直接使用 policy.compile 和 policy.apply。
+- 查询成功后可复用返回的 context.context_id，放在下一次支持此字段的 input 中。只在当前 MCP 进程和实例内有效，15 分钟过期。订阅、服务、云端 router_id 和本机 connection_id 分开绑定。切换目标时删除旧引用并显式指定新目标。引用不含授权。过期或歧义时按 next 重新查询确认。
+- diff.changes 列出可安全展示的预期字段差异。phase 为 planned、pending、verified 或 unverified。只有 verified 可按 verification 中的回执或验收结果报告本步完成。未验证时不能宣称已生效。abbreviated=true 时仅有摘要。diff.recovery.available 为真时可按 intent 和 input 单独预览恢复，不能自动执行。有 check 时先按该查询核实最新回执。恢复配置无法找回被清除的历史数据。

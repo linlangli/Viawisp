@@ -8,6 +8,7 @@ import {linkSync,lstatSync,mkdirSync,readdirSync,readFileSync,writeFileSync,rena
 import {createInterface} from 'node:readline/promises'
 import {z} from 'zod'
 import {ssh} from './ssh.mjs'
+import {reportSchema} from './workflow-diff.mjs'
 
 export const key=z.string().regex(/^[a-f0-9]{32}$/)
 export const nonce=()=>randomBytes(16).toString('hex')
@@ -17,13 +18,19 @@ const domain=z.string().max(253).regex(/^[a-zA-Z0-9.-]+$/)
 const snapshot=z.string().regex(/^[a-f0-9]{24}$/)
 const onboard=z.literal(true).optional()
 const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
+export const sequenceSteps=z.array(z.enum(['server.upgrade','subscription.verify','source.cleanup','subscription.refresh'])).min(1).max(5)
 const serverInput=z.strictObject({domain:domain.optional(),ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),onboard,
   backup:snapshot.optional(),service:z.enum(['nginx','caddy']).optional(),accept_acme_terms:z.boolean().optional()})
 const serverPlan=z.strictObject({
   intent:z.enum(['server.upgrade','server.restore','server.backup','server.repair','server.setup','server.site','server.pair']),
   origin:hash,input:serverInput,expires:z.number().int(),binding:hash,terminal:z.boolean()
 })
-const pending=z.discriminatedUnion('intent',[serverPlan,serverPlan.extend({
+const sequencePlan=serverPlan.extend({
+  intent:z.literal('workflow.run'),
+  input:z.strictObject({id:resource,steps:sequenceSteps.refine(s=>s[0]==='server.upgrade'),
+    ssh:ssh.optional(),anchor:hash.optional()})
+})
+const pending=z.discriminatedUnion('intent',[serverPlan,sequencePlan,serverPlan.extend({
   intent:z.literal('router.upgrade'),
   input:z.strictObject({connection_id:z.string().regex(/^[a-f0-9]{24}$/).optional()})
 })])
@@ -35,11 +42,13 @@ const record=z.strictObject({
   workflow_id:key, intent:z.string().regex(/^[a-z_.0-9]{1,64}$/),
   status:z.enum(['running','recoverable','succeeded','failed','blocked']),
   origin:hash, at:z.number().int(), receipt:key.optional(), backup:snapshot.optional(),
-  step:z.enum(['source.import','profile.create','subscription.create']).optional(),
+  step:z.enum(['source.import','profile.create','subscription.create','policy.apply','source.detach','subscription.refresh']).optional(),
+  subject:resource.optional(),report:reportSchema.optional(),
   stage:z.enum(['queued','checking','executing','build','backup','restart','rollback','verify','accept','downloads']).optional(),
   heartbeat:z.number().int().optional(),reason:z.string().regex(/^[a-z_]{1,64}$/).optional(),
-  job:serverPlan.optional(),check:check.optional(),verification:counts.optional(),applied:z.boolean().optional(),
+  job:z.union([serverPlan,sequencePlan]).optional(),check:check.optional(),verification:counts.optional(),applied:z.boolean().optional(),
   follow:z.union([
+    z.strictObject({intent:z.literal('workflow.run'),input:z.strictObject({id:resource,steps:sequenceSteps,anchor:hash})}),
     z.strictObject({intent:z.enum(['server.setup','server.connect']),input:z.strictObject({
       domain,onboard,ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),service_ssh:ssh.optional(),
       method:z.literal('service_ssh').optional()})}),

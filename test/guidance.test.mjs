@@ -242,6 +242,8 @@ test('colloquial requests retain exclusions, distinguish a version question and 
   assert.equal(versions.data.scope,'server')
   assert.equal(versions.data.collectors,undefined)
   assert.equal(versions.data.server.state,'unknown')
+  assert.equal((await suggest('检查刚才的订阅下载情况')).next.arguments.intent,'subscription')
+  await s.flow('status',plan('subscription',{id:'sub'}))
   const verified=await s.next(await suggest('检查刚才的订阅下载情况'))
   assert.equal(verified.data.verified,true)
   assert.equal(s.writes.length,0)

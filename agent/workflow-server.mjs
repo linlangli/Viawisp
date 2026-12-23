@@ -129,7 +129,10 @@ export async function serverStep(ctx,intent,input){
         version:before?preview.version:preview.inspect.active_version,
         inventory:before?digest(before):undefined,snapshot:intent!=='server.repair'}
     }
-    if(before)plan.message+=' 将核对 '+before.length+' 条原订阅及绑定，并下载检查未暂停的订阅。只更新服务端，软路由保持不变。'
+    if(before){
+      plan.data.subscriptions_count=before.length
+      plan.message+=' 将核对 '+before.length+' 条原订阅及绑定，并下载检查未暂停的订阅。只更新服务端，软路由保持不变。'
+    }
     if(intent==='server.restore')plan.message+=' 将覆盖当前数据，快照之后的修改可能丢失。完成后验证恢复后的订阅下载。'
     const apply=plan.apply
     plan.apply=async(...args)=>{

@@ -1,0 +1,148 @@
+// Keep composition declarative: the dispatcher still issues one plan, one
+// approval and one receipt per mutation. No command names from remote data.
+import {z} from 'zod'
+import {templateGroups,templates} from './templates.mjs'
+import {serverStep} from './workflow-server.mjs'
+import {digest,sequenceSteps} from './workflow-state.mjs'
+import {ssh} from './ssh.mjs'
+
+const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
+const target={id:resource.optional(),subscription_name:z.string().trim().min(1).max(80).optional()}
+const group=templateGroups.element.shape
+export const wizardInput=z.strictObject({...target,
+  group:group.name.optional(),create:group.create,preset:group.preset.optional(),
+  regions:z.union([z.literal('keep'),group.allowed_regions.unwrap()]).optional(),
+  include:group.include,domains:group.domains
+})
+export const sequenceInput=z.strictObject({...target,
+  steps:sequenceSteps.describe('按用户顺序。升级只放首步，清理和刷新各限一次。每步按 next 继续。'),
+  ssh:ssh.optional(),source_id:resource.optional().describe('仅当前清理步骤，按候选选择一个来源。'),
+  anchor:z.string().regex(/^[a-f0-9]{64}$/).optional().describe('仅原样传回 next 中的值，不自行生成。')
+})
+
+export async function selectSubscription(call,input,ask,block){
+  const rows=await call('subscription list')
+  const matches=rows.filter(r=>(!input.id||r.id===input.id)&&(!input.subscription_name||r.name===input.subscription_name))
+  if(!matches.length)return block('subscription_missing','未找到匹配的订阅，请核对原目标。')
+  if(matches.length!==1)return ask('id','请选择此次操作的订阅。',matches.map(({id,name})=>({id,name})))
+  const item=matches[0]
+  if(!resource.safeParse(item.id).success)return block('unverified','订阅标识无法核实。')
+  if(item.paused)return block('paused','订阅已暂停，未执行后续步骤。')
+  return item
+}
+
+async function profileFor(ctx){
+  if(!ctx.item.pid)return ctx.block('binding_required','请先核对订阅的策略绑定。')
+  // Bind questions to the full spec, including edits that keep group names.
+  // Return only names, source IDs and a digest to the workflow.
+  const profile=(await ctx.call('profile list')).find(p=>p.id===ctx.item.pid)
+  if(!profile)return ctx.block('missing_profile','绑定的策略已不存在。')
+  return {profile:{groups:profile.groups?.map(g=>g.name),sources:profile.sources},revision:digest(profile)}
+}
+
+export async function policyWizard(ctx,input){
+  const current=await profileFor(ctx)
+  if(!current.profile)return current
+  const {profile}=current
+  const {group:name,preset,create,regions,include,domains,id}=input
+  const groups=profile.groups??[]
+  const guard=digest([id,current.revision])
+  if(ctx.questionGuard&&ctx.questionGuard!==guard)return ctx.block('context_changed','原策略已变化，请重新选择分组。')
+  const ask=(field,message,choices)=>({...ctx.ask(field,message,choices,{id,groups}),questionGuard:guard})
+  if(!groups.length)return ctx.block('explicit_groups_required','请先核对隐式分组，向导不会覆盖整套分组。')
+  if(!name)return ask('group',create?'请输入新分组名称。':'请选择现有分组。新增组需明确传 create=true。',create?undefined:groups)
+  if(create&&groups.includes(name))return ctx.block('group_exists','该组已存在，不能重复创建。')
+  if(!create&&!groups.includes(name))return ctx.block('unknown_group','分组不存在。新增分组须明确指定 create=true。')
+  if(!preset)return ask('preset','请选择分组模板。',templates.map(({preset,title,description})=>({preset,title,description})))
+  if(preset==='privacy'&&!regions)
+    return ask('regions','允许地区会影响此策略全部 AI 来源组。用 keep 保留，或提供大写两位地区代码数组。')
+  if(preset!=='privacy'&&regions!==undefined)return ctx.block('regions_require_ai','只有 AI 优选支持允许地区。')
+  const change={name,preset,...(create&&{create}),...(regions&&regions!=='keep'&&{allowed_regions:regions}),
+    ...(include&&{include}),...(domains&&{domains})}
+  const params={id,groups:templateGroups.parse([change])}
+  const compiled=await ctx.query({action:'policy.compile',...params})
+  if(compiled.status!=='succeeded')return compiled
+  const plan=await ctx.manage({action:'policy.apply',...params})
+  if(!plan.apply)return plan
+  if(digest(plan.data.preview)!==digest(compiled.data.preview)||
+    plan.data.preview.before?.id&&plan.data.preview.before.id!==ctx.item.pid)
+    return ctx.block('context_changed','离线编译和变更预览不一致，请重新核对。')
+  plan.confirmInput=params
+  plan.continuation={intent:'subscription.verify',input:{id}}
+  return plan
+}
+
+async function cleanup(ctx,input){
+  const current=await profileFor(ctx)
+  if(!current.profile)return current
+  const list=await ctx.query({action:'source'})
+  if(list.status!=='succeeded')return list
+  const {sources}=current.profile
+  const samples=ctx.item.summary?.sources
+  if(!Array.isArray(samples)||!samples.length)
+    return ctx.block('sources_unknown','没有上次发布的来源记录，无法判断是否失效。')
+  const bound=sources.map(id=>list.data.sources.find(s=>s.id===id))
+  const observed=bound.map(source=>{
+    const rows=samples.filter(r=>r.name===source?.name)
+    return source&&rows.length===1?rows[0]:undefined
+  })
+  if(observed.length!==samples.length||new Set(observed).size!==observed.length||
+    observed.some(r=>!r||!['online','cache','missing'].includes(r.state)))
+    return ctx.block('sources_unknown','来源和发布记录无法一一匹配，请先核对订阅。')
+  const candidates=bound.filter((_,i)=>observed[i].state==='missing'&&observed[i].candidates===0)
+    .map(({id,name})=>({source_id:id,name}))
+  if(input.source_id&&!candidates.some(r=>r.source_id===input.source_id))
+    return ctx.block('source_changed','目标不再符合清理条件，未解绑。')
+  if(!candidates.length)return ctx.done({skipped:true},'没有拉取失败且无可用缓存的来源。')
+  if(sources.length<2||!observed.some(r=>r.state==='online'&&r.candidates>0))
+    return ctx.block('last_source','没有可确认的其他在线来源，保留现有绑定。')
+  if(!input.source_id&&candidates.length>1)
+    return ctx.ask('source_id','多个来源上次拉取失败且没有可用缓存。请选择本次要解绑的一个来源。',candidates)
+  const source_id=input.source_id??candidates[0].source_id
+  const result=await ctx.manage({action:'source.detach',id:input.id,values:{source_id}})
+  if(!result.apply)return result
+  const p=result.data.preview
+  if(p.source_id!==source_id||p.before?.id!==ctx.item.pid||digest(p.before?.sources??[])!==digest(sources)||
+    digest(p.after?.sources??[])!==digest(sources.filter(s=>s!==source_id)))
+    return ctx.block('context_changed','来源绑定已变化，请重新核对。')
+  result.message='该来源上次拉取失败且无可用缓存，可能是临时故障。'+result.message
+  // The configuration ticket checks bindings, but publication samples can
+  // change independently while the operator is reviewing this preview.
+  const apply=result.apply
+  const sampleKey=entry=>digest([entry.pid,entry.paused,entry.updated_at,entry.summary?.sources])
+  const original=sampleKey(ctx.item)
+  result.apply=async(signal,notify)=>{
+    const item=(await ctx.call('subscription list',signal)).find(r=>r.id===input.id)
+    if(!item||sampleKey(item)!==original)
+      return ctx.block('context_changed','发布记录已变化，未解绑。请重新核对来源状态。')
+    return apply(signal,notify)
+  }
+  return result
+}
+
+export function sequenceAnchor(origin,id,steps){return digest([origin,id,steps])}
+export async function businessFlow(ctx,input){
+  const {id,steps,source_id,ssh}=input
+  const [step,...remaining]=steps
+  if(remaining.includes('server.upgrade')||ssh&&step!=='server.upgrade'||source_id&&step!=='source.cleanup'||
+    steps.filter(s=>s==='source.cleanup').length>1||steps.filter(s=>s==='subscription.refresh').length>1)
+    return ctx.block('invalid_sequence','升级仅可在首步。清理和刷新各限一次，目标参数仅用于当前步骤。')
+  let result
+  if(step==='server.upgrade')result=await serverStep(ctx,step,ssh?{ssh}:{})
+  if(step==='subscription.verify')result=await ctx.query({action:step,id})
+  if(step==='subscription.refresh')result=await ctx.manage({action:step,id})
+  if(step==='source.cleanup')result=await cleanup(ctx,input)
+  // Detach already re-publishes this subscription in one transaction.
+  const merged=step==='source.cleanup'&&!!result.apply&&remaining[0]==='subscription.refresh'
+  if(merged)remaining.shift()
+  result.data={...result.data,sequence:{step,remaining,merged,subscription:id}}
+  if(!result.apply&&result.status!=='succeeded')return result
+  if(remaining.length){
+    const follow={intent:'workflow.run',input:{id,steps:remaining,anchor:sequenceAnchor(ctx.origin,id,remaining)}}
+    if(result.apply)result.continuation=follow
+    else result.next={tool:'viawisp_plan',arguments:follow}
+  }
+  if(merged)result.message+=' 解绑会自动重发，已合并随后的刷新。'
+  if(result.apply)result.message+=' 本次仅授权当前步骤。'
+  return result
+}

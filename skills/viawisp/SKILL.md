@@ -25,3 +25,10 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 4. needs_input 或 needs_selection 按字段提问，将答案填入 next.arguments.input。needs_confirmation 说明目标、差异、中断、数据损失、备份及证书协议。默认协议 2 每个写操作都须本人批准，confirm=true 不能代批。客户端模式按 next 调用 execute 触发本人弹窗。终端模式让本人执行 approval.command，保留当前进程，授权后按原编号继续。拒绝即停止。
 5. 软路由升级（router.upgrade）可在同一台管理电脑重启 MCP 后按原 workflow_id 查回，缺失编号用空参数 status 查看 pending。只在原有效期内复用授权。重新预检时核对设备、程序、旧观察标记与配置，变化时停止。过期编号不能批准，其他软路由操作不继承这项能力。服务维护提交后，running 或超时用 viawisp_status 按原 workflow_id 查询。MCP 重启也先查原编号，丢失编号用空参数查 pending 和 workflows。authorized=true 表示本人已批准原计划，按 next 继续。换设备用 receipts 查配置回执。
 6. 按 summary 报告结果、影响和下一步，并保留 message 中的风险和具体要求。只有 succeeded 表示当前步骤完成，仍有 next 时分别预览、授权。遇到 blocked、failed、recoverable 先看 recovery.evidence 与 advice，检查不完整时说明未知，按需查[恢复指引](references/management.md#服务任务与验收)，禁止自动重放。区分保存、发布和终端刷新。单独验证下载用 subscription.verify。
+
+## 连续操作
+
+- 用户说“刚才那条”或“这台”时，按 discover 的 next 复用 context_id。目标冲突、过期或切换实例时重新查询核对。云端登记与本机关联分开使用，禁止互换。
+- 多步请求优先用 workflow.run，先核对 steps 和订阅，逐步按 next 继续。只授权当前写操作。清理仅解绑用户确认的一个候选，拉取失败可能是临时故障。合并刷新后不要再次发布。失败或未核实即停。
+- 分组配置用 policy.wizard，按 field 和 choices 逐项确认，新增组显式传 create=true。只读检查仍用 policy.compile。详见[连续操作示例](references/management.md#连续操作与分组向导)。
+- 按 diff.changes、impact 说明预期变化，用 diff.phase 和 verification 核实完成情况。恢复建议见 diff.recovery，需要单独预览授权。缺少记录时说明未知。
