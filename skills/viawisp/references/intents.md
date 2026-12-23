@@ -42,7 +42,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
 | `network` | `id? string, subscription_name? string, router_id? string, context_id? string` |
-| `policy.batch.compile` | `id? string, subscription_name? string, context_id? string` |
+| `policy.batch.compile` | `id? string, subscription_name? string, requested? [{name string, preset basic / performance / privacy, allowed_regions? [string], region_only? true}], context_id? string` |
 | `policy.compile` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], region_only? true, groups? [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], context_id? string` |
 | `policy.templates` | `{}` |
 | `profile` | `id? string` |
@@ -72,7 +72,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
 | `network` | `id? string, subscription_name? string, router_id? string, context_id? string` |
-| `policy.batch.compile` | `id? string, subscription_name? string, context_id? string` |
+| `policy.batch.compile` | `id? string, subscription_name? string, requested? [{name string, preset basic / performance / privacy, allowed_regions? [string], region_only? true}], context_id? string` |
 | `policy.compile` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], region_only? true, groups? [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], context_id? string` |
 | `policy.templates` | `{}` |
 | `profile` | `id? string` |
@@ -105,7 +105,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `device.run` | `id? string, subscription_name? string, network? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `monitor.patch` | `id? string, subscription_name? string, values {ai_monitor? boolean, auto_monitor? string 或 null, auto_monitor_ms? integer 或 null}, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `policy.apply` | `id? string, subscription_name? string, groups [{name string, preset basic / performance / privacy, create? boolean, allowed_regions? [string], include? [string], domains? [string]}], forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
-| `policy.batch` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
+| `policy.batch` | `id? string, subscription_name? string, requested? [{name string, preset basic / performance / privacy, allowed_regions? [string], region_only? true}], forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `policy.wizard` | `id? string, subscription_name? string, group? string, create? boolean, preset? basic / performance / privacy, regions? keep 或 [string], include? [string], domains? [string], region_only? true, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `profile.create` | `id string, values object, forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `profile.patch` | `id? string, subscription_name? string, values object, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |

@@ -1,6 +1,7 @@
 // Diagnostics are drawn only from fixed messages and schema keys. Never echo
 // the invalid payload or turn an authorization failure into a retry.
 const tips={
+  target_required:'先核对目标。明确指定的名称不可替换为默认项或上一条记录。',
   invalid_domains:'请填写域名，例如 example.org，多个域名用逗号分隔。不能含链接、端口或路径。',
   group_exists:'该名称已占用，请换一个组名。',
   invalid_group_name:'请输入 1 至 80 个字符的组名，不能使用链接或保留名。',
@@ -28,6 +29,8 @@ export function correction(code,field,action='clarify',extra={}){
 export function retryAnswer(q,id,simple=false){
   const range=q.options?{min:1,max:q.options.length}:{}
   const expected=q.options?'只填选项编号 1 至 '+q.options.length+'。':
+    q.renameOnly?'请只提供已确认的新名称，不能用布尔值或启停指令代替。':
+    q.intent==='subscription.edit'&&q.field==='values'?'请核对改名或暂停、恢复的意图，不要把操作词填成新名称。':
     q.field==='regions'?tips.invalid_regions:q.field==='handle'?'请仅提供 32 位一次性导入编号。':'请只补充本轮所需的一个字段。'
   const retry=simple?{tool:'viawisp_plan',arguments:{input:{session_id:id}}}:
     {tool:'viawisp_'+q.tool,arguments:{workflow_id:id,input:{}}}

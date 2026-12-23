@@ -12,8 +12,11 @@ import {setupInput} from './workflow-subscription.mjs'
 
 const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const target={id:resource.optional(),subscription_name:z.string().trim().min(1).max(80).optional()}
-export const batchInput=z.strictObject(target)
 const group=templateGroups.element.shape
+const requested=z.strictObject({name:group.name,preset:group.preset,allowed_regions:group.allowed_regions,
+  region_only:z.literal(true).optional()})
+export const batchInput=z.strictObject({...target,requested:z.array(requested).min(2).max(32).optional()
+  .describe('仅用于一次核对完整的多组要求。保留原意，不得删减。省略时逐组选择。')})
 export const wizardInput=z.strictObject({...target,
   group:group.name.optional(),create:group.create,preset:group.preset.optional(),
   regions:z.union([z.literal('keep'),group.allowed_regions.unwrap()]).optional(),
@@ -61,6 +64,12 @@ async function profileFor(ctx){
     regions:profile.ranking?.countries,sources:profile.sources},revision:digest(profile)}
 }
 
+function canLimitRegions(profile,name,preset,regions){
+  const [ai]=profile.ai
+  return profile.ai.length===1&&ai.name===name&&ai.type===templates.find(t=>t.preset==='privacy').type&&
+    preset==='privacy'&&Array.isArray(regions)&&ai.check?.tolerance===undefined
+}
+
 export async function policyWizard(ctx,input,mode='policy.wizard'){
   const readOnly=mode==='policy.compile'||mode==='policy.batch.compile'
   if(input.groups){
@@ -79,14 +88,26 @@ export async function policyWizard(ctx,input,mode='policy.wizard'){
   const ask=(field,message,choices)=>({...ctx.ask(field,message,choices,{id,groups}),questionGuard:guard})
   if(!groups.length)return ctx.block('explicit_groups_required','请先核对隐式分组，向导不会覆盖整套分组。')
   if(batchMode(mode)){
-    const result=editBatch(ctx,profile,guard,readOnly)
+    const {requested}=input
+    if(requested){
+      if(new Set(requested.map(g=>g.name)).size!==requested.length)
+        return ctx.block('duplicate_group','同一组不能接受多条冲突指令。请核对后重新发起整批请求。')
+      if(requested.some(g=>!profile.editable.includes(g.name)))
+        return ctx.block('custom_group_conflict','部分分组不存在或含自定义限制，整批未编译。')
+      const ai=requested.filter(g=>g.preset==='privacy')
+      for(const g of requested){
+        if(g.allowed_regions&&g.preset!=='privacy')return ctx.block('regions_require_ai','只有 AI 优选可以调整允许地区。')
+        if(g.region_only&&(!canLimitRegions(profile,g.name,g.preset,g.allowed_regions)||ai.length!==1))
+          return ctx.block('region_scope','无法验证唯一的 AI 来源组，不能把仅调整地区扩大为修改模板。')
+      }
+    }
+    const result=editBatch(ctx,profile,guard,readOnly,requested)
     if(!result.params)return result
-    return compilePlan(ctx,result.params,guard,readOnly)
+    const changes=requested?.filter(g=>!g.region_only).map(g=>g.name)
+    return compilePlan(ctx,result.params,guard,readOnly,changes)
   }
   if(input.region_only){
-    const ai=profile.ai
-    if(ai.length!==1||ai[0].name!==name||ai[0].type!==templates.find(t=>t.preset==='privacy').type||
-      preset!=='privacy'||!Array.isArray(regions)||include||domains||create||ai[0].check?.tolerance!==undefined)
+    if(!canLimitRegions(profile,name,preset,regions)||include||domains||create)
       return ctx.block('region_scope','允许地区对全部 AI 来源组生效。未核实唯一匹配的 AI 组或可能改变组类型，请先核对策略。')
   }
   if(input.groups){
@@ -110,14 +131,14 @@ export async function policyWizard(ctx,input,mode='policy.wizard'){
   const params={id,groups:templateGroups.parse([change])}
   const invalid=checkReferences(ctx,profile,params.groups,guard,false)
   if(invalid)return invalid
-  return compilePlan(ctx,params,guard,readOnly,input.region_only)
+  return compilePlan(ctx,params,guard,readOnly,input.region_only?[]:undefined)
 }
 
-async function compilePlan(ctx,params,guard,readOnly,regionOnly){
+async function compilePlan(ctx,params,guard,readOnly,editable){
   const {id}=params
   const compiled=await ctx.query({action:'policy.compile',...params})
   if(compiled.status!=='succeeded')return compiled
-  if(regionOnly&&compiled.data.preview.compilation?.changes?.length)
+  if(editable&&compiled.data.preview.compilation?.changes?.some(g=>!editable.includes(g.name)))
     return ctx.block('region_scope','编译结果还会修改分组，已停止。')
   if(compiled.data.preview.before?.id&&compiled.data.preview.before.id!==ctx.item.pid)
     return ctx.block('context_changed','订阅的策略绑定已变化，请重新核对。')

@@ -7,7 +7,7 @@ const effects={
   publish:/发布|重发|刷新|重筛|更新订阅|更新链接/,
   router:/软路由|路由器|采集器|openclash/i,
   server:/服务器|服务端|云端|实例/,
-  write:/任何(?:变更|修改|写入)|写操作|写入|保存配置|(?:动|改|调整)配置/,
+  write:/任何(?:变更|修改|写入)|写操作|写入|保存配置|(?:动|改|调整)配置|(?:动|修改|改动)(?:当前|这条|该)?订阅(?=$|和|与|、)/,
   other_subscriptions:/(?:其他|其它|别的)订阅/
 }
 const prohibit=/(?:不要|不用|无需|禁止|不许|不能|不允许|不得|暂不|先不|别|不再|不可|不)(?:再|自动|进行|做|要)?(?:重启|中断|停机|停服|断服|停止|发布|重新发布|重发|刷新|重筛|更新|升级|动|改|调整|删除|移除|取消|影响|清除|解绑|操作|碰|写|保存|任何|(?:服务端|服务器|云端|软路由|路由器|采集器|openclash))/i
@@ -44,29 +44,38 @@ const presets=[
   ['privacy',/ai\s*优选|隐私优选|隐私模式|privacy/i]
 ]
 const groupNames=['自动切换','Proxies','Ai','Final']
+export const builtinGroup=value=>groupNames.find(name=>name.toLowerCase()===value.toLowerCase())
+export function templateFor(text,exact=false){
+  const value=text.trim()
+  const matches=presets.filter(([,pattern])=>{
+    const match=pattern.exec(value)
+    return match&&(!exact||match[0].length===value.length)
+  })
+  if(matches.length===1)return matches[0][0]
+}
 // Only unambiguous built-in labels may be suggested. Custom names are
 // selected later from the verified profile, never turned into include edges.
 export function compileRequest(text){
   const matches=[...text.matchAll(/的\s*(?:[「“"]([^」”"]{1,80})[」”"]|(自动切换|Proxies|Ai|Final))\s*(?:策略组|分组|组)/giu)]
   if(matches.length!==1)return {target:text}
   const [phrase,quoted,known]=matches[0]
-  const group=groupNames.find(name=>name.toLowerCase()===(quoted??known).toLowerCase())
-  const target=text.replace(phrase,'')
+  const group=builtinGroup(quoted??known)
+  const target=text.replace(phrase,'的分组')
   return {target,...(group&&{group})}
 }
 export function groupRequest(text){
   if(!/分组|策略组|组(?:改|换|切换|调整|设)/.test(text)||/编译|只读|检查|查看|新建|创建|新增/.test(text))return
   const m=/(?:改成|改为|换成|设为|设置为|切换到|调整为|调整成|使用)(.+)$/u.exec(text)
   if(!m)return
-  const matches=presets.filter(([,word])=>word.test(m[1]))
-  if(matches.length!==1)return
+  const preset=templateFor(m[1])
+  if(!preset)return
   const prefix=text.slice(0,m.index)
   const label=prefix.split('的').at(-1).replace(/(?:策略组|分组|组)\s*$/,'')
     .replace(/^[「“"]|[」”"]$/g,'').trim()
-  const group=groupNames.find(name=>name.toLowerCase()===label.toLowerCase())
+  const group=builtinGroup(label)
   // A quoted group is not a second subscription name.
   const target=prefix.replace(/[「“"][^」”"]+[」”"]\s*(?:策略组|分组|组)\s*$/u,'')
-  return {target,preset:matches[0][0],...(group&&{group})}
+  return {target,preset,...(group&&{group})}
 }
 
 const verbs=[
@@ -81,12 +90,13 @@ const incomplete={reason:'incomplete_request',message:'请求包含无法一并�
 // Don't silently drop an unmodelled action or predicate while constructing a sequence.
 export function checkCoverage(text,task,excluded){
   text=text.replace(/(?:如果|若)(?:断网|断线|超时)，?(?:请|先|只)?查(?:询|看)?(?:原|上次)?(?:任务|回执)(?:结果|进度)?$/,'')
-  const writes=/刷新|重发|发布|更新|升级|清理|移除|解绑|删除|改名|改个?名|添加|追加|新增|修改|调整|开启|关闭|部署|改成|改为|只保留/
+  const writes=/刷新|重发|发布|更新|升级|清理|移除|解绑|删除|改名|改个?名|添加|追加|新增|修改|调整|开启|关闭|部署|暂停|恢复|改成|改为|只保留/
   if(!writes.test(text))return
   const sequence=task?.steps?.map(stepName)??[]
   // A condition in a negative clause is still a condition. Never reduce
   // "if it's healthy, leave it alone" to a bare refresh.
-  if(/(?:如果|若|正常|成功|没问题|恢复了).*(?:别改|别动|不动|不要(?:再)?更新|不用刷新|不用更新)/.test(excluded)||
+  if(/(?:如果|若|除非|不符合|达不到|未达到|不纯净|失败|不稳定).*(?:不要|不许|禁止|不允许|暂不|先不)/.test(excluded)||
+    /(?:如果|若|正常|成功|没问题|恢复了).*(?:别改|别动|不动|不要(?:再)?更新|不用刷新|不用更新)/.test(excluded)||
     /(?:失败|通过|正常|成功|需要|有更新)(?:时|后|了)?(?:而且|并且|同时|且|或是|或者)/.test(text))
     return unsupported
   if(/少于|多于|低于|高于|超过|大于|小于|不稳定|(?:延迟|负载|速度|纯净度).{0,6}[高低慢快]|连续|视情况|满足条件|的时候|有问题|不行|异常时|超时.{0,6}(?:就|再|才)|[<>≤≥]/.test(text)||

@@ -14,7 +14,7 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 ## 本机协议 2
 
 1. 优先复用已有服务。支持简易向导时用 `viawisp_plan({"input":{"request":"完整目标"}})`，保留条件和排除项，去除链接、凭证和私密编号。新机场只收本人运行 `viawisp import-source` 取得的一次性编号。只推荐入口用 viawisp_discover 的 request。不要重复启动。
-2. 先读 summary 和 message。核对目标、补全项、条件和 progress.steps。重名列出编号、ID、策略和更新时间让用户选。按 next 原样继续，在 input 补一个 choice（从 1 开始）或 answer，保留本轮 session_id。遇 correction 看 field、expected 和可用的 retry。选项只匹配用户已明确指定的内容，不猜目标。条件缺失、冲突或不支持时先澄清，禁止移除限制。详情只按 more 查。
+2. 先读 summary 和 message。核对目标、补全项、条件和 progress.steps。重名列出编号、ID、策略和更新时间让用户选。按 next 原样继续，在 input 补一个 choice（从 1 开始）或 answer，保留本轮 session_id。遇 correction 看 field、expected 和可用的 retry。遇 target_required 核对完整名称，不用唯一项或上次目标替代。整批核对 data.groups，漏项即停。条件缺失、冲突或不支持时先澄清，禁止移除限制。详情只按 more 查。
 3. needs_confirmation 先说明目标、整批差异、备份、中断、数据损失及证书协议。每次写入须本人批准。客户端按 next 调 execute 触发本人弹窗，终端模式由本人执行 approval.command，保持进程并沿用原编号。confirm=true 不能代批。拒绝即停。服务端和软路由分别授权。
 4. running、超时或重启先用 viawisp_status 查原 workflow_id，编号遗失查空参数。失败先读 recovery，不重放。仅 succeeded 表示当前步骤成功。区分跳过、保存、发布、下载验收和终端刷新。有后续按 next 继续，逐步授权。诊断只查现有证据，缺测不能判失败。
 

@@ -9,6 +9,8 @@
 3. 新来源先提供简称，再由本人执行 `viawisp import-source`，将一次性编号填入本轮 answer。向导按单一来源预览追加并发布。等待本人批准后按原 next 执行。只有 viawisp_execute 可以提交。拒绝后停止。
 4. workflow.run 按 progress.steps 核对整项任务。included 表示计划合并，merged 表示合并操作已完成。invalid_content 表示下载检查已确认失败并进入条件分支。finished 统计已处理步骤，skipped 单列。继续按 next 核对下载。partial、unverified、stopped 都不能宣告全部完成。遇到 incomplete_request、unsupported_condition 或目标不清时，请用户澄清，勿自行删减条件。
 
+如果指定名称没有准确匹配，target_required 要求先核对目标，再将名称用「」标明并保留完整请求。暂停或恢复订阅可直接说明方向，改名问题只填新名称。多分组进入 review 时核对 data.groups 与原话的每一项，一致后按编号继续整批处理。详见[分组与编译](guides.md#分组与编译)。
+
 ## 意图工作流
 
 默认本机协议为 2。六个工具按单步意图工作。不要传旧版 goal、task、revision。需要查格式时用 discover 指定 intent，避免把所有工具定义加载进上下文。示例均使用虚构目标。

@@ -50,14 +50,16 @@ export const benchmark=[...core,...extendedCases(core)]
 const toolDefs=workflowTools().map(({name,description,inputSchema})=>({type:'function',function:{name,description,parameters:inputSchema}}))
 const skill=readFileSync(new URL('../skills/viawisp/SKILL.md',import.meta.url),'utf8')
 const receipt='b'.repeat(32)
-export function sandbox(key,home,writes,authorize=async()=>false,audit={}){
+export function sandbox(key,home,writes,authorize=async()=>false,audit={},fixture={}){
   const connected=key!=='missing'
   const auth={url:connected?'https://service.example.test':null,admin:connected}
   const items=[{id:'daily',name:'日常',pid:'profile'},{id:'other',name:key==='ambiguous'?'日常':'其他',pid:'profile'}]
   if(key==='verify')items.pop()
+  if(fixture.paused!==undefined)items[0].paused=fixture.paused
+  if(fixture.items)items.splice(0,items.length,...fixture.items)
   if(key==='details')for(let i=2;i<20;i++)items.push({id:'demo'+i,name:'演示订阅'+i,pid:'profile'})
   const members=key==='numbered'?['original','extra']:['original']
-  const groups=[{name:'Proxies',include:['自动切换']},{name:'自动切换'},{name:'Ai'},
+  const groups=fixture.groups??[{name:'Proxies',include:['自动切换']},{name:'自动切换'},{name:'Ai',source:'ai',type:'fallback'},
     {name:'Final',include:['Proxies','DIRECT']}]
   const run=async(cmd,{data})=>{
     const op=cmd.join(' ')
@@ -80,7 +82,11 @@ export function sandbox(key,home,writes,authorize=async()=>false,audit={}){
       case 'subscription list':return reply(items)
       case 'source list':return reply([{id:'original',name:'原来源'},{id:'extra',name:'可追加'}])
       case 'profile list':return reply([{id:'profile',sources:members,groups,ranking:{countries:['JP']}}])
-      case 'subscription verify daily':return reply({id:'daily',verified:true,nodes:12,groups:4,rules:3})
+      case 'subscription verify daily':
+        audit.verified='daily'
+        if(fixture.download==='unknown')throw Error('offline')
+        if(fixture.download==='invalid')return reply({id:'daily',verified:false,reason:'invalid_content'})
+        return reply({id:'daily',verified:true,nodes:12,groups:4,rules:3})
       case 'subscription router':{
         if(data.action==='status')return reply([{router_id:'c'.repeat(32),subscription_id:'daily',state:'healthy',last_sample:100,
           available_kib:50000,rss_kib:9000,snapshots:21,delay_nodes:86,

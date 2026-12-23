@@ -23,9 +23,10 @@ function domains(text){
   return [...new Set(values)]
 }
 
-export function editBatch(ctx,profile,guard,readOnly){
+export function editBatch(ctx,profile,guard,readOnly,requested){
   const {state,reply}=ctx.editing??{}
-  const draft=state??{page:'groups',patches:[]}
+  // The parsed list is immutable. Only the ordinary editor can alter a draft.
+  const draft=state??(requested?{page:'review',patches:requested.map(({region_only,...g})=>g)}:{page:'groups',patches:[]})
   const patches=draft.patches
   const start=()=>{delete draft.current; draft.page='groups'}
   const current=draft.current
@@ -41,6 +42,11 @@ export function editBatch(ctx,profile,guard,readOnly){
       ...(page==='regions'&&{current_regions:profile.regions})}
     let prompt,options
     switch(page){
+      case 'review':
+        data.groups=structuredClone(requested)
+        prompt='请逐组核对全部要求。仅改地区会保留分组类型，未指定的引用和域名保持不变。内容不符请取消并重新说明。'
+        options=[choice('finish',readOnly?'只读编译全部要求':'生成整批预览，不执行'),cancel]
+        break
       case 'groups':{
         const available=[...profile.editable,...patches.filter(p=>p.create).map(p=>p.name)]
         prompt='选择分组。已编辑的分组可再次修改。确认整批内容后才会编译。'
@@ -101,6 +107,7 @@ export function editBatch(ctx,profile,guard,readOnly){
     return show()
   }
   switch(draft.page){
+    case 'review':
     case 'groups':
       if(action==='finish'){
         const groups=templateGroups.parse(patches)

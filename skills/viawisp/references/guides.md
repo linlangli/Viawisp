@@ -10,6 +10,8 @@
 - discover 直接返回 needs_selection 时，展示同名候选的编号、ID、策略和可用的更新时间，等用户选择。用原 workflow_id 和 choice 继续。不要改为列出全部订阅、猜测第一条或直接报告完成。
 - 优先读 summary。需要完整清单或证据时原样调用 more，详情是原查询的快照。它不推进 next。不要从截短的清单推断目标唯一。
 
+明确说“暂停日常订阅”或“恢复日常订阅”会直接预览启停。改名向导的 new_name 只接受已确认的新名称。不要用布尔值或启停操作词回答。
+
 遇到 correction 先读 field 和 expected。choose 按当前 choices 提问，retry 只修改当前答案，优先使用本次 next。若编号越界且未发新问题，用 correction.retry 继续同一问题。review_schema 先查指定格式，纠正字段后带回完整原目标和限制重新请求。clarify 请用户澄清，不能改写条件。授权拒绝、目标变化或过期时不可沿用答案。
 
 ## 分组与编译
@@ -18,6 +20,7 @@
 
 多组用简易向导“批量编译日常的分组，不保存”或“批量编辑日常的分组”。高级入口分别为 viawisp_status 的 policy.batch.compile 和 viawisp_plan 的 policy.batch。只传已确认的订阅，按 data.page 和 choices 选择。无需编写 groups、include 或 domains。
 
+- “日常的自动切换分组改成基础模式，AI 组只保留日本和新加坡”会进入 review。逐项核对 data.groups 的组名、模板、地区和 region_only。仅限地区时必须核实唯一的 AI 来源组。按原编号选整批预览、只读编译或取消。内容不符时取消重述全部要求，不能删减 requested 或只提交第一组。
 - 选已有分组或新增，选模板。地区属于该策略全部 AI 来源组。引用只能从所列分组、DIRECT 或 REJECT 中选。替换列表时逐一勾选，保留和清空含义不同。域名只填域名本身。
 - 每次加入草稿后用 data.groups 核对已选变更，可重编或撤回。撤回只移除草稿中的改动。取消整批不会提交。文字题可填“返回”或“取消整批”。每题有效五分钟，仅当前 MCP 进程可接续。
 - 完成时一次编译整批。只读模式至此停止。编辑模式还需核对整批差异、影响、克隆和关联设备，单独批准一次。变化或验证失败须停止。发布后按 next 验证下载，离线编译不代表实际节点可用。
@@ -26,12 +29,14 @@
 
 1. 高级模式先用 `viawisp_discover({"request":"验证订阅下载"})` 传简短目标，保留用户排除项，去掉链接、凭证和私密编号。按 candidates 和原话核对范围。唯一匹配按 next 查询或预览。needs_target 时先确认目标。推荐不会授权操作。无匹配或需要完整环境时用 `viawisp_discover({})`。只查格式时传 `{"intent":"server.upgrade"}`。按需查[自动生成的参数表](intents.md)和[示例](management.md#意图工作流)。指定名称或 ID 必须原样传入。未指定时可省略唯一目标，有歧义请用户选择。
 
+名称含标点或动词时用「」标明。收到 target_required 时先核对原名称，可用只读 subscription 查看清单，再带准确名称、条件和限制重新提问。即使只剩一个目标或刚查询过其他目标也不能替代。一次出现多个不同名称时请用户核对操作范围。
+
 接入并创建订阅用 subscription.setup。已有来源用 source.add 追加，source.detach 解绑。新增机场只接受本人通过 `viawisp import-source` 取得的一次性编号，不能传原始链接。订阅改名或暂停用 subscription.edit。订阅验证用 subscription.verify，刷新用 subscription.refresh。管理连接与订阅下载链接用途不同。
 
 ## 条件与连续任务
 
 - 将原话中的“才”“如果”“成功后”“不要”等条件和限制一起交给向导或 discover，核对 next 是否完整保留。按 transition.allowed_tool 及 next 原样继续。terminal=true 时停止当前流程。遇到 constraint_conflict、unsupported_condition、incomplete_request 或条件缺失先澄清，禁止拆成无条件任务或移除 forbid 重试。
-- “失败才刷新”仅在确认链接失效或内容无效时预览刷新，超时和结果未知时停止。不要把条件分支改写成普通步骤。详见[条件、约束与状态](management.md#条件约束与状态)。
+- “下载不行再重新发一下”和“失败才刷新”仅在确认链接失效或内容无效时预览刷新，超时和结果未知时停止。不要把条件分支改写成普通步骤。详见[条件、约束与状态](management.md#条件约束与状态)。
 - 用户说“刚才那条”或“这台”时，按 discover 的 next 复用 context_id。目标冲突、过期或切换实例时重新查询核对。云端登记与本机关联分开使用，禁止互换。
 - 多步请求优先用 workflow.run，先核对 steps 和订阅，逐步按 next 继续。只授权当前写操作。清理仅解绑用户确认的一个候选，拉取失败可能是临时故障。合并刷新后不要再次发布。失败或未核实即停。
 - 分组配置用 policy.wizard，按 field 和 choices 逐项确认，新增组显式传 create=true。只读检查仍用 policy.compile。详见[连续操作示例](management.md#连续操作与分组向导)。

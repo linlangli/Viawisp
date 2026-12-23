@@ -2,7 +2,7 @@
 // never grant approval, execute, poll a guessed ID, or choose between targets.
 import {z} from 'zod'
 import {key} from './workflow-state.mjs'
-import {retryAnswer} from './workflow-correction.mjs'
+import {correction,retryAnswer} from './workflow-correction.mjs'
 import {regionList} from './workflow-phrases.mjs'
 
 const text=z.string().trim().min(1).max(300).refine(s=>!/:\/\/|[\x00-\x08\x0e-\x1f]/.test(s))
@@ -15,7 +15,7 @@ const simpleFields=new Set(['regions','source_name','handle','group','domain','s
 function shortField(q){
   if(q.options)return 'choice'
   if(q.editor)return 'answer'
-  if(q.intent==='subscription.edit'&&q.field==='values')return 'name_or_paused'
+  if(q.intent==='subscription.edit'&&q.field==='values')return q.renameOnly?'new_name':'name_or_paused'
   if(simpleFields.has(q.field))return q.field
 }
 function expand(q,{choice,answer}){
@@ -27,8 +27,10 @@ function expand(q,{choice,answer}){
       return regions&&{regions}
     }
     case 'name_or_paused':
-      if(typeof answer==='boolean')return {paused:answer}
-      if(typeof answer==='string'&&answer.length<=80)return {name:answer}
+    case 'new_name':
+      if(typeof answer==='boolean')return q.renameOnly?undefined:{paused:answer}
+      if(typeof answer==='string'&&answer.length<=80&&!/^(?:暂停|停用|启用|恢复|取消|true|false)$/i.test(answer))
+        return {name:answer}
       return
     case 'handle':return key.safeParse(answer).success?{handle:answer}:undefined
     case 'seconds':return Number.isInteger(answer)?{seconds:answer}:undefined
@@ -47,7 +49,11 @@ export function simpleWizard(questions,handle,block,clock){
       const guide=await invoke('discover',parsed.data)
       if(guide.status==='succeeded'){
         const choices=guide.data.candidates
-        if(choices.length!==1||choices[0].needs_target||!guide.next||
+        if(choices.some(c=>c.needs_target))
+          return {status:'needs_input',field:'request',data:{candidates:choices},
+            correction:correction('target_required','request'),
+            message:'未找到唯一匹配的目标。请重新选择并在完整请求中用「」标明准确名称，保留全部条件。'}
+        if(choices.length!==1||!guide.next||
           !['viawisp_status','viawisp_plan','viawisp_diagnose','viawisp_recover'].includes(guide.next.tool))
           return {status:'needs_input',field:'request',data:{candidates:choices},
             message:'请核对目标并补充完整请求，不会只执行部分操作。'+guide.message}
@@ -70,10 +76,13 @@ export function simpleWizard(questions,handle,block,clock){
     }
     const q=questions.get(result.workflow_id)
     if(!q||!shortField(q)||!['needs_selection','needs_input'].includes(result.status))return result
+    // Pause/resume are fully specified by discovery. The only missing
+    // value in a short edit is a new name, even after a duplicate choice.
+    if(q.intent==='subscription.edit'&&q.field==='values')q.renameOnly=true
     const session_id=result.workflow_id,field=shortField(q)
     const kind=field==='choice'?'choice':'answer'
     const hint=field==='regions'?'填写地区名，如日本和新加坡，或填保留。':
-      field==='name_or_paused'?'新名称填文本，暂停填 true，恢复填 false。':
+      field==='new_name'?'只填已确认的新名称，不能用启停指令或布尔值代替。':
       kind==='choice'?(q.editor?result.message:'')+'请按原顺序展示，等用户选择编号。':result.message
     return {...result,session_id,form:{...result.form,answer:kind,field},
       next:{tool:'viawisp_plan',arguments:{input:{session_id}}},
