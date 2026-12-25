@@ -244,7 +244,9 @@ try {
       const append=await simple({session_id:pick.session_id,choice:extra+1})
       assert.equal(append.status,'needs_confirmation')
       assert.equal(append.data.preview.source_id,'extra')
-      assert.deepEqual(append.progress.steps.map(i=>i.state),['needs_confirmation','included','pending'])
+      assert.deepEqual(append.progress.steps.map(i=>[i.step,i.state]),[
+        ['source.add','needs_confirmation'],['subscription.refresh','included'],['subscription.verify','included']
+      ])
       const guided=await simple({request:'只编译订阅的 Ai 组，不保存'})
       const privacy=guided.choices.findIndex(c=>c.preset==='privacy')
       assert.ok(privacy>=0)

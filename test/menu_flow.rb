@@ -266,8 +266,11 @@ Dir.mktmpdir('pilot-flow-') do |dir|
                  '--port', '0', '--data-dir', File.join(dir, 'published')) do |stdin, stdout, process|
       stdin.close
       begin
-        ready = Timeout.timeout(8) { stdout.gets }
-        port = Integer(ready[/127\.0\.0\.1:(\d+)/, 1])
+        # A cold Python start and HTTPServer's hostname lookup can be slow on hosted macOS.
+        raise '订阅测试服务在 45 秒内未就绪' unless IO.select([stdout], nil, nil, 45)
+        ready = stdout.gets
+        raise '订阅测试服务未返回本地监听地址' unless ready&.match?(/\AListening on 127\.0\.0\.1:\d+\s*\z/)
+        port = Integer(ready.split(':').last)
         origin = "http://127.0.0.1:#{port}"
         http = Net::HTTP.new('127.0.0.1', port, nil)
         api = '/api/v1/subscriptions'
