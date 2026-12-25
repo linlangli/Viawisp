@@ -14,6 +14,14 @@ Viawisp 是一个自托管的 Mihomo 订阅管理工具。它把一个或多个�
 
 ## 一条订阅是怎么更新的
 
+```mermaid
+flowchart LR
+    A["管理电脑<br/>Codex 或 Claude Code"] -->|通过 Viawisp 管理| B["自托管服务器"]
+    C["上游订阅"] -->|定时拉取、检测和筛选| B
+    B -->|固定订阅链接| D["手机、电脑与 OpenClash"]
+    D -.->|可选的 OpenClash 家庭采集| B
+```
+
 1. **管理电脑上的 Agent 接收你的需求。** 在 Codex 或 Claude Code 中通过 Viawisp 管理来源、更新周期和分流策略。可以先看预览，再决定是否执行。
 2. **自托管服务器持续构建和发布。** 服务器按计划拉取上游订阅、检测节点、应用策略，将可用配置发布到原地址。管理电脑关机后，服务器仍会按计划更新。
 3. **各设备刷新订阅并按规则选路。** 手机、电脑和软路由只需在兼容客户端导入地址。客户端刷新后获取最新节点和规则，并按当前配置选择线路。服务器也可以作为一个可选的应急出口。
@@ -52,15 +60,16 @@ Viawisp 会先展示变更范围。你确认后，服务端检查新来源。通
 
 管理电脑需要 macOS 或 Linux、Node.js 20 以上、npm、Ruby 2.6 以上，以及 Codex CLI 或 Claude Code。仅用于接收订阅的设备只需支持 Mihomo YAML。
 
-**npm 预发布版**使用 `next` 通道。可以先查询版本，确认新包已上架。
+**npm 正式版**使用默认的 `latest` 通道。
 
 ```sh
-npm view viawisp@next version
-npm install -g viawisp@next
+npm install -g viawisp
 viawisp setup
 ```
 
-**从源码安装**适用于新包尚未上架或需要运行仓库版本的情况。使用软路由常驻采集功能时，源码构建还需要 Go 1.23 以上。
+要体验预发布版，可运行 `npm install -g viawisp@next` 后执行 `viawisp setup`。
+
+**从源码安装**适用于需要运行仓库版本的情况。使用软路由常驻采集功能时，源码构建还需要 Go 1.23 以上。
 
 ```sh
 git clone https://github.com/linlangli/Viawisp.git
@@ -81,6 +90,10 @@ bash install.sh
 
 ## 日常使用
 
+运行 `viawisp` 打开日常订阅菜单。画面使用示例订阅和虚构数据。
+
+![Viawisp 日常订阅菜单，显示家庭排序、节点统计和维护选项](docs/images/subscription-tui.png)
+
 | 想解决的问题 | 可以对 Agent 说 |
 | --- | --- |
 | 服务器测速快，家里却很慢 | 在这台电脑上测「日常」，和服务器排名对比，标出差异最大的节点。 |
@@ -99,3 +112,7 @@ bash install.sh
 - [服务端说明](https://github.com/linlangli/Viawisp/blob/main/server/README.md) 介绍部署、备份、旧版迁移和应急节点。
 - [OpenClash 接入指南](https://github.com/linlangli/Viawisp/blob/main/skills/viawisp/references/router.md) 介绍软路由连接、检查和采集。
 - [开发与测试](https://github.com/linlangli/Viawisp/blob/main/docs/guide.md#开发) 列出了本地验证命令和持续集成流程。
+
+## 许可证
+
+Viawisp 采用 [MIT 许可证](https://github.com/linlangli/Viawisp/blob/main/LICENSE)。随包分发的第三方组件适用其各自的许可，相关声明随 npm 包附在 `router/bin/NOTICES`。

@@ -37,11 +37,11 @@
 ## 安装
 
 ```sh
-npm install -g viawisp@next
+npm install -g viawisp
 viawisp setup
 ```
 
-以上命令使用预发布通道。首次发布前可按下方说明从源码安装。
+默认安装正式版。需要体验预发布功能时，可用 `npm install -g viawisp@next`，然后运行 `viawisp setup`。
 
 在安装向导中用空格勾选 Agent，回车确认。向导会注册 MCP 和 Skill，自动跳过已接入的 Agent，并检查本机已有的服务连接。
 
@@ -151,9 +151,17 @@ const result = await send(userMessage)
 
 ### 更新本机和已有服务
 
+已有部署建议按本机、服务端、软路由的顺序检查版本。
+
+1. 更新管理电脑上的 Viawisp 并重启 Agent，让 CLI、MCP 和 Skill 使用同一版本。
+2. 检查服务端版本。需要同步时，通过维护菜单或 Agent 预览升级，确认备份和短暂中断后执行。升级后核对原订阅地址、下载结果和定时计划。
+3. 使用 OpenClash 常驻采集时，让 Agent 预检采集器升级。服务端提供所需的采集接口且采集器存在更新时，单独确认并复查首条新上报。详见[软路由采集与升级](../skills/viawisp/references/router.md)。
+
+基础订阅可继续使用现有 Mihomo 客户端。新版服务才提供的能力应以 Agent 的兼容性检查为准。家庭排序、DNS 和分流等发布到订阅的变化，在客户端刷新原订阅后生效。
+
 | 安装方式 | 更新本机 | 更新已有服务 |
 |---|---|---|
-| npm 正式版（发布后） | `npm install -g viawisp@latest` | 运行 `viawisp`，选择「检查并更新服务端」 |
+| npm 正式版 | `npm install -g viawisp@latest` | 运行 `viawisp`，选择「检查并更新服务端」 |
 | npm 预发布版 | `npm install -g viawisp@next` | 同上 |
 | 源码 | 先更新源码，再运行 `bash install.sh` | 安装向导会检查已有服务 |
 
