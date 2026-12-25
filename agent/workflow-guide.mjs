@@ -36,6 +36,7 @@ const rules=[
   ['router.status',/纯观察|被动观察|业务活动/],['router.collection',/调整|设置|开启|关闭|暂停/],['router.status',/查看|状态|心跳/],
   ['router.discover',/登记|设备列表/],
   ['subscription.verify',/验证.*(下载|订阅)|订阅.*(下载|验证)|下载.*正常|(?:检查|查查|看下|看看|查一下).*下载/],
+  ['subscription',/(?:构建|发布|刷新)(?:失败|错误|异常|诊断)|build_failed/i],
   ['network',/测速|延迟|质量|失败|卡顿|丢包|不稳定|网络异常|诊断|慢/],
   ['subscription.refresh',/(刷新|更新|重发|重新发布).*(订阅|那条|这条)|(订阅|那条|这条).*(刷新|更新|重发|重新发布)/],
   ['subscription.edit',/改名|重命名|换个?名|改个?名|改叫|暂停订阅|恢复订阅/],['subscription.rollback',/回退.*订阅|订阅.*回滚/],
@@ -227,6 +228,7 @@ export function recommend(request,env,lookup,repair){
   for(const name of [...picks.keys()]){
     if(picks.get(name).needs_target)continue
     if(['source.add','source.detach'].includes(name)&&env.server?.source_workflows===false||
+      (name==='source.add'||name==='workflow.run'&&picks.get(name).input?.steps?.some(s=>stepName(s)==='source.add'))&&env.server?.source_preflight===false||
       ['policy.compile','policy.apply','policy.wizard','policy.batch','policy.batch.compile'].includes(name)&&env.server?.policy_templates===false||
       env.server_check==='upgrade_required'&&/^(source|profile|subscription|policy|monitor)\./.test(name)&&lookup(name)==='plan'){
       picks.delete(name)
@@ -276,7 +278,9 @@ export function summarize(result,tool,intent){
     }else if(action==='workflow.latest'){
       outcome=data.found?'已定位最近的执行记录':'最近 24 小时没有匹配的本机执行记录'
       if(data.found)step='按原编号查询执行结果。'
-    }else if(data.verified===true&&[data.nodes,data.groups,data.rules].every(count))
+    }else if(data.admission==='published'&&data.download_verified===true)
+      outcome='已核对当前发布和下载，新增机场通过 '+data.source.passed+' 个节点，下载共 '+data.download.nodes+' 个节点'
+    else if(data.verified===true&&[data.nodes,data.groups,data.rules].every(count))
       outcome='下载和解析通过，'+data.nodes+' 个节点，'+data.groups+' 个分组，'+data.rules+' 条规则。未测试节点连通性'
     else if(data.reused)outcome=action==='subscription.setup'?'已找到现有订阅，无需重复创建':'已复用当前服务，无需部署'
     else if(data.connected===false)outcome='尚未连接目标服务'
@@ -294,9 +298,20 @@ export function summarize(result,tool,intent){
     }
     if(data.reused||data.connected===false)scope='只读检查，无配置变更。'
     if(data.issues?.length)outcome='发现 '+data.issues.length+' 项需要核对的状态'
+    const isolated=data.isolated??data.result?.isolated??data.subscription?.summary?.isolated
+    if(count(isolated)&&isolated>0)outcome+='，已隔离 '+isolated+' 个配置无效的节点'
     if(result.more)step+=' 需要完整数据时按 more 查看原查询详情。'
   }
   if(result.reason==='publication_unverified')outcome='发布结果未通过验证'
+  const failure=data.subscription?.last_build_failure?.diagnostic??data.diagnostic
+  if(failure?.code&&failure.message){
+    outcome=(data.admission==='not_activated'?'机场未激活，原订阅未切换，':data.subscription?'最近一次刷新失败，':'发布失败，')+failure.message+'（'+failure.code+'）'
+    step=failure.advice+' 请先核对当前发布版本，勿重复提交。'
+  }
+  if(data.admission==='not_activated')step='核对原因后可从机场库重新选择，无需再次导入。'
+  if(data.admission==='pending')outcome='预检中，原订阅继续使用'
+  if(data.admission==='published'&&data.download_verified===false)outcome='已发布，下载版本待核实'
+  if(data.action==='source.add'&&data.state==='unverified')step='按原编号复查发布版本和下载，勿重复导入或刷新。'
   if(next?.tool==='viawisp_recover')step='先核对回执，必要时单独预览恢复。'
   if(status==='needs_selection'&&result.choices?.length)outcome+='，共 '+result.choices.length+' 项'
   if(result.form?.answer==='choice')step='核对选项后，只在 next.arguments.input 填 choice，编号从 1 开始。'

@@ -223,8 +223,24 @@ const errorResult=e=>Object.hasOwn(errors,e?.message)?block(e.message,errors[e.m
   block('unavailable','无法核实环境、权限或操作结果。请查询当前状态，不要重复执行。')
 
 export function workflows({run,services,clock=Date.now,store=journal(undefined,clock),
-  manager=management({run,services,mode:'workflow',clock}),router=taskManager({run}),authorize,launch}){
+  manager=management({run,services,mode:'workflow',clock}),router=taskManager({run}),authorize,launch,
+  scheduleCheck=fn=>setTimeout(fn,5000).unref()}){
   const plans=new Map(), questions=new Map(), active=new Set(), reports=new Map()
+  const watching=new Set(), checks=new Map()
+  // Only poll the original read-only receipt. A process restart resumes on
+  // status, without saving an approval, source ID or any downloaded content.
+  function watch(id){
+    if(watching.has(id))return
+    watching.add(id)
+    scheduleCheck(async()=>{
+      watching.delete(id)
+      try{
+        const row=store.get(id)
+        if(row?.status!=='running'||row.step!=='source.add'||clock()-row.at>960000)return
+        await dispatch('status',{workflow_id:id},undefined,undefined,undefined,{thread:'admission-'+id})
+      }catch{} // The journal remains readable after a transport interruption.
+    })
+  }
   const contexts=new Map()
   function context(thread='default'){
     if(!contexts.has(thread)){
@@ -437,7 +453,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       if(row.step&&result.status==='succeeded'){
         const r=result.data
         if(r?.action!==row.step||r.receipt!==row.receipt||r.state!=='done'||row.subject&&r.subscription!==row.subject||
-          row.step==='source.add'&&!r.job||
+          row.step==='source.add'&&(!r.job||!r.source_id||digest(r.source_id)!==row.admitted||r.download_verified!==true)||
           row.step==='subscription.create'&&!(typeof r.subscription==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(r.subscription)))
           result={status:'recoverable',reason:'unverified',message:'未核实本步骤的回执和目标，按原编号复查。'}
       }
@@ -448,11 +464,18 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         result.next=next('recover',{intent:'undo',input:{id:row.receipt}})
       if(result.status==='succeeded'){
         const r=result.data
+        if(row.step==='source.add'){
+          const {passed,isolated=0,source,download,refreshed_after_admission}=r
+          updated.acceptance={passed,isolated,refreshed_after_admission,
+            source:{passed:source.passed,isolated:source.isolated,tested:source.tested},
+            download:{nodes:download.nodes,groups:download.groups,rules:download.rules}}
+        }
         if(row.step==='subscription.create')
           updated.follow={intent:'subscription.verify',input:{id:r.subscription}}
         if(updated.follow)result.next=followStep(updated.follow)
       }
       store.finish(updated)
+      if(row.step==='source.add'&&updated.status==='running')watch(row.workflow_id)
       const saved=reports.get(row.workflow_id)
       const completed=withReport(updated,{...result,workflow_id:row.workflow_id,intent:row.intent,
         ...(updated.backup&&{backup:updated.backup}),...(row.receipt&&{receipt:row.receipt}),
@@ -462,7 +485,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       return targets.record(completed,origin,auth,saved?.kind,saved?.target)
     }
     if(tool==='status'&&Object.keys(args).length===0){
-      const rows=store.list().filter(r=>r.origin===origin).slice(0,30).map(({origin,job,check,follow,ledger,...r})=>{
+      const rows=store.list().filter(r=>r.origin===origin).slice(0,30).map(({origin,job,check,follow,ledger,admitted,...r})=>{
         if(r.status==='running'&&r.stage&&clock()-r.heartbeat>60000)r.status='recoverable'
         if(ledger){
           const {state,finished,total,skipped}=progressFor(ledger,r.status)
@@ -484,9 +507,17 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       const row=store.get(id)
       if(row){
         if(row.origin!==origin)return block('context_changed','请切回原实例并核对权限。')
-        if(row.receipt&&['running','recoverable'].includes(row.status)){
-          const value=await manager('status',{task:{action:'receipt',id:row.receipt}},signal)
-          if(value.status!=='blocked'||value.reason==='publication_unverified')return finish(row,normalized(value))
+        const failedPublication=row.status==='failed'&&row.reason==='publication_unverified'
+        if(row.receipt&&(failedPublication||['running','recoverable'].includes(row.status))){
+          const check=()=>manager('status',{task:{action:'receipt',id:row.receipt}},signal)
+          if(row.step==='source.add'&&!checks.has(id))checks.set(id,check().finally(()=>checks.delete(id)))
+          const value=await (checks.get(id)??check())
+          // Re-read the sanitized reason after restart without persisting
+          // remote text or letting an already failed step advance.
+          if(failedPublication){
+            if(value.reason==='publication_unverified'&&value.data?.state==='failed')return finish(row,normalized(value))
+          }else if(value.status!=='blocked'||value.reason==='publication_unverified'||row.step==='source.add'&&value.data?.receipt===row.receipt)
+            return finish(row,normalized(value))
         }
         if(row.stage&&row.status==='running'&&clock()-row.heartbeat<=60000)return withReport(row,running(row))
         if(tool==='status'&&row.check&&['running','recoverable'].includes(row.status)&&
@@ -535,9 +566,10 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         const row={workflow_id:id,intent:plan.intent,origin,at:clock(),status:'running',receipt:plan.receipt,report:plan.report.manifest,ledger:plan.ledger}
         save(reports,id,{...plan.report,expires:clock()+900000,origin,kind:plan.kind,target:plan.target})
         if(plan.intent==='subscription.setup')row.step=plan.data.action
-        if(['workflow.run','policy.wizard','policy.batch'].includes(plan.intent)&&plan.receipt){
+        if(['workflow.run','policy.wizard','policy.batch','source.add'].includes(plan.intent)&&plan.receipt){
           row.step=plan.data.action
           row.subject=plan.data.preview.id
+          if(row.step==='source.add')row.admitted=digest(plan.data.preview.source_id)
         }
         if(['subscription.setup','workflow.run','subscription.verify','server.emergency'].includes(plan.continuation?.intent))
           row.follow=bindFollow(plan.continuation,origin,id)

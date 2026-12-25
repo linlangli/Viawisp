@@ -2,6 +2,7 @@
 
 require 'net/http'
 require 'yaml'
+require 'digest'
 
 # Download exactly what the client would receive. Never expose the URL or body.
 module SubscriptionCheck
@@ -9,7 +10,7 @@ module SubscriptionCheck
   FAILURE = '订阅下载或 YAML 内容验证失败，请核对原链接与发布状态。'
   module_function
 
-  def download(origin, token)
+  def download(origin, token, expected: nil)
     raise '订阅令牌无效' unless token.is_a?(String) && token.match?(/\A[A-Za-z0-9_-]{43}\z/)
     http = Net::HTTP.new(origin.host, origin.port, nil)
     http.use_ssl = origin.scheme == 'https'
@@ -20,7 +21,13 @@ module SubscriptionCheck
     # distinguishable from transport, authentication and service failures.
     raise InvalidContent, FAILURE if %w[404 410].include?(response.code)
     raise '下载失败' unless response.code == '200'
-    validate(response)
+    result = validate(response)
+    if expected
+      raise InvalidContent, FAILURE unless expected.is_a?(String) && expected.match?(/\A[0-9a-f]{64}\z/) &&
+                                           Digest::SHA256.hexdigest(response.body) == expected
+      result['edition_match'] = true
+    end
+    result
   rescue InvalidContent
     raise
   rescue StandardError

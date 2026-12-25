@@ -53,7 +53,7 @@ export function executionState(result){
   if(result.status==='succeeded')return 'verified'
   if(result.status==='needs_confirmation'||result.status==='blocked'||result.reason==='worker_unavailable')return 'not_started'
   if(result.status==='failed')return 'failed'
-  if(result.data?.verification?.build||result.reason==='publication_unverified')return 'partial'
+  if(result.data?.verification?.build||result.data?.admission==='published'||result.reason==='publication_unverified')return 'partial'
   return 'unknown'
 }
 
@@ -64,6 +64,10 @@ export function outcome(row){
     reason:row.reason,stage:row.stage,data:{verification:row.verification,...(row.step&&{action:row.step})},
     message:{succeeded:'原任务已核验，未重复执行。',blocked:'执行前检查未通过，请核对目标并重新预览。',
       failed:'任务失败，请核对失败原因和备份。',recoverable:'任务结果待核实，请检查目标状态和备份，禁止重放。'}[status]}
+  if(row.acceptance&&status==='succeeded'){
+    Object.assign(result.data,row.acceptance,{admission:'published',download_verified:true})
+    result.message='已完成机场接入和下载验收，显示本次验收记录。'
+  }
   if(row.verification){
     const v=row.verification
     result.message+=' 共 '+v.total+' 条订阅，下载验证通过 '+v.downloads+' 条，失败 '+v.failed+' 条，跳过暂停 '+v.skipped+' 条。'

@@ -68,7 +68,9 @@ test('server fingerprint tracks runtime changes independently of local setup and
   }
   for (const path of ['server/control.py', 'lib/engine.rb', 'server/measurements.py', 'server/device_metrics.py', 'server/router_metrics.py', 'server/router_diagnostics.py', 'server/router_scenes.py', 'server/home_priority.py', 'server/scene_priority.py', 'server/video_cost.py',
     'router/catalog.json', 'lib/core/extensions.rb', 'server/extensions.py', 'lib/core/probe_pipeline.rb', 'lib/core/metrics.rb', 'lib/capabilities/builtins.rb',
-    'server/presets.py', 'server/presets.json', 'server/diagnosis.json', 'templates/base.yaml', 'server/compose/Dockerfile']) {
+    'server/presets.py', 'server/presets.json', 'server/diagnosis.json', 'server/build_diagnostics.py',
+    'server/build_diagnostics.json', 'server/admissions.py', 'lib/core/source_report.rb',
+    'lib/core/candidate_validation.rb', 'templates/base.yaml', 'server/compose/Dockerfile']) {
     assert.ok(files[path])
     assert.notEqual(serverDigest({ ...files, [path]: 'changed' }), digest)
   }
@@ -134,6 +136,12 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
       return res.end('[]')
     }
     calls.push([req.method, req.url, body && JSON.parse(body), req.headers['idempotency-key']])
+    const receipt = 'e'.repeat(32)
+    const failed = {receipt, action:'subscription.refresh', job:'abc', state:'failed'}
+    if (req.url === '/api/v2/tasks/receipts') return res.end(JSON.stringify([failed]))
+    if (req.url === '/api/v2/tasks/receipts/' + receipt) return res.end(JSON.stringify({
+      ...failed, error:'build_failed', diagnostic:{code:'source_format', source_index:1, message:'private-value'}
+    }))
     if (req.url === '/api/v2/subscriptions' && req.method === 'GET') {
       return res.end(JSON.stringify([{ id: 's', pid: 'p', paused: 0 }]))
     }
@@ -233,6 +241,17 @@ test('stdio MCP → bundled CLI → loopback management API', async t => {
   assert.equal(failure.isError, true)
   assert.match(failure.content[0].text, /not_found/)
   assert.ok(!JSON.stringify(failure).includes(key))
+
+  const workflow = new Client({name:'receipt-check', version:'1'})
+  await workflow.connect(new StdioClientTransport({command:cli,args:['mcp'],env,stderr:'ignore'}))
+  t.after(()=>workflow.close())
+  const statusOf = async args => (await workflow.callTool({name:'viawisp_status',arguments:args})).structuredContent.result
+  const recent = await statusOf({intent:'receipts'})
+  assert.equal(recent.status,'succeeded')
+  const checked = await statusOf({intent:'receipt',input:{id:recent.data.receipts[0].receipt}})
+  assert.equal(checked.status,'failed')
+  assert.equal(checked.data.diagnostic.code,'source_format')
+  assert.doesNotMatch(JSON.stringify(checked),/private-value/)
 })
 
 test('public entry point cannot dispatch legacy management or deployment', t => {

@@ -1,5 +1,6 @@
 """Local-only migration checks against the actual V1 download server."""
 import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
 import secrets
@@ -18,6 +19,9 @@ sys.path.insert(0, str(ROOT / "server"))
 from subscriptions import make_server
 from control import Store, create_app
 from worker import run_once, schedule
+from build_diagnostics import BuildFailure, engine_failure
+
+FEEDS = json.loads((ROOT / "test/fixtures/admission.json").read_text())
 
 
 class Migration(unittest.TestCase):
@@ -60,10 +64,20 @@ class Migration(unittest.TestCase):
         with urlopen(self.url, timeout=3) as response:
             return response.read().decode()
 
+    @staticmethod
+    def stats(name, passed=1, **extra):
+        result = dict(name=name, state="online", received=passed, malformed=0, candidates=passed, excluded=0,
+                      duplicates=0, unique=passed, isolated=0, tested=passed, unreachable=0, filtered=0, passed=passed)
+        return {**result, **extra}
+
     def run_job(self, job, count=4, state="done"):
         def build(spec, sources):
             self.assertEqual(sources[0]["url"], self.source["url"])
-            return "proxies: [E,F,G,H]\n", {"passed": count}
+            summary = {"passed": count}
+            if len(sources) > 1:
+                summary["sources"] = [self.stats(s["name"], count - len(sources) + 1 if i == 0 else 1)
+                                      for i, s in enumerate(sources)]
+            return "proxies: [E,F,G,H]\n", summary
         self.assertTrue(run_once(self.store, build))
         result = self.call("GET", "/jobs/" + job["job"])
         self.assertEqual(result["state"], state, result)
@@ -120,6 +134,7 @@ class Migration(unittest.TestCase):
         self.run_job(result, 0, "failed")
         receipt = self.call("GET", "/tasks/receipts/"+result["receipt"])
         self.assertEqual(receipt["state"], "failed")
+        self.assertEqual(receipt["diagnostic"]["code"], "no_usable_nodes")
         self.assertEqual(self.download(),self.original)
         _, undo = self.task_plan("undo", receipt["receipt"])
         self.run_job(self.call("POST", "/tasks/execute", undo))
@@ -128,6 +143,125 @@ class Migration(unittest.TestCase):
         _, rollback = self.task_plan("subscription.rollback", self.id, dict(version=version))
         self.call("POST", "/tasks/execute", rollback)
         self.assertEqual(self.download(),self.original)
+
+    def test_failure_diagnostic_is_projected_and_cleared_after_publication(self):
+        _, approval = self.task_plan("subscription.refresh", self.id)
+        task = self.call("POST", "/tasks/execute", approval)
+
+        def fail(*_):
+            raise BuildFailure(dict(code="source_access", stage="secret", source_index=1,
+                                    message="private-key", url=self.source["url"]))
+
+        self.assertTrue(run_once(self.store, fail))
+        job = self.call("GET", "/jobs/" + task["job"])
+        receipt = self.call("GET", "/tasks/receipts/" + task["receipt"])
+        latest = self.call("GET", "/subscriptions")[0]["last_build_failure"]
+        for data in (receipt, job["result"], latest):
+            self.assertEqual(data["error"], "build_failed")
+            self.assertEqual(data["diagnostic"], dict(code="source_access", stage="source", source_index=1))
+            self.assertNotIn("private-key", json.dumps(data))
+        self.assertEqual(self.download(), self.original)
+        next_job = self.call("POST", self.link + "/refresh")
+        self.run_job(next_job)
+        self.assertNotIn("last_build_failure", self.call("GET", "/subscriptions")[0])
+
+    def test_build_diagnostics_reject_unknown_or_sensitive_markers(self):
+        marker = self.path / "build-error.json"
+        for raw in (b"{", b"[]", b'{"code":"https://private.invalid"}', b'{"code":"publish_failed"}',
+                    b'{"code":"source_format","trace":"' + b'x' * 900 + b'"}'):
+            marker.write_bytes(raw)
+            self.assertEqual(engine_failure(self.path, 2), dict(code="engine_failed", stage="engine"))
+        for index in [0, -1, 3, True, "private-key"]:
+            marker.write_text(json.dumps(dict(code="source_access", source_index=index, message="private-key")))
+            self.assertEqual(engine_failure(self.path, 2), dict(code="source_access", stage="source"))
+
+    @unittest.skipUnless(os.getenv("MIHOMO_CORE"), "requires the pinned core")
+    def test_real_engine_failure_codes_without_external_access(self):
+        from worker import engine
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(403 if self.path.startswith("/deny") else 200)
+                self.end_headers()
+                self.wfile.write({
+                    "/empty": b"proxies: []",
+                    "/format": b"proxies: [private-key",
+                    "/invalid": b"proxies: [{name: private-key, type: unsupported-fixture}]"
+                }.get(self.path.split("?")[0], b"private-key"))
+
+        http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(http.server_close)
+        Thread(target=http.serve_forever, args=(0.02,), daemon=True).start()
+        self.addCleanup(http.shutdown)
+
+        def source(path):
+            return dict(name="private-" + path, url=f"http://127.0.0.1:{http.server_port}/{path}?private-key")
+
+        for path, code in [("deny", "source_access"), ("format", "source_format"),
+                           ("empty", "no_candidates"), ("invalid", "kernel_all_invalid")]:
+            with self.subTest(path=path), self.assertRaises(BuildFailure) as caught:
+                engine(dict(proxy_domains=[]), [source("empty"), source(path)])
+            info = caught.exception.diagnostic
+            self.assertEqual(info["code"], code)
+            if path in ("deny", "format"):
+                self.assertEqual(info["source_index"], 2)
+            self.assertNotIn("private", json.dumps(info))
+
+    @unittest.skipUnless(os.getenv("MIHOMO_CORE"), "requires the pinned core")
+    def test_bad_feeds_never_activate_or_write_cache_or_measurements(self):
+        import hashlib
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                key = self.path[1:]
+                self.send_response(200 if key in FEEDS else 403)
+                self.end_headers()
+                self.wfile.write(json.dumps({"proxies": FEEDS.get(key)}).encode())
+
+        http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.addCleanup(http.server_close)
+        Thread(target=http.serve_forever, args=(.02,), daemon=True).start()
+        self.addCleanup(http.shutdown)
+        url = f"http://127.0.0.1:{http.server_port}/"
+        self.call("PUT", "/profiles/personal", dict(self.spec, exclude_keywords=["ignore"]))
+        with self.store.transaction() as db:
+            db.execute("UPDATE sources SET secret=?", (self.store.cipher.encrypt((url + "existing").encode()),))
+            db.execute("INSERT INTO sources VALUES('extra','Extra',?)", (self.store.cipher.encrypt(b"test"),))
+            cache = "source:" + hashlib.sha256((url + "cached").encode()).hexdigest()
+            value = self.store.cipher.encrypt(json.dumps({"time": 100, "nodes": FEEDS["existing"]}).encode())
+            db.execute("INSERT INTO control_meta VALUES(?,?)", (cache, value))
+        for key, expected in [("forbidden", "source_access"), ("cached", "source_cached"),
+                              ("malformed", "source_format"), ("empty", "source_empty"),
+                              ("excluded", "source_filtered"), ("duplicates", "source_duplicate"),
+                              ("unsupported", "source_all_invalid")]:
+            with self.subTest(key=key):
+                with self.store.transaction() as db:
+                    db.execute("UPDATE sources SET secret=? WHERE id='extra'",
+                               (self.store.cipher.encrypt((url + key).encode()),))
+                task = self.add_source()
+                self.assertTrue(run_once(self.store))
+                receipt = self.call("GET", "/tasks/receipts/" + task["receipt"])
+                self.assertEqual(receipt["diagnostic"]["code"], expected, receipt)
+                self.assertEqual(receipt["diagnostic"]["source_index"], 2)
+                report = receipt["source_report"][1]
+                if key == "duplicates":
+                    self.assertEqual(report["duplicates"], 2)
+                if key == "unsupported":
+                    self.assertEqual(report["isolated"], 1)
+                self.assertNotIn("tested", report)
+                self.assertNotIn("private-", json.dumps(receipt))
+                self.assertEqual(self.call("GET", "/profiles/personal")["sources"], ["nice"])
+                self.assertEqual(self.download(), self.original)
+                with self.store.transaction(False) as db:
+                    self.assertEqual(db.execute("SELECT count(*) FROM measurements").fetchone()[0], 0)
+                    self.assertEqual(db.execute("SELECT count(*) FROM control_meta WHERE name LIKE 'source:%'").fetchone()[0], 1)
+                    self.assertEqual(db.execute("SELECT value FROM control_meta WHERE name=?", (cache,)).fetchone()[0], value)
 
     def test_atomic_source_workflow(self):
         second = self.store.create("other", self.original)["id"]
@@ -148,10 +282,20 @@ class Migration(unittest.TestCase):
         self.assertEqual(preview["shared_with"], [second])
         self.assertEqual(len(self.call("GET","/sources")), 1)
         receipt = self.call("POST","/tasks/execute",approval)
+        self.assertEqual((receipt["state"], receipt["admission"], receipt["can_undo"]), ("queued", "pending", False))
+        self.assertTrue(preview["preflight"])
+        self.assertEqual(self.call("GET","/profiles"), [old])
+        self.assertEqual({s["pid"] for s in self.call("GET","/subscriptions")}, {"personal"})
+        self.assertEqual(self.download(), self.original)
+        self.call("POST", "/tasks/plan", dict(action="undo",id=receipt["receipt"]), 409)
         self.call("POST","/tasks/execute",approval,409)
         self.run_job(receipt)
         self.assertEqual(self.call("GET","/profiles/personal"),old)
         self.assertEqual(self.call("GET","/profiles/"+preview["clone"])["sources"], ["nice","extra"])
+        checked = self.call("GET", "/tasks/receipts/" + receipt["receipt"])
+        self.assertEqual(checked["admission"], "published")
+        self.assertTrue(checked["can_undo"])
+        self.assertEqual(checked["source"]["passed"], 1)
         self.call("GET","/tasks/receipts",status=403,headers=self.operator)
         recent = self.call("GET","/tasks/receipts")
         self.assertEqual(recent[0]["receipt"], receipt["receipt"])
@@ -162,6 +306,140 @@ class Migration(unittest.TestCase):
         self.assertEqual(self.call("GET","/profiles"),[old])
         self.assertEqual(len(self.call("GET","/sources")),1)
         rejected("source.add", fields, "private_input_expired")
+
+    def add_source(self, new=False):
+        fields = dict(source_id="extra")
+        if new:
+            handle = self.call("POST", "/tasks/import", dict(url="https://example.org/private-key-2"))["handle"]
+            fields.update(name="Extra", handle=handle)
+        _, approval = self.task_plan("source.add", self.id, fields)
+        return self.call("POST", "/tasks/execute", approval)
+
+    def test_rejected_source_keeps_binding_cache_history_and_reuses_library(self):
+        old = self.call("GET", "/profiles/personal")
+        for i, (reason, stats) in enumerate([
+                ("source_empty", self.stats("Extra", 0)),
+                ("source_duplicate", self.stats("Extra", 0, candidates=4, duplicates=4)),
+                ("source_all_invalid", self.stats("Extra", 0, candidates=2, unique=2, isolated=2)),
+                ("source_filtered", self.stats("Extra", 0, candidates=1, unique=1, tested=1, filtered=1)),
+                ("source_unreachable", self.stats("Extra", 0, candidates=2, unique=2, tested=2, unreachable=2)),
+                ("source_cached", self.stats("Extra", 1, state="cache")),
+                ("source_unverified", self.stats("Extra", 1, candidates=17)),
+                ("source_unverified", self.stats("wrong-name", 1))]):
+            with self.subTest(reason=reason):
+                task = self.add_source(new=not i)
+                stats.update(trace="private-key-2", isolation_reasons={"private-key": 5})
+                self.assertTrue(run_once(self.store, lambda *_: ("proxies: [NEW]", dict(
+                    sources=[self.stats("nice", 4), stats], passed=4+stats["passed"]))))
+                receipt = self.call("GET", "/tasks/receipts/" + task["receipt"])
+                self.assertEqual(receipt["diagnostic"]["code"], reason)
+                self.assertEqual(receipt["admission"], "not_activated")
+                self.assertFalse(receipt["can_undo"])
+                self.assertNotIn("private-key", json.dumps(receipt))
+                self.assertNotIn("delivery_sha256", receipt)
+                self.assertEqual(self.call("GET", "/profiles/personal"), old)
+                self.assertEqual(self.download(), self.original)
+                self.assertEqual(self.call("GET", self.link+"/versions"), [])
+        self.assertEqual(len(self.call("GET", "/sources")), 2)
+        self.run_job(self.add_source())
+        self.assertEqual(self.call("GET", "/profiles/personal")["sources"], ["nice", "extra"])
+        self.assertEqual(self.call("GET", "/tasks/receipts/"+task["receipt"])["state"], "failed")
+
+    def test_source_admission_serializes_schedules_and_rechecks_revisions(self):
+        import hashlib
+        task = self.add_source(new=True)
+        self.call("POST", self.link + "/refresh", status=409)
+        with self.store.transaction() as db:
+            db.execute("UPDATE profiles SET due=0")
+        schedule(self.store)
+        self.assertEqual(self.call("GET", "/health")["pending"], 1)
+        self.run_job(task)
+        schedule(self.store)
+        self.assertEqual(self.call("GET", "/health")["pending"], 0)
+        read = lambda: self.call("GET", "/tasks/receipts/" + task["receipt"])
+        first = read()
+        self.assertEqual(first["delivery_sha256"], hashlib.sha256(self.download().encode()).hexdigest())
+        self.assertEqual(first["publication_job"], task["job"])
+        # A new publication under the same inputs can satisfy a delayed client.
+        with self.store.transaction() as db:
+            db.execute("UPDATE profiles SET due=0")
+        schedule(self.store)
+        self.assertTrue(run_once(self.store, lambda *_: ("proxies: [E,F,G,Z]", dict(
+            passed=4, sources=[self.stats("nice", 2), self.stats("Extra", 2)]))))
+        after = read()
+        self.assertEqual(after["source"]["passed"], 2)
+        self.assertNotEqual(after["publication_job"], first["publication_job"])
+        self.assertNotEqual(after["delivery_sha256"], first["delivery_sha256"])
+        # The same ID with different credentials invalidates the evidence.
+        self.call("PUT", "/sources/extra", dict(id="extra", name="Extra", url="https://example.org/changed"))
+        self.assertEqual(read()["state"], "unverified")
+        self.assertNotIn("delivery_sha256", read())
+
+    def test_failed_admission_releases_only_the_missed_schedule(self):
+        task = self.add_source(new=True)
+        self.assertEqual(self.call("GET", "/subscriptions")[0]["source_admission"], "queued")
+        with self.store.transaction() as db:
+            db.execute("UPDATE profiles SET due=0")
+        schedule(self.store)
+        self.assertTrue(run_once(self.store, lambda *_: ("bad", {"passed": 0})))
+        self.assertEqual(self.call("GET", "/jobs/" + task["job"])["state"], "failed")
+        self.assertNotIn("source_admission", self.call("GET", "/subscriptions")[0])
+        schedule(self.store)
+        schedule(self.store)
+        self.assertEqual(self.call("GET", "/health")["pending"], 1)
+        seen = []
+        def refresh(spec, sources):
+            seen.extend(spec["sources"])
+            return "proxies: [A,B,C,E]", {"passed":4}
+        self.assertTrue(run_once(self.store, refresh))
+        self.assertEqual(seen, ["nice"])
+        self.assertFalse(run_once(self.store))
+        schedule(self.store)
+        self.assertFalse(run_once(self.store))
+
+    def test_changed_profile_or_credential_during_preflight_never_gets_overwritten(self):
+        task = self.add_source(new=True)
+        def change(spec, sources):
+            self.call("PUT", "/profiles/personal", dict(self.spec, interval_hours=9))
+            return "proxies: [X,Y,A,B]", dict(passed=4, sources=[self.stats("nice", 3), self.stats("Extra")])
+        self.assertTrue(run_once(self.store, change))
+        receipt = self.call("GET", "/tasks/receipts/" + task["receipt"])
+        self.assertEqual(receipt["diagnostic"]["code"], "inputs_changed")
+        self.assertEqual(self.call("GET", "/profiles/personal")["interval_hours"], 9)
+        task = self.add_source()
+        self.call("PUT", "/sources/extra", dict(id="extra", name="Extra", url="https://example.org/new"))
+        calls = []
+        self.assertTrue(run_once(self.store, lambda *_: calls.append(True)))
+        self.assertEqual(calls, [])
+        self.assertEqual(self.call("GET", "/tasks/receipts/"+task["receipt"])["diagnostic"]["code"], "inputs_changed")
+        self.assertEqual(self.call("GET", "/profiles/personal")["sources"], ["nice"])
+        self.assertEqual(self.download(), self.original)
+
+    def test_failed_publish_rolls_back_activation_and_fork(self):
+        from unittest.mock import patch
+        second = self.store.create("other", self.original)["id"]
+        self.call("PUT", "/subscriptions/"+second+"/binding", {"profile":"personal"})
+        task = self.add_source(new=True)
+        with patch.object(self.store, "replace", side_effect=OSError("private-key")):
+            self.run_job(task, state="failed")
+        data = self.call("GET", "/tasks/receipts/"+task["receipt"])
+        self.assertEqual(data["error"], "publish_failed")
+        self.assertFalse(data["can_undo"])
+        self.assertEqual(len(self.call("GET", "/profiles")), 1)
+        self.assertEqual({s["pid"] for s in self.call("GET", "/subscriptions")}, {"personal"})
+        self.assertEqual(self.download(), self.original)
+
+    def test_successful_return_without_publication_is_not_a_receipt(self):
+        from unittest.mock import patch
+        task = self.add_source(new=True)
+        with patch.object(self.store, "replace", return_value=None):
+            self.run_job(task, state="failed")
+        receipt = self.call("GET", "/tasks/receipts/" + task["receipt"])
+        self.assertEqual(receipt["admission"], "not_activated")
+        self.assertEqual(receipt["diagnostic"]["code"], "publish_failed")
+        self.assertNotIn("delivery_sha256", receipt)
+        self.assertEqual(self.call("GET", "/profiles/personal")["sources"], ["nice"])
+        self.assertEqual(self.download(), self.original)
 
     def test_detach_keeps_library_and_rolls_back_on_conflict(self):
         extra = dict(id="extra",name="Extra",url="https://example.org/extra")
@@ -659,6 +937,11 @@ class Migration(unittest.TestCase):
                 pass
 
             def do_GET(self):
+                if self.path == "/mixed":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"proxies": FEEDS["mixed"]}).encode())
+                    return
                 self.send_response(204 if self.path == "/204" else 200)
                 if self.path == "/source":
                     self.send_header("Subscription-Userinfo", "upload=10; download=90; total=100; expire=1700000000")
@@ -751,6 +1034,37 @@ end.enable
         self.assertEqual(current["proxy-groups"][1]["proxies"], [current["proxies"][0]["name"]])
         self.assertNotIn("external-controller", current)
 
+        # A second feed with invalid entries must not poison the existing
+        # subscription. The engine checks the remaining configuration as a
+        # whole and measures only the two survivors.
+        self.call("PUT", "/sources/mixed", dict(id="mixed", name="mixed", url="https://example.invalid/feed"))
+        with self.store.transaction() as db:
+            db.execute("UPDATE sources SET secret=? WHERE id='mixed'", (self.store.cipher.encrypt((url + "/mixed").encode()),))
+        if os.environ.get("VIAWISP_TEST_INSTALL"):
+            task = self.installed_admission(local_probe)
+        else:
+            _, plan = self.task_plan("source.add", self.id, dict(source_id="mixed"))
+            task = self.call("POST", "/tasks/execute", plan)
+            with patch("worker.subprocess.Popen", local_probe):
+                self.assertTrue(run_once(self.store))
+        receipt = self.call("GET", "/tasks/receipts/" + task["receipt"])
+        self.assertEqual(receipt["state"], "done", receipt)
+        self.assertEqual(receipt["isolated"], 2)
+        source = receipt["source"]
+        self.assertEqual([source[k] for k in ("received", "malformed", "candidates", "excluded", "duplicates",
+                                              "unique", "isolated", "tested", "unreachable", "filtered", "passed")],
+                         [6, 1, 5, 1, 1, 3, 2, 1, 0, 0, 1])
+        self.assertEqual(sum(source["isolation_reasons"].values()), 2)
+        result = self.call("GET", "/jobs/" + receipt["job"])["result"]
+        self.assertEqual((result["candidates"], result["passed"]), (4, 2))
+        self.assertEqual([(s["isolated"], s["passed"]) for s in result["sources"]], [(0, 1), (2, 1)])
+        published = self.download()
+        self.assertIn("JP Tokyo", published)
+        self.assertIn("JP Osaka", published)
+        measured = self.call("GET", "/profiles/personal/metrics")
+        self.assertEqual(len(measured["nodes"]), 2)
+        self.assertNotIn("private-", published + json.dumps([receipt, measured, result]))
+
         # Publish the preset through the same worker and Mihomo validator.
         self.call("PUT", "/profiles/personal", dict(spec, groups="basic", ai_monitor=True))
         job = self.call("POST", self.link + "/refresh")
@@ -794,6 +1108,55 @@ end.enable
         self.assertEqual(published[1]["proxies"], published[2]["proxies"])
         self.assertEqual(published[3]["proxies"], ["REJECT"])
         self.assertNotIn("strategy", published[1])
+
+    def installed_admission(self, local_probe):
+        """Run the real npm package against this temporary database only."""
+        import socket
+        import time
+        from unittest.mock import patch
+        import uvicorn
+        from web import application
+
+        package = Path(os.environ["VIAWISP_TEST_INSTALL"])
+        self.assertEqual(package, Path("/opt/installed"))
+        admin = secrets.token_urlsafe(32)
+        with socket.socket() as sock, patch.dict(os.environ, PILOT_SUBSCRIPTION_ADMIN_KEY=admin):
+            sock.bind(("127.0.0.1", 0))
+            server = uvicorn.Server(uvicorn.Config(application(self.store), log_level="error", access_log=False))
+            thread = Thread(target=server.run, kwargs=dict(sockets=[sock]), daemon=True)
+            thread.start()
+            try:
+                for _ in range(100):
+                    if server.started:
+                        break
+                    time.sleep(.05)
+                self.assertTrue(server.started)
+                settings = self.path / ".config/viawisp"
+                settings.mkdir(parents=True)
+                origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
+                (settings / "subscription-server.json").write_text(json.dumps(dict(url=origin, key=admin)))
+                env = dict(PATH=os.environ["PATH"], HOME=str(self.path), LANG="C.UTF-8")
+                subprocess.run([package / "bin/viawisp.rb", "auth", "migrate"], env=env, cwd=package,
+                               check=True, stdout=subprocess.DEVNULL, timeout=15)
+                with subprocess.Popen(["node", "admission-installed.mjs", self.id], env=env, cwd=package,
+                                      stdout=subprocess.PIPE) as client:
+                    try:
+                        for _ in range(300):
+                            if client.poll() is not None:
+                                break
+                            with patch("worker.subprocess.Popen", local_probe):
+                                if run_once(self.store):
+                                    break
+                            time.sleep(.1)
+                        output = client.communicate(timeout=60)[0]
+                        self.assertEqual(client.returncode, 0)
+                        return json.loads(output)
+                    finally:
+                        if client.poll() is None:
+                            client.kill()
+            finally:
+                server.should_exit = True
+                thread.join(5)
 
     def test_v1_client_compatibility(self):
         config = self.path / "subscription-server.json"

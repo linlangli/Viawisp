@@ -3,14 +3,16 @@ import hashlib
 import hmac
 import json
 import secrets
+import admissions
 import time
 from threading import Lock
 from typing import Literal
 from fastapi import HTTPException
 from pydantic import Field, StrictBool
+from build_diagnostics import failure_result
 from control import Model, Id, Profile, Source, Edit, Publication, Binding, Rollback, one, enqueue, basic_groups
 
-SCHEMA = """
+SCHEMA = admissions.SCHEMA + """
 CREATE TABLE IF NOT EXISTS task_receipts(
  id TEXT PRIMARY KEY,created INTEGER,action TEXT,job TEXT,undo BLOB);
 """
@@ -170,7 +172,7 @@ def prepare(store, db, change, imports, now, *, preview_only=False):
             check(fields and "id" not in fields)
             if action == "monitor.patch":
                 check(fields.keys() <= {"ai_monitor", "auto_monitor", "auto_monitor_ms"})
-            # Bind the import, fork (if shared), refresh and inverse to one approval.
+            # One approval covers staging, testing, activation and publication.
             addition = None
             if action == "policy.apply":
                 from presets import compile_groups
@@ -199,6 +201,7 @@ def prepare(store, db, change, imports, now, *, preview_only=False):
                     else:
                         check(fields.keys() == {"source_id"} and source_id in sources, "unknown_source")
                     members.append(source_id)
+                    view["preflight"] = True
                 view.update(source_id=source_id, source_name=addition.name if addition else sources[source_id][0],
                             importing=bool(addition))
                 fields = dict(sources=members)
@@ -234,6 +237,10 @@ def prepare(store, db, change, imports, now, *, preview_only=False):
             def perform(api):
                 if addition:
                     api["source"](addition.id, addition)
+                if action == "source.add":
+                    queued = enqueue(db, "source_add", pid, sid)
+                    admissions.stage(db, queued["job"], sid, pid, source_id, profile.id)
+                    return queued
                 next_due = due if old and old["interval_hours"] == profile.interval_hours else now + profile.interval_hours * 3600
                 db.execute("""INSERT INTO profiles VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET
                               spec=excluded.spec,due=excluded.due""", (profile.id, json.dumps(spec), next_due))
@@ -317,8 +324,14 @@ def verify(db, change, view, after, result):
         valid = target not in sources
     elif action == "profile.remove":
         valid = target not in profiles
-    elif action in ("policy.apply", "profile.create", "profile.patch", "monitor.patch", "source.add", "source.detach"):
-        if action in ("source.add", "source.detach"):
+    elif action == "source.add":
+        pid = view["before"]["id"]
+        staged = one(db, "SELECT source,target_pid FROM source_admissions WHERE job=?", result["job"])
+        valid = (staged["source"] == view["source_id"] and staged["source"] in sources
+                 and staged["target_pid"] == view["after"]["id"] and subs[target]["pid"] == pid
+                 and visible(profiles[pid]) == view["before"])
+    elif action in ("policy.apply", "profile.create", "profile.patch", "monitor.patch", "source.detach"):
+        if action == "source.detach":
             check(view["source_id"] in sources, "unverified")
         pid = view["after"]["id"]
         valid = visible(profiles[pid]) == view["after"] and (
@@ -417,6 +430,8 @@ def install(app, base, private, store, api):
             if inverse is not None:
                 record = dict(action=data.change.action, id=data.change.id, affected=view["affected"], guard=digest(after))
                 record.update(inverse)
+                if data.change.action == "source.add":
+                    record["guard"] = None  # Enabled only by successful publication.
                 inverse = store.cipher.encrypt(json.dumps(record).encode())
             job = result.get("job")
             db.execute("DELETE FROM task_receipts WHERE created<=?", (now - 86400,))
@@ -439,6 +454,7 @@ def install(app, base, private, store, api):
     @app.get(base + "/tasks/receipts/{identifier}", dependencies=private)
     def receipt(identifier: Id):
         with store.transaction(False) as db:
+            db.execute("BEGIN")
             r = one(db, "SELECT * FROM task_receipts WHERE id=?", identifier)
             result = dict(receipt=identifier, action=r["action"], state="done",
                           can_undo=bool(r["undo"]) and r["created"] + 86400 > time.time())
@@ -446,7 +462,7 @@ def install(app, base, private, store, api):
                 saved = json.loads(store.cipher.decrypt(r["undo"]))
                 result["can_undo"] = saved["guard"] == digest(projection(db))
             if r["job"]:
-                job = one(db, "SELECT state,result FROM jobs WHERE id=?", r["job"])
+                job = one(db, "SELECT sid,state,result FROM jobs WHERE id=?", r["job"])
                 detail = json.loads(job["result"] or "{}")
                 result.update(job=r["job"], state=job["state"])
                 if job["state"] in ("queued", "running"):
@@ -454,8 +470,13 @@ def install(app, base, private, store, api):
                 if job["state"] == "done":
                     sid = detail.get("subscription")
                     result.update(subscription=sid, passed=detail.get("passed"))
+                    isolated = detail.get("isolated")
+                    if type(isolated) is int and isolated > 0:
+                        result["isolated"] = isolated
                     if not sid or not publication(db, sid):
                         result["state"] = "unverified"
                 elif job["state"] == "failed":
-                    result["error"] = detail.get("error")
+                    result.update(failure_result(detail))
+                if r["action"] == "source.add":
+                    admissions.receipt(db, result, job)
             return result

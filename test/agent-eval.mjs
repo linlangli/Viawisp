@@ -65,7 +65,7 @@ export function sandbox(key,home,writes,authorize=async()=>false,audit={},fixtur
   const run=async(cmd,{data})=>{
     const op=cmd.join(' ')
     const reply=result=>({structuredContent:{result}})
-    const health={api:2,task_protocol:1,source_workflows:1,policy_templates:key==='legacy'?0:1,router_metrics:1}
+    const health={api:2,task_protocol:1,source_workflows:1,source_preflight:1,policy_templates:key==='legacy'?0:1,router_metrics:1}
     const compilation=data?.body?.action==='policy.apply'?{validation:'offline_mihomo_groups',live_nodes_checked:false,
       bindings:key==='mismatch'?[]:data.body.values.groups.map(({name,preset})=>({name,preset}))}:undefined
     if(compilation){
@@ -103,6 +103,7 @@ export function sandbox(key,home,writes,authorize=async()=>false,audit={},fixtur
         audit.preview=structuredClone(data.body)
         const preview={id:data.body.id,action:data.body.action,after:data.body.values,compilation}
         if(['source.add','source.detach'].includes(data.body.action)){
+          if(data.body.action==='source.add')Object.assign(preview,{preflight:true,refresh:true})
           const {source_id}=data.body.values
           const sources=data.body.action==='source.add'?[...members,source_id]:members.filter(id=>id!==source_id)
           Object.assign(preview,{source_id,source_name:source_id==='extra'?'可追加':'原来源',before:{id:'profile',sources:members},after:{sources}})

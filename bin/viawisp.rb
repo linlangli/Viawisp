@@ -208,13 +208,20 @@ def run_pipeline(command, output, dry, backup_digest = nil)
   raise '尚未添加订阅' if subscriptions.empty? && (profile_id != PilotSavedProfiles::DEFAULT_PROFILE || !File.file?(sync_path))
   inputs = preview_inputs if dry && @menu_run
   puts "正在读取订阅…" if @menu_run
+  build_stage('inputs_failed')
   candidates = synced_nodes(subscriptions)
   puts "去重后 #{candidates.length} 个候选节点，开始检测"
-  nodes, ai_names, reputation = healthy_nodes(candidates)
+  server_publish = command == 'publish' && !@policy.nil?
+  nodes, ai_names, reputation = healthy_nodes(candidates, isolate: server_publish)
+  build_stage('render_failed')
   puts "通过检测 #{nodes.length} 个节点"
   run = @menu_run || @cli_run
   if run
     run.merge!('candidates' => candidates.size, 'passed' => nodes.size, 'ai' => ai_names.size)
+    record_source_counts(nodes, 'passed') if server_publish
+    if server_publish && admission_source && admission_source['passed'].zero?
+      reject_admission(admission_source['filtered'].positive? ? 'source_filtered' : 'source_unreachable')
+    end
     run['details'] ||= []
   end
   puts '所有候选均不可用，本次配置不包含订阅节点。' if nodes.empty?
@@ -247,7 +254,10 @@ def run_pipeline(command, output, dry, backup_digest = nil)
     config = client_config
   end
   if command == 'publish'
-    raise '没有可用节点，已保留服务器上的配置。' if config.fetch('proxies', []).empty?
+    if config.fetch('proxies', []).empty?
+      build_stage(*(@missing_source || [candidates.empty? ? 'no_candidates' : 'no_usable_nodes']))
+      raise '没有可用节点，已保留服务器上的配置。'
+    end
     config = published_profile(config)
   end
   data = YAML.dump(config)
@@ -255,6 +265,7 @@ def run_pipeline(command, output, dry, backup_digest = nil)
   begin
     write_private(candidate, data)
     puts "正在校验配置…" if @menu_run
+    build_stage('profile_invalid')
     validate(candidate)
     return data if command == 'publish'
 
@@ -373,6 +384,7 @@ end
 begin
   if command == 'engine'
     @policy = JSON.parse(STDIN.read)
+    @build_diagnostic = {'code' => 'policy_invalid'} unless @policy['validate_only'] || @policy['monitor_node']
     if @policy['monitor_node']
       name = @policy.fetch('monitor_node')
       delay = with_probe_kernel(@policy.fetch('monitor_proxies'), []) do |port, _|
@@ -422,7 +434,11 @@ begin
           write_private(File.join(STATE, 'measurements.json'), JSON.generate(@observations))
         end
       end
-      raise '来源缺失' if @cli_run.fetch('sources').any? { |source| source['state'] == 'missing' }
+      if @cli_run.fetch('sources').any? { |source| source['state'] == 'missing' }
+        build_stage(*(@missing_source || ['source_unavailable']))
+        raise '来源缺失'
+      end
+      build_stage('output_failed')
       write_private(File.join(STATE, 'result.yaml'), data)
       preferred = @cli_run.fetch('details').find { |n| n['ai_status'].to_s.include?('首选') }
       summary = @cli_run.reject { |key, _| key == 'details' }
@@ -471,7 +487,18 @@ begin
     end
   end
 rescue => e
-  if %w[setup uninstall].include?(command) && STDOUT.tty? && !options[:json]
+  if command == 'engine'
+    begin
+      write_private(File.join(STATE, 'build-error.json'), JSON.generate(@build_diagnostic)) if @build_diagnostic
+      if @build_diagnostic && @cli_run && @cli_run['sources']
+        rows = @cli_run['sources'].map { |row| row.reject { |k, _| k == 'name' } }
+        write_private(File.join(STATE, 'source-report.json'), JSON.generate(rows))
+      end
+    rescue StandardError
+      # Failure to record a hint must not replace the original failure.
+    end
+    warn '订阅引擎执行失败'
+  elsif %w[setup uninstall].include?(command) && STDOUT.tty? && !options[:json]
     warn "  #{e.message}"
   elsif remote
     puts JSON.generate(error: e.instance_of?(RuntimeError) ? e.message : e.class.name)

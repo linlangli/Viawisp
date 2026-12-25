@@ -22,7 +22,7 @@ function fixture(t){
     switch(op){
       case 'auth status':return reply(state.auth)
       case 'capability catalog':return reply({capabilities:[],scenes:[]})
-      case 'doctor':return reply({api:2,task_protocol:1,source_workflows:1})
+      case 'doctor':return reply({api:2,task_protocol:1,source_workflows:1,source_preflight:1})
       case 'source list':return reply(state.sources)
       case 'profile list':return reply(state.profiles)
       case 'subscription list':return reply(state.subscriptions)

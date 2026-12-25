@@ -30,6 +30,7 @@
   "paused":["warning","订阅已暂停","确认订阅是否需要恢复。"],
   "unbound":["warning","订阅未关联策略","先核对现有策略与订阅绑定关系。"],
   "device_probe_failed":["warning","设备上次诊断失败","核对设备条件，不自动重试。"],
+  "build_failure":["warning","上次订阅刷新失败","按构建诊断核对原因，单独验证原链接，勿重复提交。"],
   "upgrade_required":["warning","服务缺少管理任务协议","先核对服务构建，升级需独立确认。"],
   "measurement_insufficient":["unknown","排名样本不足","检查成功样本数和连续采集时间。"],
   "measurement_paused":["unknown","当前测量已暂停","确认采集和订阅状态。"],

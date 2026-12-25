@@ -70,10 +70,11 @@ module ProbePipeline
     end
   end
 
-  def healthy_nodes(nodes)
+  def healthy_nodes(nodes, isolate: false)
     return [[], [], {}] if nodes.empty?
     groups = custom_groups
-    with_probe_kernel(nodes) do |port, listeners|
+    with_probe_kernel(nodes, isolate: isolate) do |port, listeners, validated|
+      nodes = validated
       scheduler = ProbeScheduler.new(capabilities, origin: @policy ? :server : :device)
       samples, chatgpt = initial_probes(scheduler, port, nodes, groups)
       api(port, :get, '/version')
@@ -88,6 +89,7 @@ module ProbePipeline
       results = NodeSelection.ai_rows(metrics)
       show_ai_probes(results, reputation)
       names, results, ranked = NodeSelection.select(metrics, results, reputation, @policy)
+      report_probes(metrics, names) if isolate
       ranked.each do |row|
         reputation.fetch(row[:name]).merge!(ai_score: format('%.2f', row[:score]), ai_status: row[:status])
       end

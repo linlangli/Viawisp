@@ -171,6 +171,8 @@ async function compilePlan(ctx,params,guard,readOnly,editable){
 // A generic "add an airport" must never infer an existing source. New secrets
 // enter through import-source only. Names and handles stay out of continuations.
 async function appendSource(ctx,{id,addition,source_name,handle}){
+  if(['queued','running'].includes(ctx.item.source_admission))
+    return ctx.block('job_pending','该订阅已有机场预检任务，先按原回执查询，勿再次导入。')
   const current=await profileFor(ctx)
   if(!current.profile)return current
   const members=current.profile.sources
@@ -313,8 +315,10 @@ export async function businessFlow(ctx,input){
     skipped.push(...remaining.splice(0).map(stepName))
   const merged=step.startsWith('source.')&&!!result.apply&&result.data.preview.refresh===true&&stepName(remaining[0])==='subscription.refresh'
   if(merged)remaining.shift()
+  const includedDownload=step==='source.add'&&!!result.apply&&remaining.length===1&&stepName(remaining[0])==='subscription.verify'
+  if(includedDownload)remaining.shift()
   if(remaining[0]?.when==='success')remaining[0]=remaining[0].step
-  result.data={...result.data,sequence:{step,remaining,merged,subscription:id,skipped,
+  result.data={...result.data,sequence:{step,remaining,merged,subscription:id,skipped,...(includedDownload&&{includedDownload}),
     ...(condition&&{condition}),...(forbid&&{forbid})}}
   if(!result.apply&&result.status!=='succeeded')return result
   if(remaining.length){
@@ -323,6 +327,7 @@ export async function businessFlow(ctx,input){
     else result.next={tool:'viawisp_plan',arguments:follow}
   }
   if(merged)result.message+=' 来源变更会自动重发，已合并随后的刷新。'
+  if(includedDownload)result.message+=' 已合并原链接下载验收。'
   if(result.apply)result.message+=' 本次仅授权当前步骤。'
   return result
 }

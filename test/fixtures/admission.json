@@ -1,0 +1,16 @@
+{
+  "existing": [{"name":"first","type":"direct"}],
+  "duplicates": [{"name":"private-copy","type":"direct"},{"name":"private-copy2","type":"direct"}],
+  "excluded": [{"name":"private-ignore","type":"direct","udp":true}],
+  "empty": [],
+  "unsupported": [{"name":"private-invalid","type":"fixture-protocol"}],
+  "malformed": [null,{},{"type":"vmess"}],
+  "mixed": [
+    {"name":"private-obfs","type":"hysteria2","obfs":"salamander","server":"127.0.0.1","port":1,"password":"private-value"},
+    {"name":"JP Osaka","type":"direct","udp":true},
+    {"name":"private-missing","type":"vmess","password":"private-value"},
+    {"name":"private-duplicate","type":"direct"},
+    {"name":"剩余流量","type":"direct"},
+    {"no":"name"}
+  ]
+}

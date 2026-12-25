@@ -13,6 +13,8 @@ import { endpoint } from './onboarding.mjs'
 import { bundle } from './servers.mjs'
 import {templateErrors,templateGroups} from './templates.mjs'
 import {verifyDownload} from './workflow-checks.mjs'
+import {buildFailure,failedPublication} from './build-diagnostics.mjs'
+import {acceptSource} from './source-admission.mjs'
 import { ssh } from './ssh.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -84,7 +86,7 @@ function binaryDigest(arch) {
 function fingerprints() {
   const agent=packagedFiles(join(root,'agent'),/\.(mjs|sh|rb|py)$/).map(f=>'agent/'+f)
   const local=['bin/viawisp','bin/viawisp.rb','lib/remote.rb','lib/subscription_check.rb','lib/device_probe.rb','lib/client_auth.rb',
-    'router/catalog.json','router/viawisp.init','server/compose/manage.py','server/presets.json','server/diagnosis.json']
+    'router/catalog.json','router/viawisp.init','server/compose/manage.py','server/presets.json','server/diagnosis.json','server/build_diagnostics.json']
   return {
     version:JSON.parse(readFileSync(join(root,'package.json'))).version,
     mcp:fingerprint(root,[...agent,...local]),
@@ -111,8 +113,20 @@ const done = (data,message='已读取当前状态。') => ({status:'done',outcom
 const receiptResult = (r,task={action:'receipt',id:r.receipt}) => {
   if (['queued','running'].includes(r.state)) return {
     status:'input',outcome:'pending',data:r,
-    next:{kind:'ask',message:'任务已提交，稍后用回执查询。尚未确认发布成功，勿重复执行。',
+    next:{kind:'ask',message:r.admission==='pending'?'机场预检中，未切换绑定。按原回执跟踪，勿重复导入。':'任务已提交，稍后用回执查询。尚未确认发布成功，勿重复执行。',
       tool:'viawisp_status',arguments:{task}}}
+  if (r.state==='failed'){
+    const data=failedPublication(r)
+    const prefix=data.admission==='not_activated'?'机场未激活，未替换原订阅。核对后可从机场库重新选择。':'发布失败，'
+    return stop('publication_unverified',prefix+data.diagnostic.message+'。'+data.diagnostic.advice+' 不要重复提交。',data)
+  }
+  if(r.action==='source.add'){
+    if(r.state==='cancelled')return stop('publication_unverified','机场预检已取消，本次没有切换绑定。',r)
+    if(!r.download_verified)return stop('unverified',r.admission==='published'?
+      '机场已发布，当前下载内容尚未核验。请按原回执复查，不重复导入。':
+      '未核实当前绑定、机场贡献或发布版本。请按原回执复查，勿重复执行。',r)
+    return done(r,'新增机场通过 '+r.source.passed+' 个节点，已验证当前发布版本和下载内容。请在客户端刷新原订阅。')
+  }
   if (r.state!=='done') return stop('publication_unverified','发布失败或无法核验。检查上次版本，支持撤销时先用 recover 预览。',r)
   return done(r,r.job?'发布任务已完成且订阅仍可读取，客户端需刷新。':'已核验变更回执。')
 }
@@ -126,7 +140,7 @@ export const impact = {
   'subscription.edit':'改名或暂停、恢复会影响该链接的使用者。',
   'source.import':'保存或替换来源，关联策略下次检测时使用。',
   'policy.apply':'按模板更新指定分组并重新发布原订阅。离线验证分组结构，实际成员取决于发布时的检测。',
-  'source.add':'仅向当前订阅追加来源，保留其他来源并重新发布。新导入与策略修改同时保存。',
+  'source.add':'新机场先加密存入机场库。仅预检通过且贡献可用节点时，才切换当前订阅的绑定并发布，随后核对原链接下载。失败不切换，保留机场库记录。',
   'source.detach':'仅从当前订阅移除来源并重新发布，保留来源库和其他订阅。',
   'source.remove':'移除未引用的来源。',
   'profile.create':'保存新策略，不创建订阅。',
@@ -156,6 +170,10 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       const reply=await run(command.split(' '),data?{data}:{},signal)
       const value=reply.structuredContent?.result
       if(command.startsWith('job status ') && ['failed','cancelled'].includes(value?.state)) return value
+      // A failed publication has a valid receipt with an error code. The CLI
+      // flags error-bearing responses; a transport error has no matching ID.
+      if(value?.state==='failed'&&handle.safeParse(value.receipt).success&&
+        (command==='server receipt '+value.receipt||command==='server task_execute'&&value.receipt===data?.body?.ticket?.split('.')[1]))return value
       if (reply.isError || (value?.error && !value?.receipt) || value==null) {
         const code=String(value?.error).match(/HTTP \d+ \(([a-z_]+)\)/)?.[1]
         throw Error(code || 'unavailable')
@@ -193,11 +211,12 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
           try {
             const health=await invoke('doctor')
             data.server={version:health.server_version??null,api:health.api,task_protocol:health.task_protocol??null,
-              policy_templates:health.policy_templates===1,source_workflows:health.source_workflows===1,remote_clients:health.remote_clients===1,pending:health.pending,
+              policy_templates:health.policy_templates===1,source_workflows:health.source_workflows===1,
+              source_preflight:health.source_preflight===1,remote_clients:health.remote_clients===1,pending:health.pending,
               digest:!health.server_digest?'unknown':health.server_digest===current.server?'matched':'different'}
             data.components.server={version:data.server.version,state:data.server.digest,
               running:health.server_digest?.slice(0,12),target:current.server.slice(0,12),
-              missing:['task_protocol','router_diagnostics','router_download','extension_catalog'].filter(k=>health[k]!==1)}
+              missing:['task_protocol','router_diagnostics','router_download','extension_catalog','source_preflight'].filter(k=>health[k]!==1)}
             data.server_check=health.task_protocol===1?'compatible':'upgrade_required'
             data.subscriptions=(await invoke('subscription list')).map(summary)
             const routers=await inventory(health,auth.url)
@@ -236,6 +255,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         if(data.subscription && !data.subscription.pid) issues.push('unbound')
         if(data.subscription?.summary?.passed===0 || data.server?.passed===0) issues.push('no_available_nodes')
         if(data.subscription?.summary?.sources?.some(s=>s.state!=='online')) issues.push('source_degraded')
+        if(data.subscription?.last_build_failure)issues.push('build_failure')
         if(data.local?.last?.failed_at) issues.push('device_probe_failed')
         if(data.router) {
           const {state,link,applied,mode}=data.router
@@ -295,12 +315,21 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       if(!connected) return stop('admin_required','请先复用已有 v2 管理员连接，勿重复部署。')
       if(area==='server' && (task.ssh||task.domain)) return stop('invalid_target','请同时提供主机和域名。')
       const track=async receipt=>{
-        let r=await invoke('server receipt '+receipt)
+        const read=async()=>{
+          const r=await invoke('server receipt '+receipt)
+          if(r.receipt!==receipt||action==='source.add'&&
+            (r.action!==action||r.subscription!==task.id||r.source_id!==task.values.source_id))throw Error('unverified')
+          return r
+        }
+        let r=await read()
         for(let i=0;i<2 && ['queued','running'].includes(r.state);i++){
           await delay(600,undefined,{signal})
-          r=await invoke('server receipt '+receipt)
+          r=await read()
         }
-        if(r.receipt!==receipt) throw Error('unverified')
+        if(r.action==='source.add'&&r.state!=='failed'){
+          if(r.state==='done')await notify?.('正在核对机场贡献、发布版本和原订阅链接下载…',undefined,'verify')
+          r=await acceptSource(r,{read,run,origin:auth.url,signal})
+        }
         return receiptResult(r)
       }
       if(action==='receipt') return await track(task.id)
@@ -328,6 +357,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       if(action==='profile') return done({profiles:(await invoke('profile list')).filter(r=>!task.id||r.id===task.id).map(safeProfile)})
       if (['source.add','source.detach'].includes(action) && health.source_workflows!==1)
         return stop('upgrade_required','服务端尚不支持原子变更来源，请预览升级，不要拆分执行。')
+      if(action==='source.add'&&health.source_preflight!==1)
+        return stop('upgrade_required','服务端缺少机场预检和发布验收，请单独预览升级。未导入或修改绑定。')
       if(area==='policy'&&health.policy_templates!==1)
         return stop('upgrade_required','服务未提供模板编译，请先单独预览服务升级。')
       const subscriptionTarget=['policy.compile','policy.apply','source.add','source.detach','profile.patch','monitor.patch','monitor','history','device','network','subscription'].includes(action)
@@ -343,6 +374,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             next:{kind:'ask',field:'id',choices:(matches.length?matches:list).map(summary),message:'请指定唯一的订阅 ID。'}}
         entry=matches[0]
         if(!executing) {task.id=entry.id; delete task.subscription_name}
+        if(['source.add','subscription.refresh'].includes(action)&&['queued','running'].includes(entry.source_admission))
+          return stop('job_pending','已有机场预检任务，请先查询原回执，不重复导入或刷新。')
         if(action==='subscription.verify'){
           if(entry.paused)return stop('paused','订阅已暂停，跳过下载。')
           const report=await verifyDownload(run,auth.url,entry.id,signal,mode==='workflow')
@@ -361,7 +394,11 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             return done({preview},'模板分组已用离线样本通过 Mihomo 配置检查，未保存、发布或测试真实节点。')
           }
         }
-        if(action==='subscription') return report({subscription:entry})
+        if(action==='subscription'){
+          const subscription={...entry}
+          if(entry.last_build_failure)subscription.last_build_failure=buildFailure(entry.last_build_failure)
+          return report({subscription})
+        }
         if(action==='history') return done({versions:await invoke('history list '+entry.id)})
         if(action==='monitor') return report({subscription:summary(entry),profile:entry.pid?safeProfile(await invoke('profile get '+entry.pid)):null,
           ai:entry.ai_monitor,auto:entry.auto_monitor})
@@ -436,6 +473,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       }
       const plan=await invoke('server task_plan',{origin:auth.url,body:task})
       if(plan.preview?.action!==action || plan.preview?.id!==task.id ||
+        action==='source.add'&&(plan.preview.preflight!==true||plan.preview.source_id!==task.values.source_id||plan.preview.refresh!==true)||
         action==='policy.apply'&&!verifiedCompilation(plan.preview,task) ||
         !/^[0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}$/.test(plan.ticket) ||
         !Number.isSafeInteger(plan.expires) || Number(plan.ticket.split('.')[0])!==plan.expires)

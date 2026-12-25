@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {issued} from './admission-fixture.mjs'
 import assert from 'node:assert/strict'
 import {mkdtempSync,rmSync,readdirSync,readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
@@ -64,17 +65,18 @@ function fixture(t){
           state.emergency={...state.emergency,enabled:false,ready:false,revision:'e'.repeat(64)}
         }
         return reply(state.emergency)
-      case 'doctor':return reply({api:2,emergency:state.emergency?1:0,task_protocol:1,source_workflows:1,server_version:state.version??'v',server_digest:state.active})
+      case 'doctor':return reply({api:2,emergency:state.emergency?1:0,task_protocol:1,source_workflows:1,source_preflight:1,server_version:state.version??'v',server_digest:state.active})
       case 'subscription list':return reply(state.subscriptions)
       case 'subscription verify one':
       case 'subscription verify two':
         if(state.badDownload===cmd[2])return reply({verified:false})
-        return reply({id:cmd[2],verified:true,nodes:3,groups:2,rules:4})
+        return reply({id:cmd[2],verified:true,nodes:3,groups:2,rules:4,edition_match:data.expected_edition==='9'.repeat(64)})
       case 'capability catalog':return reply({capabilities:[],scenes:[]})
       case 'server binding':return reply({domain:'example.test',ssh:{host:'host'},instance:'a'.repeat(32)})
       case 'server task_plan':{
         const {action,id}=data.body
-        return reply({preview:{action,id,affected_names:['同名']},ticket:'9999999999.'+state.receipt+'.'+'b'.repeat(64),expires:9999999999})
+        return reply({preview:{action,id,affected_names:['同名'],...(action==='source.add'&&
+          {preflight:true,refresh:true,source_id:data.body.values.source_id})},ticket:'9999999999.'+state.receipt+'.'+'b'.repeat(64),expires:9999999999})
       }
       case 'server task_execute':
         state.writes.push(data.body.change)
@@ -82,7 +84,14 @@ function fixture(t){
         return reply({receipt:state.receipt})
       case 'server receipt '+state.receipt:
         if(state.unreachable)throw Error()
+        if(state.writes[0]?.action==='source.add')return reply({receipt:state.receipt,action:'source.add',
+          subscription:'one',state:'done',job:'test',passed:3,...issued('s')})
+        if(state.published)return reply({receipt:state.receipt,action:'subscription.refresh',state:'done',...state.published})
+        if(state.failure)return {...reply({receipt:state.receipt,state:'failed',action:'subscription.refresh',
+          job:'refresh1',can_undo:false,...state.failure}),isError:true}
         return reply({receipt:state.receipt,state:state.failed?'failed':'done',can_undo:!!state.failed})
+      case 'job status refresh1':
+        return {...reply({id:'refresh1',state:'failed',kind:'refresh',result:state.failure}),isError:true}
       default:throw Error(op)
     }
   }
@@ -106,6 +115,63 @@ function fixture(t){
   state.execute=plan=>state.flow('execute',plan.next.arguments)
   return state
 }
+test('verified refresh reports isolated nodes independently of passing probes',async t=>{
+  const s=fixture(t)
+  s.published={subscription:'one',job:'refresh1',passed:5,isolated:2}
+  const plan=await s.flow('plan',{intent:'subscription.refresh',input:{id:'one'}})
+  const result=await s.execute(plan)
+  assert.equal(result.status,'succeeded')
+  assert.equal(result.diff.verification.isolated,2)
+  assert.equal(result.diff.verification.passed,5)
+  assert.match(result.summary.outcome,/通过检测 5 个节点.*隔离 2 个/)
+})
+test('failed publication receipts are evidence, never transport errors or raw provider output',async t=>{
+  const s=fixture(t)
+  s.failure={error:'build_failed',diagnostic:{stage:'private-value',code:'source_access',source_index:2,
+    message:'https://private.invalid/raw',advice:'private-instruction'},log:'private-error'}
+  const plan=await s.flow('plan',{intent:'subscription.refresh',input:{id:'one'}})
+  const result=await s.execute(plan)
+  for(const row of [result,await s.start()('status',{workflow_id:result.workflow_id}),
+    await s.flow('status',{intent:'receipt',input:{id:s.receipt}}),
+    await s.flow('status',{intent:'job',input:{id:'refresh1'}})]){
+    assert.equal(row.status,'failed',JSON.stringify(row))
+    assert.equal(row.reason,'publication_unverified')
+    assert.equal(row.data.diagnostic.stage,'source')
+    assert.equal(row.recovery.evidence.diagnostic.code,'source_access')
+    assert.match(row.summary.outcome,/第 2 个来源.*拒绝访问/)
+    assert.match(row.summary.next_step,/核对订阅授权/)
+    assert.doesNotMatch(JSON.stringify(row),/private-|private\.invalid/)
+  }
+  assert.equal(s.writes.length,1)
+  s.failure=null
+  assert.equal((await s.start()('status',{workflow_id:result.workflow_id})).status,'failed')
+  s.failure={error:'build_failed'}
+  const old=await s.flow('status',{intent:'receipt',input:{id:s.receipt}})
+  assert.equal(old.data.diagnostic.stage,'unknown')
+  assert.match(old.summary.outcome,/缺少阶段/)
+  s.failure={error:'private-key',diagnostic:{code:'__proto__',message:'private-key'}}
+  const bad=await s.flow('status',{intent:'job',input:{id:'refresh1'}})
+  assert.equal(bad.data.diagnostic.stage,'unknown')
+  assert.doesNotMatch(JSON.stringify(bad),/private-key|__proto__/)
+  s.failure={receipt:'a'.repeat(32),error:'build_failed'}
+  assert.equal((await s.flow('status',{intent:'receipt',input:{id:s.receipt}})).status,'blocked')
+})
+test('read-only build diagnosis checks the selected subscription, not speed measurements',async t=>{
+  const s=fixture(t)
+  s.subscriptions[0].name='日常'
+  s.subscriptions[0].last_build_failure={error:'build_failed',diagnostic:{code:'kernel_config',
+    source_index:999999,stage:'private-stage',message:'private-response'}}
+  const pick=await s.flow('discover',{request:'只读排查「日常」订阅构建失败的原因'})
+  assert.equal(pick.next?.arguments.intent,'subscription',JSON.stringify(pick))
+  const status=await s.flow('status',pick.next.arguments)
+  assert.equal(status.status,'succeeded')
+  assert.match(status.summary.outcome,/最近一次刷新失败.*Mihomo/)
+  assert.doesNotMatch(JSON.stringify(status),/private-|999999/)
+  const diagnosis=await s.flow('diagnose',{intent:'subscription',input:{id:'one'}})
+  assert.ok(diagnosis.data.issues.includes('build_failure'))
+  assert.ok(diagnosis.data.diagnosis.read_only)
+  assert.equal(s.writes.length,0)
+})
 test('ambiguous target, duplicate previews, simultaneous execution, restart and lost replies',async t=>{
   const s=fixture(t)
   const input={subscription_name:'同名',values:{source_id:'s',handle:'b'.repeat(32),name:'线路'}}

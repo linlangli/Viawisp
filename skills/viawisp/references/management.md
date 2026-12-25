@@ -47,9 +47,10 @@
 | 追加库中已有来源 | 同上，values 只传 source_id。source.detach 只解绑该来源，source.remove 只删除库中未引用来源 |
 | 修改策略 | viawisp_plan `{"intent":"profile.patch","input":{"subscription_name":"日常","values":{"ranking":{"countries":["JP"]}}}}` |
 | 检查最近配置任务 | viawisp_status `{"intent":"receipts"}`，按 receipt 字段用 `{"intent":"receipt","input":{"id":"回执编号"}}` 回读 |
+| 检查订阅构建失败 | viawisp_status `{"intent":"subscription","input":{"subscription_name":"日常"}}`，区分 last_build_failure 与当前发布的 summary。指定任务查 job 或 receipt，按 diagnostic 报告原因，不复述未知错误文本 |
 | 预览撤销配置 | viawisp_recover `{"intent":"undo","input":{"id":"回执编号"}}` |
 
-多步任务每一步独立预览。首次配对使用 server.pair，只有用户可运行配对命令。只在确认是全新主机时安装依赖，外部反代新增独立站点使用 server.site。涉及签发证书先说明并确认订户协议。连接失败不触发部署。原订阅和其他订阅共用策略时，修改可能引起复制及重绑，说明软路由登记和测量历史会被清除。私密来源的导入与追加、策略保存、发布入队在同一事务，发布结果需另外核验。旧服务不支持时先单独预览升级。不要拆成兼容写操作。
+多步任务每一步独立预览。首次配对使用 server.pair，只有用户可运行配对命令。只在确认是全新主机时安装依赖，外部反代新增独立站点使用 server.site。涉及签发证书先说明并确认订户协议。连接失败不触发部署。原订阅和其他订阅共用策略时，修改可能引起复制及重绑，说明软路由登记和测量历史会被清除。source.add 在一次授权内分阶段执行。新机场先加密入库并排队。仅在预检和现有筛选通过后，服务端才同时提交绑定和发布内容。MCP 自动下载验收。旧服务不支持时先单独预览升级。不要拆成兼容写操作。
 
 ### 自动补全与新建订阅
 
@@ -107,7 +108,7 @@
 
 ## 常见任务
 
-- **私密导入**　先让用户本人在可信本机执行 `viawisp import-source`，核对目标后粘贴原始 HTTPS 链接。不要代跑或读取输入。只接收返回的 32 位导入编号。编号在服务进程中有效 10 分钟，成功使用一次后失效。预览 `{"goal":"manage","task":{"action":"source.import","id":"primary","values":{"name":"主线路","handle":"用户返回的编号"}}}`。同 ID 会替换来源，检查 profiles 和 affected。添加来源后单独预览 profile.patch 的完整 sources 列表。移除仅限未使用来源，用 source.remove 和来源 id。
+- **私密导入**　先让用户本人在可信本机执行 `viawisp import-source`，核对目标后粘贴原始 HTTPS 链接。不要代跑或读取输入。只接收返回的 32 位导入编号。编号在服务进程中有效 10 分钟，成功使用一次后失效。预览 `{"goal":"manage","task":{"action":"source.import","id":"primary","values":{"name":"主线路","handle":"用户返回的编号"}}}`。同 ID 会替换来源，检查 profiles 和 affected。给现有订阅追加机场用 source.add，禁止绕过预检直接改 sources。移除仅限未使用来源，用 source.remove 和来源 id。
 - **新建策略**　profile.create 使用新策略 id，values 至少含 name 和 sources。默认基础模式。移除未使用策略用 profile.remove。创建固定链接用 subscription.create，id 是已保存策略 ID，values.name 按主文档取名。
 - **修改一条订阅**　例如 `{"goal":"manage","task":{"action":"profile.patch","subscription_name":"日常","values":{"ranking":{"countries":["JP"]}}}}`。也可用订阅 id。顶层字段按需替换，ranking 和 weights 支持部分更新，数组整体替换。未指定分组、来源和定时周期会保留。先核对目标，重名用 choices 中的 ID。共享策略会自动复制再重绑。此操作已安排发布，不要再次刷新。
 - **监控**　monitor.patch 使用订阅 id，values 只传 ai_monitor、auto_monitor、auto_monitor_ms 中需要修改的字段。自动切换监控仅适用于符合条件的 fallback 组。不能为了打开监控擅自改分组类型。
@@ -137,7 +138,7 @@
 | 逐步配置已有分组 | `viawisp_plan({"intent":"policy.wizard","input":{"id":"daily"}})` |
 | 新增优选分组 | `viawisp_plan({"intent":"policy.wizard","input":{"id":"daily","group":"办公","create":true,"preset":"privacy","regions":"keep"}})` |
 
-- steps 最多五步。升级或追加来源只放在首步，刷新和清理各限一次。追加和清理分开操作。data.sequence 标明当前步骤、剩余任务和是否合并刷新。每步完成按 next 原样传递目标和 anchor，不能自行换目标。running 只查原任务。停止或失败时之前完成的步骤保留，不批量回退。服务升级仍会验收全部订阅。
+- steps 最多五步。升级或追加来源只放在首步，刷新和清理各限一次。追加和清理分开操作。data.sequence 标明当前步骤、剩余任务和是否合并刷新。追加机场自带发布和下载验收，includedDownload 表示末尾的下载验证已合并。每步完成按 next 原样传递目标和 anchor，不能自行换目标。running 只查原任务。停止或失败时之前完成的步骤保留，不批量回退。服务升级仍会验收全部订阅。
 - source.cleanup 只把上次发布中拉取失败、无可用缓存且候选数为零的来源列作候选。无法对应来源或没有其他确认在线的来源时不解绑。存在多个候选时按 source_id 选择一个。解绑会重新发布，merged=true 表示已包含紧随的刷新。没有候选时跳过清理，仍按用户要求执行后续步骤。
 - 单组优先使用向导。只编译使用 viawisp_status 的 policy.compile，省略 groups。修改使用 viawisp_plan 的 policy.wizard。两者均按 group、preset、regions 逐步收集缺少的字段。basic 使用客户端自动测速，performance 使用现有综合优选，privacy 使用现有 AI 优选。regions 用 keep 保留，或传两位大写地区代码数组，影响此策略全部 AI 来源组。只读分支到离线编译为止，修改分支还会核对应用预览并要求授权。多个组同时调整优先使用批量向导，已有完整补丁时可继续用 groups 传给 policy.compile 和 policy.apply。
 - 例如只检查「日常」的 Ai 组并允许日本，传 `{"intent":"policy.compile","input":{"subscription_name":"日常","group":"Ai","preset":"privacy","regions":["JP"]}}`。禁止把模板名自动拼入 include。引用和域名列表省略时保持不变，空列表表示清空。引用只能指向真实分组、同批新增分组或 DIRECT、REJECT。出现 unknown_group_reference 时按编号选择保留整组原有引用或替换指定错误项，仍然使用原工具和原编号。自引用和循环引用会被拒绝。

@@ -115,6 +115,12 @@ export function reportResult({manifest,changes},result){
       return typeof v==='boolean'||Number.isSafeInteger(v)?[[k,v]]:[]
     }))
   if(Number.isSafeInteger(data.passed)&&phase==='verified')verification.passed=data.passed
+  if(action==='source.add'&&phase==='verified'&&data.download_verified===true){
+    verification.download_verified=true
+    verification.source_passed=data.source.passed
+    verification.download_nodes=data.download.nodes
+  }
+  if(Number.isSafeInteger(data.isolated)&&data.isolated>0&&phase==='verified')verification.isolated=data.isolated
   let recovery={available:false}
   if(backup&&action.startsWith('server.'))
     recovery={available:true,intent:'server.restore',input:{backup}}

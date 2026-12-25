@@ -28,7 +28,18 @@ export async function assessFailure(result,{manager,tool,signal}){
     if(reason==='publication_unverified'){
       check='publication'
       evidence.undo_available=data?.can_undo===true
+      if(data?.diagnostic)evidence.diagnostic=data.diagnostic
       advice=evidence.undo_available?'发布未通过，核对原版本后可单独预览撤销。':'先检查当前发布版本，避免重复提交。'
+      if(data?.admission==='not_activated')advice='本次未切换绑定。核对原因后可从机场库选择已有来源，勿重复导入。'
+      if(data?.diagnostic?.advice)advice=data.diagnostic.advice+advice
+    }else if(result.status==='recoverable'&&workflow_id&&data?.action==='source.add'&&data.state==='unverified'){
+      // The receipt check already tried the download. Never turn an unknown
+      // edition into a second fetch or a new mutation inside error handling.
+      check='publication'
+      evidence.download_verified=false
+      advice=data.admission==='published'?'已发布，下载校验未通过。按原编号复查，无需再次导入或刷新。':
+        '当前版本与原接入回执无法对应。先核对绑定和当前发布摘要，勿重复提交。'
+      if(tool==='execute')next=status({workflow_id})
     }else if(result.status==='recoverable'&&workflow_id){
       advice='保留原任务编号和备份，核实结果前不要重发。'
       if(tool==='execute'&&receipt){

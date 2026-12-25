@@ -4,10 +4,12 @@ import {digest} from './workflow-state.mjs'
 
 const download=z.object({verified:z.literal(true),id:z.string(),nodes:z.int().positive(),
   groups:z.int().nonnegative(),rules:z.int().nonnegative()})
-export async function verifyDownload(run,origin,id,signal,reportFailure=false){
+export async function verifyDownload(run,origin,id,signal,reportFailure=false,expectedEdition){
   try{
-    const reply=await run(['subscription','verify',id],{data:{origin,...(reportFailure&&{report_failure:true})}},signal)
+    const reply=await run(['subscription','verify',id],{data:{origin,...(reportFailure&&{report_failure:true}),
+      ...(expectedEdition&&{expected_edition:expectedEdition})}},signal)
     const result=reply.structuredContent.result
+    if(expectedEdition&&result?.edition_match!==true)return
     if(reportFailure&&!signal?.aborted&&!reply.isError&&result?.id===id&&result.verified===false&&result.reason==='invalid_content')
       return {verified:false,id}
     const value=download.parse(result)

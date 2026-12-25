@@ -16,8 +16,8 @@ COPY bin/viawisp.rb bin/
 COPY lib/ lib/
 COPY router/catalog.json router/
 COPY templates/base.yaml templates/
-COPY server/*.py server/presets.json server/diagnosis.json server/
+COPY server/*.py server/presets.json server/diagnosis.json server/build_diagnostics.json server/
 WORKDIR /app/server
-RUN mkdir /state && chown 10001:10001 /state && chmod -R a+rX /app
+RUN mkdir /state && chown 10001:10001 /state && chmod -R a+rX /app && chmod a+x /app/bin/viawisp.rb
 USER 10001:10001
 ENV HOME=/tmp PILOT_DATA_DIR=/state PYTHONDONTWRITEBYTECODE=1

@@ -78,6 +78,13 @@ needs_input 或 needs_selection 按字段提问，将答案填入 next.arguments
 
 ## 恢复与验收
 
+- 构建失败先核对原 workflow_id，或用 status 的 receipt、job 查原编号。定时任务可按准确名称用 subscription 查询 data.subscription.last_build_failure。仅在该绑定最近一次刷新失败时返回此字段。读取成功不代表发布成功。diagnostic 的 stage、code、message 和 advice 描述失败环节与排查建议。source_index 从 1 起算，表示构建时的来源顺序，不能按当前顺序直接删除或替换。缺少阶段信息时保留未知。
+- 给现有订阅追加机场使用 source.add。检查预览的 preflight=true，向用户说明新机场会先加密入库，失败时保留库记录。旧服务缺少预检时单独预览升级，不能拆分写入。授权涵盖预检、原策略检测、激活、发布和只读验收。
+- pending 代表仍在验证。not_activated 表示这次没有切换绑定，核对 diagnostic 和 source_report 后可以在新授权下选择库中已有来源，不重复导入，也不用刷新旧配置来激活它。发布失败不自动解绑或回滚。
+- published 且 download_verified=true 才表示已核对机场贡献、发布版本及下载内容。按 source.passed 和 download.nodes 分别说明贡献和下载节点数，提醒用户刷新客户端。refreshed_after_admission=true 说明当前版本由同配置的后续任务发布。已发布但下载待核实时只查原 workflow_id，不能用旧链接可下载代替验收。
+- 老回执没有预检字段。只读核对 profile、subscription 的 summary.sources 和原链接，不假定已绑定或已生效。
+- 发布成功时，核对回执的 isolated 和 passed，再查 subscription 的 summary.sources。isolated 指本轮由内核确认配置无效并跳过的数量，不计为测速失败。来源的 candidates 是去重前数量，passed 是实际通过数量。旧版本没有分来源统计时保留未知。隔离不解绑机场，下次刷新会重新校验。
+
 - 有 progress 时先看 steps。continuing 表示仍有后续，waiting 等待用户操作，partial 或 unverified 时报告未完成项。completed_with_skips 说明跳过原因。included 只代表计划合并，merged 才表示合并步骤已核验。不得把单步 succeeded 当成整体完成。
 - 同机重启后先用 `viawisp_status({})`。已提交查 workflows，有效升级预览查 pending。未提交的业务草稿查 resumable，核对后按对应 resume 继续，重新预览并单独授权。不要重发已提交的任务。
 

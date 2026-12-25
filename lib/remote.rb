@@ -240,6 +240,9 @@ class PilotRemote < PilotMenu
   end
 
   def update_subscription(entry)
+    if %w[queued running].include?(entry['source_admission'])
+      return puts '机场预检正在进行，已跳过重复刷新。请让 Agent 查询原任务。'
+    end
     puts "正在更新「#{entry.fetch('name')}」…"
     job = wait_for(refresh(entry))
     result = job['result'] || {}
@@ -250,16 +253,23 @@ class PilotRemote < PilotMenu
     when 'cancelled'
       puts '更新已取消。'
     else
-      reason = case result['error']
-               when 'all_sources_offline' then '所有来源均离线'
-               when 'node_count_guard' then '可用节点数低于保留阈值'
-               when 'inputs_changed' then '检测期间配置发生变化'
-               else '请让 Agent 检查任务状态'
-               end
-      puts "更新失败，#{reason}。"
+      puts "更新失败，#{build_failure_message(result)}"
     end
   rescue StandardError => error
     puts "无法完成更新检查：#{message(error)}"
+  end
+
+  def build_failure_message(result)
+    catalog = JSON.parse(File.read(File.expand_path('../server/build_diagnostics.json', __dir__)))
+    detail = result['diagnostic'].is_a?(Hash) ? result['diagnostic'] : {}
+    reason = result['error']
+    reason = detail['code'] if reason == 'build_failed' && catalog.key?(detail['code'])
+    stage, title, advice = catalog.fetch(reason, catalog.fetch('build_failed'))
+    index = detail['source_index']
+    indexed = (%w[source candidates].include?(stage) || reason.to_s.start_with?('source_')) &&
+              reason == detail['code'] && index.is_a?(Integer) && index.between?(1, 10_000)
+    source = indexed ? "构建时的第 #{index} 个来源，" : ''
+    "#{source}#{title}。#{advice}"
   end
 
   def update_service(origin, settings)
@@ -650,6 +660,8 @@ class PilotRemote < PilotMenu
         nodes << " · 候选 #{total} 个 · 通过率 #{(100.0 * passed / total).round(1)}%"
       end
       lines << nodes
+      isolated = summary['isolated']
+      lines << "配置校验  已隔离 #{isolated} 个配置无效的节点，未参与测速" if isolated.is_a?(Integer) && isolated.positive?
     end
     sources = Array(summary['sources'])
     unless sources.empty?
@@ -660,6 +672,12 @@ class PilotRemote < PilotMenu
       missing = sources.size - online - cached
       status << " · 不可用 #{missing} 个" if missing.positive?
       lines << status
+      keys = %w[duplicates excluded tested unreachable filtered]
+      if sources.all? { |s| keys.all? { |k| s[k].is_a?(Integer) && s[k] >= 0 } }
+        dupes, excluded, tested, unreachable, filtered = keys.map { |key| sources.sum { |s| s[key] } }
+        lines << "检测明细  实测 #{tested} 个 · 不可达 #{unreachable} 个 · 策略过滤 #{filtered} 个"
+        lines << "候选整理  去重 #{dupes} 个 · 关键字排除 #{excluded} 个" if (dupes + excluded).positive?
+      end
     end
     lines
   end
@@ -870,6 +888,7 @@ class PilotRemote < PilotMenu
       heading << "#{title}  已开启 · #{delivery}"
     end
     heading.concat(subscription_stats(entry['summary'] || {}))
+    heading << '机场预检中，以上为上次发布结果' if %w[queued running].include?(entry['source_admission'])
     heading << "服务地址  #{origin}"
     heading = heading.map do |line|
       line.to_s.gsub(/[[:cntrl:]]/, ' ')
@@ -1001,7 +1020,7 @@ class PilotRemote < PilotMenu
                                       route: "subscriptions/#{identifier(id)}")
                raise '订阅不匹配' unless entry.fetch('id') == id
                begin
-                 SubscriptionCheck.download(origin, entry.fetch('token')).merge('id' => id)
+                 SubscriptionCheck.download(origin, entry.fetch('token'), expected: data['expected_edition']).merge('id' => id)
                rescue SubscriptionCheck::InvalidContent
                  raise unless data['report_failure'] == true
                  {'id' => id, 'verified' => false, 'reason' => 'invalid_content'}
@@ -1047,6 +1066,6 @@ class PilotRemote < PilotMenu
       result = result.is_a?(Array) ? result.map { |r| wait_for(r) } : wait_for(result)
     end
     puts JSON.generate(result)
-    exit 1 if action != 'receipt' && action != 'task_execute' && [result].flatten.any? { |r| %w[failed cancelled].include?(r['state']) }
+    exit 1 if !%w[receipt receipts task_execute].include?(action) && [result].flatten.any? { |r| %w[failed cancelled].include?(r['state']) }
   end
 end

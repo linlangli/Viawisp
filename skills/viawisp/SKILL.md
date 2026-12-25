@@ -18,6 +18,8 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 3. needs_confirmation 先说明目标、整批差异、备份、中断、数据损失及证书协议。每次写入须本人批准。客户端按 next 调 execute 触发本人弹窗，终端模式由本人执行 approval.command，保持进程并沿用原编号。confirm=true 不能代批。拒绝即停。服务端和软路由分别授权。
 4. 选错目标时传“选错了”，失效的预览禁用。重启后可传“恢复上次的多分组草稿”，多份让用户选择。文字不能批准或执行。仅支持对象的旧版传 input.request，按 next 保留 session_id 并补 choice 或 answer。见[向导与纠错](references/guides.md#向导与纠错)。
 5. running、超时或重启先用 viawisp_status 查原 workflow_id，编号遗失查空参数。失败先读 recovery，不重放。仅 succeeded 表示当前步骤成功。区分跳过、保存、发布、下载验收和终端刷新。有后续按 next 继续，逐步授权。诊断只查现有证据，缺测不能判失败。
+6. 构建失败先查原回执的 diagnostic，定时任务查指定订阅的 last_build_failure。按阶段、原因码和建议说明，来源序号只对应当次构建。追加现有订阅用 source.add，不能拆成导入和修改策略。旧任务没有阶段信息时不要推断机场失效。
+7. 验收刷新时区分 isolated（本轮配置校验未通过，未测速）与 passed（通过检测）。追加机场看 data.admission。pending 只查原任务，not_activated 说明未切换，可从机场库重新选择。published 且 download_verified=true 才能报告验收通过，按 source.passed 说明贡献，提醒客户端刷新。旧回执缺字段时保留未知。
 
 ## 按需读取
 

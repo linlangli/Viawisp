@@ -12,6 +12,139 @@ require_relative '../lib/run_state'
 require_relative '../lib/schedule'
 require_relative '../lib/measurements'
 require_relative '../lib/auto_ranking'
+require_relative '../lib/core/candidate_validation'
+require_relative '../lib/subscription_check'
+
+class CandidateValidationTest < Minitest::Test
+  def config
+    {'proxies' => %w[A B C].map { |name| {'name' => name} },
+     'listeners' => %w[A B C].map { |name| {'proxy' => name} }}
+  end
+
+  def error(text, status = 1)
+    [%Q(time="now" level=error msg="proxy #{text}"\nconfiguration file test.yaml test failed\n), status]
+  end
+
+  def test_success_is_a_single_check_and_isolation_is_opt_in
+    calls = 0
+    original = config
+    checked, excluded = CandidateValidation.verify(original, isolate: true) { calls += 1; ['', 0] }
+    assert_same original, checked
+    assert_empty excluded
+    assert_equal 1, calls
+    assert_raises(CandidateValidation::Rejected) do
+      CandidateValidation.verify(original) { calls += 1; error('1: unsupport proxy type: fake') }
+    end
+    assert_equal 2, calls
+  end
+
+  def test_independent_confirmation_does_not_depend_on_error_wording
+    original = config
+    checked_configs = []
+    checked, excluded = CandidateValidation.verify(original, isolate: true) do |data|
+      checked_configs << data
+      invalid = data['proxies'].any? { |node| node['name'] == 'B' && node['type'] != 'direct' }
+      invalid ? error('unknown protocol-specific validation message') : ['', 0]
+    end
+    assert_equal %w[B], excluded.map { |node| node['name'] }
+    assert_equal %w[A C], checked['listeners'].map { |l| l['proxy'] }
+    assert_same checked, checked_configs.last
+    trials = checked_configs.select { |item| item['proxies'].map { |n| n['name'] } == ['B'] }
+    assert_equal [nil, 'direct', nil], trials.map { |sample| sample['proxies'][0]['type'] }
+    assert_equal config, original
+  end
+
+  def test_ambiguous_environmental_and_transient_failures_do_not_exclude
+    invalid = error('0: has unset fields: server')
+    ok = ['', 0]
+    single = {'proxies' => [{'name' => 'X'}], 'listeners' => [{'proxy' => 'X'}]}
+    [[error('1: i/o timeout')], [error('invalid port', nil)], [['kernel failed', 1]],
+     [invalid, ok], [invalid, invalid, invalid], [invalid, invalid, ok, ok],
+     [invalid, invalid, ok, error('different failure')]].each do |replies|
+      failure = assert_raises(CandidateValidation::Rejected) do
+        CandidateValidation.verify(single, isolate: true) { replies.shift || ok }
+      end
+      assert_empty replies
+      refute_equal 'kernel_all_invalid', failure.code
+    end
+    assert_raises(CandidateValidation::Rejected) do
+      CandidateValidation.verify(config, isolate: true) do |data|
+        data['proxies'].size > 1 ? error('duplicate name') : ok
+      end
+    end
+  end
+
+  def test_dependencies_are_never_isolated_by_removing_their_target
+    input = config
+    input['proxies'].last['dialer-proxy'] = 'B'
+    failure = assert_raises(CandidateValidation::Rejected) do
+      CandidateValidation.verify(input, isolate: true) do |data|
+        names = data['proxies'].map { |n| n['name'] }
+        refute_equal ['C'], names
+        if names.include?('B') && data['proxies'].none? { |n| n['type'] == 'direct' }
+          error('invalid port')
+        elsif names.include?('C') && !names.include?('B')
+          error('dialer-proxy unavailable')
+        else
+          ['', 0]
+        end
+      end
+    end
+    assert_equal 'kernel_conflict', failure.code
+    assert_equal 3, input['proxies'].size
+  end
+
+  def test_duplicate_names_and_missing_dependencies_have_distinct_diagnostics
+    %w[kernel_name_conflict kernel_dependency].each do |code|
+      data = config
+      if code == 'kernel_name_conflict'
+        data['proxies'].last['name'] = data['listeners'].last['proxy'] = 'B'
+      else
+        data['proxies'].last['dialer-proxy'] = 'absent'
+      end
+      calls = 0
+      exception = assert_raises(CandidateValidation::Rejected) do
+        CandidateValidation.verify(data, isolate: true) { calls += 1; error('unknown rejection') }
+      end
+      assert_equal code, exception.code
+      assert_equal 1, calls
+    end
+  end
+
+  def test_protocol_and_field_diagnostics_are_advisory_and_opaque
+    {'unsupport proxy type: private' => 'kernel_protocol', 'invalid port: private' => 'kernel_parameter',
+     'new message with private data' => 'kernel_config'}.each do |text, code|
+      reasons = {}
+      _, excluded = CandidateValidation.verify(config, isolate: true, reasons: reasons) do |data|
+        bad = data['proxies'].any? { |n| n['name'] == 'A' && n['type'] != 'direct' }
+        bad ? error(text) : ['', 0]
+      end
+      assert_equal 1, excluded.size
+      assert_equal({'A' => code}, reasons)
+    end
+  end
+
+  def test_same_counts_cannot_certify_a_stale_download
+    body = "proxies: [{name: current, type: direct}]\n"
+    stale = body.sub('current', 'old')
+    response = Struct.new(:code, :body).new('200', stale)
+    client = Struct.new(:use_ssl, :open_timeout, :read_timeout, :response) do
+      def get(_path)
+        response
+      end
+    end.new(nil, nil, nil, response)
+    Net::HTTP.stub(:new, client) do
+      args = [URI('https://fixture.invalid'), 't' * 43]
+      expected = Digest::SHA256.hexdigest(body)
+      assert_equal 1, SubscriptionCheck.download(*args)['nodes']
+      assert_raises(SubscriptionCheck::InvalidContent) { SubscriptionCheck.download(*args, expected: expected) }
+      response.body = body
+      result = SubscriptionCheck.download(*args, expected: expected)
+      assert_equal true, result['edition_match']
+      refute_includes result.to_s, expected
+    end
+  end
+end
 
 class AutoRankingTest < Minitest::Test
   def sample(name, delays = [100, 100, 100], secondary: 100, purity: 50, tor: false)

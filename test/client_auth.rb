@@ -429,11 +429,13 @@ class ClientAuthTest < Minitest::Test
     login('admin', @admin)
     login('operator', @operator)
     @subscription = {id: 'daily', name: '日常', pid: 'default', paused: 0}
-    @job_states = [{state: 'running'}, {state: 'done', result: {passed: 5, sources: [{state: 'cache'}]}},
-                   {state: 'failed', result: {error: 'node_count_guard'}}]
+    @job_states = [{state: 'running'}, {state: 'done', result: {passed: 5, isolated: 2, sources: [{state: 'cache'}]}},
+                   {state: 'failed', result: {error: 'node_count_guard'}},
+                   {state: 'failed', result: {error: 'build_failed', diagnostic: {
+                     code: 'source_format', source_index: 2, message: 'private-message', advice: 'private-advice'}}}]
     @calls.clear
     PTY.spawn(@env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
-      ['可用节点 5', '更新失败，可用节点数低于保留阈值', '已暂停，无法更新'].each_with_index do |expected, index|
+      ['可用节点 5', '更新失败，可用节点数低于保留阈值', '构建时的第 2 个来源，来源格式异常', '已暂停，无法更新'].each_with_index do |expected, index|
         assert r.expect('立即更新订阅', 5)
         w.puts '4'
         assert r.expect('服务器正在检测', 5) if index.zero?
@@ -442,7 +444,10 @@ class ClientAuthTest < Minitest::Test
         assert feedback
         refute_includes feedback.first, 'AI 节点'
         assert_includes feedback.first, '使用缓存 1 个' if index.zero?
-        @subscription[:paused] = 1 if index == 1
+        assert_includes feedback.first, '已隔离 2 个配置无效的节点' if index.zero?
+        refute_includes feedback.first, 'private-'
+        assert_includes feedback.first, 'Mihomo' if index == 2
+        @subscription[:paused] = 1 if index == 2
         w.puts
       end
       assert r.expect('立即更新订阅', 5)
@@ -451,8 +456,8 @@ class ClientAuthTest < Minitest::Test
       Process.wait(pid)
       assert_predicate $?, :success?
     end
-    assert_equal 2, @calls.count { |path, role| path.end_with?('/refresh') && role == :operator }
-    assert_equal 3, @calls.count { |path, _| path.end_with?('/jobs/refresh1') }
+    assert_equal 3, @calls.count { |path, role| path.end_with?('/refresh') && role == :operator }
+    assert_equal 4, @calls.count { |path, _| path.end_with?('/jobs/refresh1') }
   end
 
   def test_tui_distinguishes_subscriptions_with_the_same_name
@@ -462,7 +467,9 @@ class ClientAuthTest < Minitest::Test
       {id: 'paused-other', name: '日常·三机场', pid: 'other', paused: 1},
       {id: 'daily', name: '日常·三机场', pid: 'default', paused: 0,
        updated_at: '2026-12-18T18:26:05+00:00',
-       summary: {passed: 5, candidates: 8, sources: [{state: 'online'}, {state: 'cache'}],
+       summary: {passed: 5, candidates: 8, sources: [
+                   {state: 'online', duplicates: 1, excluded: 2, tested: 5, unreachable: 1, filtered: 0},
+                   {state: 'cache', duplicates: 2, excluded: 0, tested: 3, unreachable: 1, filtered: 1}],
                  ai: 2, preferred: {name: '示例机场 | 🇯🇵JP08 / 4.0x🌟'},
                  expires_at: '排除到期字段', remaining_bytes: '排除流量字段'}}
     ]
@@ -480,10 +487,12 @@ class ClientAuthTest < Minitest::Test
       assert_includes detail.first, 'ID daily'
       assert_includes detail.first, '最近更新  2026-12-19 02:26（本地时间）'
       assert_includes detail.first, '可用节点 5 个 · 候选 8 个 · 通过率 62.5%'
+      assert_includes detail.first, '实测 8 个 · 不可达 2 个 · 策略过滤 1 个'
+      assert_includes detail.first, '去重 3 个 · 关键字排除 2 个'
       assert_includes detail.first, '订阅来源  共 2 个 · 在线 1 个 · 使用缓存 1 个'
       refute_match(/AI 首选|AI 节点|JP08/, list.first + detail.first)
       assert_includes detail.first, "服务地址  #{@origin}"
-      refute_includes list.first + detail.first, '排除'
+      refute_match(/排除到期字段|排除流量字段/, list.first + detail.first)
       w.puts '3'
       assert r.expect('更新成功', 5)
       assert r.expect('按回车继续', 5)

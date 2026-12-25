@@ -2,11 +2,38 @@
 require_relative 'capabilities/builtins'
 require_relative 'capabilities/exit'
 require_relative 'core/probe_pipeline'
+require_relative 'core/candidate_validation'
+require_relative 'core/source_report'
+include SourceReport
 require_relative 'auto_ranking'
 include CapabilityRuntime
 include ExitProbes
 include ProbeOutput
 include ProbePipeline
+
+# The worker only reads this marker on failure. Never put exceptions, request
+# data, source names or Mihomo output into the diagnostic file.
+def build_stage(code, source_index = nil)
+  return unless @build_diagnostic
+  @build_diagnostic = {'code' => code}
+  @build_diagnostic['source_index'] = source_index if source_index
+end
+
+def source_failure_code(error)
+  case error
+  when Timeout::Error, Errno::ETIMEDOUT then 'source_timeout'
+  when OpenSSL::SSL::SSLError then 'source_tls'
+  when Psych::Exception, JSON::GeneratorError then 'source_format'
+  when RuntimeError
+    case error.message
+    when /\A订阅返回 HTTP (401|403)\z/ then 'source_access'
+    when /\A订阅返回 HTTP / then 'source_http'
+    when /\A订阅(未返回|没有有效节点|内容过大)/ then 'source_format'
+    else 'source_unavailable'
+    end
+  else 'source_unavailable'
+  end
+end
 
 def proxy_domains
   return [] unless File.exist?(proxy_domains_path)
@@ -71,7 +98,10 @@ def synced_nodes(items)
   candidates = []
   @observations = {'sources' => [], 'nodes' => []}
   @node_metadata = {}
-  items.each do |sub|
+  items.each_with_index do |sub, index|
+    fetch_error = nil
+    received = nil
+    build_stage('candidates_invalid', index + 1)
     observation = {'name' => sub.fetch('name'), 'state' => 'missing'}
     @observations['sources'] << observation
     cache = File.join(profile_state, 'cache', Digest::SHA256.hexdigest(sub.fetch('url')) + '.json')
@@ -80,12 +110,14 @@ def synced_nodes(items)
       proxies, quota = subscription_proxies(uri, subscription_user_agent) ||
                        subscription_proxies(uri, 'clash.meta')
       raise '订阅未返回 YAML proxies 数组（已尝试两种客户端标识）' unless proxies
+      received = proxies.length
       nodes = proxies.select { |x| x.is_a?(Hash) && x['name'].is_a?(String) && x['type'] }
       raise '订阅没有有效节点' if nodes.empty? && !proxies.empty?
       fetched_at = Time.now.to_i
       write_private(cache, JSON.generate({'time' => fetched_at, 'nodes' => nodes, 'quota' => quota}))
       source = '在线'
     rescue => e
+      fetch_error = source_failure_code(e)
       begin
         cached = JSON.parse(File.read(cache))
         fetched_at = cached.fetch('time')
@@ -94,9 +126,14 @@ def synced_nodes(items)
         raise '缓存格式错误' unless nodes.is_a?(Array) && nodes.all? { |n| n.is_a?(Hash) && n['name'].is_a?(String) && n['type'] }
         source = "缓存（#{Time.at(cached.fetch('time')).strftime('%m-%d %H:%M')}）"
       rescue
+        @missing_source ||= [source_failure_code(e), index + 1] if @build_diagnostic
         detail = e.instance_of?(RuntimeError) && e.message.start_with?('订阅') ? e.message : e.class
         run = @menu_run || @cli_run
         (run['sources'] ||= []) << {'name' => sub['name'], 'state' => 'missing', 'candidates' => 0} if run
+        if @build_diagnostic && run
+          run['sources'].last.merge!('fetch_error' => fetch_error, 'received' => received,
+                                     'malformed' => received).compact!
+        end
         if @menu_run
           (@menu_run['missing'] ||= []) << sub['name']
           rows << [sub['name'], "无可用缓存（#{detail}）", '—']
@@ -112,6 +149,15 @@ def synced_nodes(items)
     if run
       (run['sources'] ||= []) << {'name' => sub['name'], 'state' => source == '在线' ? 'online' : 'cache',
                                   'candidates' => nodes.length}
+      if @build_diagnostic
+        row = run['sources'].last
+        row['excluded'] = 0
+        if fetch_error
+          row['fetch_error'] = fetch_error
+        else
+          row.merge!('received' => received, 'malformed' => received - nodes.length)
+        end
+      end
     end
     if @menu_run
       rows << [sub['name'], source, nodes.length]
@@ -119,13 +165,18 @@ def synced_nodes(items)
       puts "#{sub['name']}：#{source}，#{nodes.length} 个候选节点"
     end
     nodes.each do |node|
-      next if @policy && @policy.fetch('exclude_keywords', []).any? { |word| node['name'].include?(word) }
+      if @policy && @policy.fetch('exclude_keywords', []).any? { |word| node['name'].include?(word) }
+        row['excluded'] += 1 if @build_diagnostic && run
+        next
+      end
       hash = NodeIdentity.legacy_key(node)
       candidates << [hash, sub['name'], node]
     end
   end
+  build_stage('candidates_invalid')
   TerminalTable.print_rows('订阅读取结果', %w[订阅 状态 候选节点], rows) if @menu_run
   unique = candidates.uniq { |x| x[0] }
+  report_candidates(unique) if @build_diagnostic
   used_names = {}
   unique.map do |hash, source, node|
     name = "#{source} | #{node['name']}"
@@ -148,7 +199,8 @@ rescue IOError, SystemCallError, Timeout::Error, JSON::ParserError, RuntimeError
   nil
 end
 
-def with_probe_kernel(nodes, targets = nodes)
+def with_probe_kernel(nodes, targets = nodes, isolate: false)
+  build_stage('kernel_start')
   Dir.mktmpdir('offerpilot-') do |dir|
     sockets = []
     begin
@@ -164,9 +216,38 @@ def with_probe_kernel(nodes, targets = nodes)
     end
     config = {'mixed-port' => 0, 'allow-lan' => false, 'log-level' => 'silent', 'external-controller' => "127.0.0.1:#{port}", 'proxies' => nodes, 'listeners' => listeners, 'rules' => ['MATCH,DIRECT']}
     path = File.join(dir, 'test.yaml')
-    File.write(path, YAML.dump(config))
-    out, status = Open3.capture2e(mihomo_core, '-t', '-d', dir, '-f', path)
-    raise '候选节点配置无法通过内核校验，请检查订阅格式和内核支持的协议' unless status.success?
+    reasons = {}
+    begin
+      validate_config = lambda do |candidate|
+        File.write(path, YAML.dump(candidate))
+        out, status = Open3.capture2e(mihomo_core, '-t', '-d', dir, '-f', path)
+        [out, status.exitstatus]
+      end
+      if isolate && admission_source
+        # New independent nodes can be checked offline before the merge.
+        # Cross-source dependencies are only meaningful in the complete file.
+        fresh = nodes.select { |node| @node_metadata[node['name']]['source'] == admission_source['name'] }
+        unless fresh.any? { |node| node['dialer-proxy'] }
+          output, status = validate_config.call(config.merge('proxies' => fresh, 'listeners' => []))
+          # Only the merged validation may actually quarantine a node.
+          CandidateValidation.check_rejection(output, status) unless status == 0
+        end
+      end
+      checked, excluded = CandidateValidation.verify(config, isolate: isolate, reasons: reasons, &validate_config)
+    rescue CandidateValidation::Rejected => error
+      report_isolation(reasons) if isolate
+      build_stage(error.code)
+      raise
+    end
+    nodes = checked.fetch('proxies')
+    listeners = checked.fetch('listeners')
+    unless excluded.empty?
+      @cli_run['isolated'] = excluded.length
+    end
+    report_isolation(reasons) if isolate
+    if isolate && admission_source && admission_source['unique'] == admission_source['isolated']
+      reject_admission('source_all_invalid')
+    end
     pid = Process.spawn(mihomo_core, '-d', dir, '-f', path, out: File::NULL, err: File::NULL)
     begin
       # The controller can answer /version before it registers the test proxies.
@@ -182,12 +263,19 @@ def with_probe_kernel(nodes, targets = nodes)
         sleep 0.1
       end
       raise '测试内核未能加载全部候选节点' unless ready
-      yield port, listeners
+      build_stage('probe_failed')
+      yield port, listeners, nodes
     ensure
       Process.kill('TERM', pid) rescue nil
       Process.wait(pid) rescue nil
     end
   end
+end
+
+def record_source_counts(nodes, field)
+  counts = Hash.new(0)
+  nodes.each { |node| counts[@node_metadata.fetch(node.fetch('name')).fetch('source')] += 1 }
+  @cli_run.fetch('sources').each { |row| row[field] = counts[row['name']] }
 end
 
 def build_config(nodes, ai_names, auto_names = [])

@@ -16,6 +16,8 @@ import uuid
 import yaml
 import router_metrics
 import home_priority
+import admissions
+from build_diagnostics import BuildFailure, diagnostic, engine_failure, engine_report, failure_result
 from fastapi import HTTPException
 
 from control import enqueue, one, settings
@@ -42,16 +44,18 @@ def source_caches(sources, state):
         yield "source:" + digest, state / "cache" / (digest + ".json")
 
 
-def engine(spec, sources, validate_only=False, store=None, job=None):
+def engine(spec, sources, validate_only=False, store=None, job=None, pending=None):
     with TemporaryDirectory(prefix="pilot-build-") as work:
         state = Path(work)
         policy = dict(spec, validate_only=validate_only)
+        if pending is not None:
+            policy["admission_index"] = len(sources)
         caches = [("proxycheck", state / "cache/proxycheck.json"), *source_caches(sources, state)]
         if store:
             with store.transaction(False) as db:
                 if job and any(g["source"] == "auto" or g.get("strategy") for g in spec.get("groups") or []):
                     from measurements import availability
-                    policy["availability"] = availability(store, db, job["pid"])
+                    policy["availability"] = availability(store, db, spec["id"])
                 for key, path in caches:
                     record = db.execute("SELECT value FROM control_meta WHERE name=?", (key,)).fetchone()
                     if record:
@@ -78,7 +82,9 @@ def engine(spec, sources, validate_only=False, store=None, job=None):
             proc.wait()
             raise
         sample = state / "measurements.json"
-        if job and sample.is_file():
+        if pending is not None and sample.is_file():
+            pending["sample"] = json.loads(sample.read_text())
+        elif job and sample.is_file():
             from measurements import record
             try:
                 with store.transaction() as db:
@@ -88,14 +94,16 @@ def engine(spec, sources, validate_only=False, store=None, job=None):
             except Exception:
                 print("Could not save probe measurements", file=sys.stderr)
         if proc.returncode:
-            raise ValueError("engine_failed")
+            raise BuildFailure(engine_failure(state, len(sources)), engine_report(state, len(sources)))
         if "monitor_node" in policy:
             return json.loads((state / "probe.json").read_text())["ok"]
         if validate_only:
             return
         body = (state / "result.yaml").read_text()
         summary = json.loads((state / "summary.json").read_text())
-        if store:
+        if pending is not None:
+            pending["caches"] = {key: store.cipher.encrypt(path.read_bytes()) for key, path in caches if path.is_file()}
+        elif store:
             with store.transaction() as db:
                 for key, path in caches:
                     if path.is_file():
@@ -206,12 +214,17 @@ def schedule(store):
     now = int(time.time())
     with store.transaction() as db:
         router_metrics.prune(db, now)
+        admissions.resume_scheduled(db, enqueue)
         for row in db.execute("SELECT id,spec FROM profiles WHERE due<=?", (now,)).fetchall():
             hours = json.loads(row["spec"])["interval_hours"]
             if not hours:
                 continue
             for link in db.execute("SELECT sid FROM bindings JOIN subscriptions ON id=sid WHERE pid=? AND paused=0",
                                    (row["id"],)).fetchall():
+                pending = admissions.active(db, link["sid"])
+                if pending:
+                    db.execute("UPDATE source_admissions SET scheduled=1 WHERE job=?", (pending["id"],))
+                    continue
                 enqueue(db, "refresh", row["id"], link["sid"])
             db.execute("UPDATE profiles SET due=? WHERE id=?", (now + hours * 3600, row["id"]))
     # Reuse the existing minute tick. No source fetches, jobs or network I/O.
@@ -220,6 +233,8 @@ def schedule(store):
 
 def inputs(store, db, job):
     spec = json.loads(one(db, "SELECT spec FROM profiles WHERE id=?", job["pid"])[0])
+    if job["kind"] == "source_add":
+        spec = admissions.candidate(db, job, spec)
     sources = []
     for source_id in spec["sources"]:
         row = one(db, "SELECT name,secret FROM sources WHERE id=?", source_id)
@@ -242,15 +257,27 @@ def run_once(store, build=None):
             return False
         db.execute("UPDATE jobs SET state='running' WHERE id=?", (job["id"],))
     error = "build_failed"
+    stage = "inputs_failed"
+    pending = {} if job["kind"] == "source_add" else None
+    summary = {}
     try:
         with store.transaction(False) as db:
+            db.execute("BEGIN")
             spec, sources = inputs(store, db, job)
-        body, summary = build(spec, sources) if build else engine(spec, sources, store=store, job=job)
+        stage = "build_failed" if build else "engine_failed"
+        body, summary = build(spec, sources) if build else engine(spec, sources, store=store, job=job, pending=pending)
+        stage = "output_failed"
+        if pending is not None:
+            admissions.check_contribution(sources, summary)
         if "sources" in summary and not any(s["state"] == "online" for s in summary["sources"]):
             error = "all_sources_offline"
             raise ValueError()
-        if not body.strip() or len(body.encode()) > PROFILE_LIMIT or summary["passed"] < 1:
-            raise ValueError()
+        if not body.strip():
+            raise BuildFailure(diagnostic("profile_empty"))
+        if len(body.encode()) > PROFILE_LIMIT:
+            raise BuildFailure(diagnostic("profile_too_large"))
+        if summary["passed"] < 1:
+            raise BuildFailure(diagnostic("no_usable_nodes"))
         with store.transaction() as db:
             if one(db, "SELECT state FROM jobs WHERE id=?", job["id"])[0] != "running":
                 return True
@@ -265,7 +292,7 @@ def run_once(store, build=None):
                            (sid, job["name"], secrets.token_urlsafe(32), body, timestamp()))
                 db.execute("INSERT INTO bindings(sid,pid,summary) VALUES(?,?,?)",
                            (sid, job["pid"], json.dumps(summary)))
-            elif job["kind"] == "refresh":
+            elif job["kind"] in ("refresh", "source_add"):
                 if db.execute("SELECT 1 FROM ai_checks WHERE sid=? AND job=?", (sid, job["id"])).fetchone():
                     error = "no_ai_replacement"
                     if not summary.get("ai"):
@@ -287,11 +314,24 @@ def run_once(store, build=None):
                 if summary["passed"] * 100 < count * spec["min_retained_percent"]:
                     raise ValueError()
                 error = "publish_failed"
+                if pending is not None:
+                    admissions.activate(db, job, spec)
+                    if "sample" in pending:
+                        from measurements import record
+                        record(store, db, dict(job, pid=spec["id"]), pending["sample"])
+                    db.executemany("INSERT OR REPLACE INTO control_meta VALUES(?,?)", pending.get("caches", {}).items())
                 store.replace(db, sid, body, json.dumps(summary))
+            if sid:
+                admissions.published(store, db, job, sid, spec, body, summary)
             finish(db, job, "done", dict(summary, subscription=sid))
-    except Exception:
+    except Exception as exc:
+        if isinstance(exc, BuildFailure):
+            info = exc.diagnostic
+        else:
+            info = diagnostic("engine_timeout" if isinstance(exc, subprocess.TimeoutExpired) else stage)
         with store.transaction() as db:
-            finish(db, job, "failed", {"error": error})
+            rows = getattr(exc, "sources", None) or summary.get("sources")
+            finish(db, job, "failed", failure_result(dict(error=error, diagnostic=info, source_report=rows)))
     return True
 
 

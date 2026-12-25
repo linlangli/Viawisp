@@ -28,6 +28,7 @@ export function markSteps(items,sequence,skipped){
   }
   if(skipped)items[i].state='skipped'
   if(sequence.merged)items[i+1].state='included'
+  if(sequence.includedDownload)items[i+(sequence.merged?2:1)].state='included'
   for(let j=0;j<sequence.skipped.length;j++)items[i+j+1].state='skipped'
   return items
 }

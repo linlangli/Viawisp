@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {issued} from './admission-fixture.mjs'
 import {conditionCases,additionCases} from './agent-scenarios.mjs'
 import assert from 'node:assert/strict'
 import {mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs'
@@ -26,7 +27,7 @@ function setup(t){
     switch(op){
       case 'auth status':return reply(s.auth)
       case 'capability catalog':return reply({capabilities:[],scenes:[]})
-      case 'doctor':return reply({api:2,task_protocol:1,source_workflows:1,policy_templates:1})
+      case 'doctor':return reply({api:2,task_protocol:1,source_workflows:1,source_preflight:s.legacy?0:1,policy_templates:1})
       case 'subscription list':return reply(s.subscriptions)
       case 'source list':return reply(sources)
       case 'profile list':return reply(s.profiles)
@@ -34,7 +35,9 @@ function setup(t){
       case 'subscription verify spare':
         if(s.unknown)throw Error('offline')
         if(s.bad)return reply({verified:false,id:cmd[2],reason:'invalid_content'})
-        return reply({verified:true,id:cmd[2],nodes:8,groups:2,rules:4})
+        if(data.expected_edition)s.downloads=(s.downloads??0)+1
+        return reply({verified:true,id:cmd[2],nodes:8,groups:2,rules:4,
+          edition_match:!s.staleDownload&&data.expected_edition==='9'.repeat(64)})
       case 'server policy_compile':
       case 'server task_plan':{
         const requests=op==='server policy_compile'?s.compiled:s.previews
@@ -46,6 +49,7 @@ function setup(t){
           preview.after=values
         }
         if(action==='source.detach'||action==='source.add'){
+          if(action==='source.add')preview.preflight=true
           preview.source_id=values.source_id
           preview.importing=!!values.handle
           preview.source_name=s.drift?'已更名':values.name??sources.find(r=>r.id===values.source_id).name
@@ -68,6 +72,7 @@ function setup(t){
         const receipt=ticket.split('.')[1]
         s.writes.push(change)
         s.receipts.set(receipt,{receipt,action:change.action,state:'done',job:'test',can_undo:true,
+          ...(change.action==='source.add'&&{...issued(change.values.source_id),...s.admission}),
           passed:8,subscription:s.wrong?'spare':change.id})
         if(s.lost)throw Error('lost')
         return reply({receipt})
@@ -85,7 +90,7 @@ function setup(t){
       s.routerCalls.push(data)
       return {status:'done',data:{service:s.auth.url,...data},next:{message:'已核验'}}
     }
-    s.flow=workflows({run,clock,manager,router,services:new Map(),store:journal(home,clock),
+    s.flow=workflows({run,clock,manager,router,services:new Map(),store:journal(home,clock),scheduleCheck:fn=>{s.scheduled=fn},
       authorize:s.terminal?undefined:async prompt=>{s.approvals.push(prompt);return !s.deny}})
   }
   s.start()
@@ -961,7 +966,7 @@ test('short wizard preserves duplicate scope, expiry, authority, and constraints
   assert.equal(s.writes.length,0)
 })
 
-test('add, publish and verify is one guarded mutation followed by a checked download across restart',async t=>{
+test('add, publish and verify folds both checks into one guarded admission across restart',async t=>{
   const s=setup(t)
   s.sources.push({id:'extra',name:'备用机场'})
   const go=input=>s.flow('plan',{input})
@@ -973,26 +978,23 @@ test('add, publish and verify is one guarded mutation followed by a checked down
   assert.equal(p.status,'needs_confirmation',p.message)
   assert.deepEqual(p.data.forbid,['router'])
   assert.equal(p.data.sequence.merged,true)
-  assert.deepEqual(p.progress.steps.map(v=>v.state),['needs_confirmation','included','pending'])
+  assert.deepEqual(p.progress.steps.map(v=>v.state),['needs_confirmation','included','included'])
   assert.equal(s.writes.length,0)
   const done=await s.next(p)
-  assert.equal(done.progress.state,'continuing',done.message)
-  assert.equal(done.progress.finished,2)
-  assert.equal(done.next.arguments.intent,'workflow.run')
+  assert.equal(done.progress.state,'completed',done.message)
+  assert.equal(done.progress.finished,3)
+  assert.equal(done.data.download_verified,true)
+  assert.equal(done.data.source.passed,2)
+  assert.equal(done.diff.verification.source_passed,2)
+  assert.equal(s.downloads,1)
+  assert.doesNotMatch(JSON.stringify(done),/9{64}/)
   s.start()
   const poll=await s.flow('status',{workflow_id:p.workflow_id})
   assert.deepEqual(poll.progress,done.progress)
-  const verified=await s.next(poll)
-  assert.equal(verified.data.verified,true)
-  assert.equal(verified.progress.state,'completed')
-  assert.deepEqual(verified.progress.steps.map(v=>v.state),['completed','merged','completed'])
-  s.start()
-  const again=await s.flow('status',{workflow_id:p.workflow_id})
-  assert.equal(again.next.tool,'viawisp_status')
-  assert.deepEqual((await s.next(again)).progress,verified.progress)
+  assert.deepEqual(poll.progress.steps.map(v=>v.state),['completed','merged','merged'])
   assert.deepEqual(s.writes,[{action:'source.add',id:'daily',values:{source_id:'extra'}}])
   assert.equal(s.approvals.length,1)
-  assert.equal((await s.next(done)).reason,'transition_used')
+  assert.equal(s.downloads,1)
 })
 
 test('private addition never saves import details or mistakes a failed verification for completion',async t=>{
@@ -1008,16 +1010,84 @@ test('private addition never saves import details or mistakes a failed verificat
   assert.equal(p.status,'needs_confirmation',p.message)
   assert.equal(p.resumable,undefined)
   assert.ok(!JSON.stringify(p).includes(handle))
-  const done=await s.next(p)
-  assert.equal(done.progress.finished,1)
   s.bad=true
-  const failed=await s.next(done)
-  assert.equal(failed.progress.state,'partial')
-  assert.equal(failed.progress.finished,1)
-  assert.equal(failed.progress.steps[1].state,'blocked')
+  const failed=await s.next(p)
+  assert.equal(failed.progress.state,'unverified')
+  assert.equal(failed.data.download_verified,false)
+  assert.equal(failed.progress.finished,0)
+  s.bad=false
+  s.start()
+  const retry=await s.flow('status',{workflow_id:p.workflow_id})
+  assert.equal(retry.progress.state,'completed')
+  assert.equal(retry.data.download_verified,true)
   assert.equal(s.writes.length,1)
   const dir=join(s.home,'.config','viawisp','workflows')
   for(const f of readdirSync(dir))assert.doesNotMatch(readFileSync(join(dir,f),'utf8'),/测试新机场|e{32}/)
+})
+
+test('staged admission is read-only until the original job finishes, then checks the new edition in background',async t=>{
+  const s=setup(t)
+  s.sources.push({id:'extra',name:'备用机场'})
+  s.admission={state:'running',admission:'pending'}
+  const p=await s.plan('source.add',{id:'daily'})
+  const pending=await s.next(p)
+  assert.equal(pending.status,'running')
+  assert.doesNotMatch(JSON.stringify(pending),/9{64}|delivery_sha256/)
+  assert.equal(s.downloads,undefined)
+  const receipt=s.receipts.get(pending.receipt)
+  Object.assign(receipt,issued('extra'),{state:'done',publication_job:'scheduled'})
+  await s.scheduled()
+  s.start()
+  const done=await s.flow('status',{workflow_id:p.workflow_id})
+  assert.equal(done.status,'succeeded',done.message)
+  assert.equal(done.data.refreshed_after_admission,true)
+  assert.equal(done.data.source.passed,2)
+  assert.equal(done.data.download_verified,true)
+  assert.equal(s.downloads,1)
+  assert.equal(s.writes.length,1)
+  const dir=join(s.home,'.config','viawisp','workflows')
+  for(const f of readdirSync(dir))assert.doesNotMatch(readFileSync(join(dir,f),'utf8'),/备用机场|extra|9{64}/)
+})
+
+test('admission refuses legacy endpoints and incomplete, wrong or stale publication evidence',async t=>{
+  const old=setup(t)
+  old.legacy=true
+  old.sources.push({id:'extra',name:'备用机场'})
+  assert.equal((await old.plan('source.add',{id:'daily'})).reason,'upgrade_required')
+  assert.equal(old.previews.length,0)
+  assert.equal(old.writes.length,0)
+  for(const override of [{source:{passed:0}}, {source_id:'different'}, {delivery_sha256:null}, {stale:true}]){
+    const s=setup(t)
+    s.sources.push({id:'extra',name:'备用机场'})
+    s.admission=override
+    s.staleDownload=!!override.stale
+    const plan=await s.plan('source.add',{id:'daily'})
+    const response=await s.next(plan)
+    assert.equal(response.status,'recoverable',response.message)
+    if(override.stale){
+      assert.equal(s.downloads,1)
+      assert.equal(response.recovery.evidence.download_verified,false)
+      assert.equal(response.next.arguments.workflow_id,plan.workflow_id)
+    }
+    assert.doesNotMatch(JSON.stringify(response),/9{64}/)
+    assert.equal(s.writes.length,1)
+    assert.equal(s.approvals.length,1)
+  }
+})
+
+test('an unactivated source is not presented as a failed refresh or sent through undo',async t=>{
+  const s=setup(t)
+  s.sources.push({id:'extra',name:'备用机场'})
+  s.admission={state:'failed',admission:'not_activated',can_undo:false,error:'build_failed',
+    diagnostic:{code:'source_filtered',source_index:2,log:'raw-private'},
+    source_report:[{}, {tested:4,filtered:4,passed:0,log:'raw-private',isolation_reasons:{unknown:'raw-private'}}]}
+  const result=await s.next(await s.plan('source.add',{id:'daily'}))
+  assert.equal(result.status,'failed')
+  assert.match(result.summary.outcome,/未激活/)
+  assert.equal(result.data.diagnostic.source_index,2)
+  assert.equal(result.data.source_report[1].filtered,4)
+  assert.doesNotMatch(JSON.stringify(result),/raw-private|9{64}|viawisp_recover/)
+  assert.equal(s.writes.length,1)
 })
 
 test('task history follows checked anchors and cannot be supplied or edited by the model',async t=>{
