@@ -151,6 +151,12 @@ Agent 通过完整本机 MCP 管理实例，也可通过可选的远程 MCP 查�
 
 标准采集在没有临时分流时沿用 observing_since 上报被动业务窗口。服务端按最近 24 小时、采集代次、配置和网络隔离统计。重启采集器或调整设置后重新累计。仅延迟和暂停模式不展示旧业务窗口，不会自动开启主动探测。
 
+## Google 分流与加密 DNS
+
+对单条订阅用 `profile.patch` 设置 `google_access`，默认关闭。开启后在原规则之前添加 accounts.google.com、mail.google.com 两条精确匹配及 gstatic.com、googleapis.com、googleusercontent.com 三条后缀匹配，使用 proxy 角色的分组。其余规则按原顺序保留，关闭后五条规则不再生成。
+
+Mihomo 的 nameserver-policy 仅为 google.com、gmail.com 和上述三个后缀及其子域指定 Google 和 Cloudflare 的 DoH，经同一代理组连接。节点地址和其他域名使用系统解析。订阅不绑定 DNS 端口，不导出本机 hosts 或本地 DNS 配置。使用方如另有 DNS 覆写，应核对客户端实际加载结果。管理端下载验证会核对分流与加密解析是否同时存在。
+
 ## 应急节点
 
 升级后如应急监听已就绪但公网握手失败，可预览 `server.emergency_gateway`。仅支持已绑定的标准外部 Nginx 专用域名站点。经本人确认后会备份原配置至实例目录的 `gateway-backups/<编号>.conf`，只补缺失的精确路径，测试配置，平滑重载并检查本机 TLS 握手。本机验收失败自动回滚，随后通过插件核对公网入口。站点备份独立于数据库快照。共享或自定义站点及已有同名路径不会被覆盖。

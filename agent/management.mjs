@@ -159,8 +159,8 @@ function placement(entry,routers) {
   return {mode:candidates.length?'home':'basic',local_background_required:false,
     latency_source:candidates.length?'router':'client',routers:candidates}
 }
-const safeProfile = ({id,name,sources,groups,interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms})=>
-  ({id,name,sources,groups:groups?.map(g=>g.name),interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms})
+const safeProfile = ({id,name,sources,groups,interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access})=>
+  ({id,name,sources,groups:groups?.map(g=>g.name),interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access})
 
 export function management({run,services,mode='full',clock=Date.now,versions=fingerprints,dependencies=()=>scheduler().capabilities()}) {
   const loaded = versions()

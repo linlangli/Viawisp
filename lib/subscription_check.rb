@@ -3,6 +3,7 @@
 require 'net/http'
 require 'yaml'
 require 'digest'
+require_relative 'google_access'
 
 # Download exactly what the client would receive. Never expose the URL or body.
 module SubscriptionCheck
@@ -44,7 +45,9 @@ module SubscriptionCheck
     rules = config.fetch('rules', [])
     raise '分组无效' unless groups.is_a?(Array) && groups.all? { |g| g.is_a?(Hash) && g['name'].is_a?(String) && g['type'].is_a?(String) }
     raise '规则无效' unless rules.is_a?(Array) && rules.all? { |r| r.is_a?(String) && !r.empty? }
-    {'verified' => true, 'nodes' => nodes.size, 'groups' => groups.size, 'rules' => rules.size}
+    result = {'verified' => true, 'nodes' => nodes.size, 'groups' => groups.size, 'rules' => rules.size}
+    result['google_access'] = true if GoogleAccess.verified?(config)
+    result
   rescue StandardError
     raise InvalidContent, FAILURE
   end

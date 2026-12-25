@@ -2,6 +2,7 @@
 
 require 'openssl'
 require_relative 'client_auth'
+require_relative 'google_access'
 
 module PilotSubscriptionPublishing
   include PilotClientAuth
@@ -142,6 +143,9 @@ module PilotSubscriptionPublishing
 
   def published_profile(config)
     profile = config.select { |key, _| %w[proxies proxy-groups rules rule-providers].include?(key) }
+    if @policy && @policy['google_access']
+      profile['dns'] = GoogleAccess.dns(rule_target(custom_groups, 'proxy'))
+    end
     profile.fetch('rule-providers', {}).each do |name, provider|
       next if provider['type'] == 'inline'
 

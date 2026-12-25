@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'core/extensions'
+require_relative 'google_access'
 
 module PilotProfile
   # The registry selects an existing list. Its order belongs to the ranker.
@@ -15,6 +16,7 @@ module PilotProfile
     explicit_rules = domain_overrides.sort_by { |r| [r['kind'] == 'DOMAIN-KEYWORD' ? 1 : 0, -r['value'].length] }.map do |r|
       [r['kind'], r['value'], r['target']].join(',')
     end
+    explicit_rules = GoogleAccess.rules(proxy) | explicit_rules if @policy && @policy['google_access']
     domain_rules = proxy_domains.map { |domain| "DOMAIN-SUFFIX,#{domain},#{proxy}" }
     direct_rules = %w[private_ip private_domain google-cn_domain microsoft-update_domain bilibili_domain game_cn cn_domain cn_ip].map do |provider|
       suffix = provider == 'private_ip' ? ',no-resolve' : ''

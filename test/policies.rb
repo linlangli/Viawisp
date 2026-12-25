@@ -14,6 +14,7 @@ require_relative '../lib/measurements'
 require_relative '../lib/auto_ranking'
 require_relative '../lib/core/candidate_validation'
 require_relative '../lib/subscription_check'
+require_relative '../lib/subscription_publishing'
 
 class CandidateValidationTest < Minitest::Test
   def config
@@ -209,6 +210,7 @@ class MeasurementsTest < Minitest::Test
 end
 
 class PolicyTest < Minitest::Test
+  include PilotSubscriptionPublishing
   include PilotProfile
   include PilotSavedProfiles
   include PilotRunState
@@ -258,6 +260,43 @@ class PolicyTest < Minitest::Test
     assert_equal original, rules.reject { |r| r.end_with?(',PS5') }.map { |r| r.sub(/,YouTube$/, ',Proxies') }
     specs.last['roles'] = ['youtube']
     assert_raises(RuntimeError) { validate_groups(specs) }
+  end
+
+  def test_google_access_is_scoped_and_never_exports_local_dns
+    specs = default_groups
+    specs.first['name'] = '线路选择'
+    specs << {'name' => 'YouTube', 'roles' => ['youtube'], 'domains' => []}
+    File.write(group_path, JSON.generate(specs))
+    initial = configured_rules
+    build = lambda do
+      published_profile('dns' => {'listen' => '0.0.0.0:5353', 'hosts' => {'private' => 'local'}},
+                        'rules' => configured_rules, 'proxies' => [{'name'=>'example', 'type'=>'direct'}],
+                        'proxy-groups' => [{'name'=>'线路选择', 'type'=>'select'}])
+    end
+    refute build.call.key?('dns')
+    @policy = {'google_access' => true}
+    doc = build.call
+    assert_equal GoogleAccess.rules('线路选择') + initial, doc['rules']
+    assert_includes doc['rules'], 'RULE-SET,youtube_domain,YouTube'
+    refute doc['dns'].key?('listen')
+    assert_equal ['system'], doc['dns']['nameserver']
+    assert_equal ['system'], doc['dns']['proxy-server-nameserver']
+    resolvers = doc['dns']['nameserver-policy']
+    assert_equal %w[+.gmail.com +.google.com +.googleapis.com +.googleusercontent.com +.gstatic.com], resolvers.keys.sort
+    assert_equal %w[https://8.8.8.8/dns-query#线路选择 https://1.1.1.1/dns-query#线路选择], resolvers['+.google.com']
+    report = SubscriptionCheck.validate(Struct.new(:body).new(YAML.dump(doc)))
+    assert_equal true, report['google_access']
+    refute_includes report.to_json, 'dns-query'
+    doc['rules'].unshift('RULE-SET,google-cn_domain,DIRECT')
+    refute GoogleAccess.verified?(doc)
+    doc['rules'].shift
+    resolvers['+.google.com'] = ['system']
+    refute GoogleAccess.verified?(doc)
+    assert_raises(ArgumentError) { GoogleAccess.dns('REJECT') }
+    assert_raises(ArgumentError) { GoogleAccess.dns('Proxies&skip-cert-verify') }
+    @policy = {'google_access' => false}
+    assert_equal initial, configured_rules
+    refute build.call.key?('dns')
   end
 
   def test_dynamic_members_and_default_routes

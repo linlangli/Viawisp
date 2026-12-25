@@ -65,7 +65,7 @@ def visible(spec):
     # Named providers and checks can contain URLs. Never return those values here.
     result = {k: v for k, v in spec.items() if k in (
         "id", "name", "sources", "interval_hours", "ranking", "minimum_purity", "allowed_countries",
-        "ai_monitor", "auto_monitor", "auto_monitor_ms", "min_retained_percent", "exclude_keywords")}
+        "ai_monitor", "auto_monitor", "auto_monitor_ms", "min_retained_percent", "exclude_keywords", "google_access")}
     result["groups"] = [{k: g[k] for k in ("name", "type", "source", "strategy") if k in g}
                         for g in spec.get("groups") or []]
     return result

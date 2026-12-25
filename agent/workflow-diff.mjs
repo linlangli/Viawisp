@@ -3,6 +3,7 @@
 import {z} from 'zod'
 
 const labels={
+  google_access:'Google 登录、Gmail 与资源分流及专用加密 DNS',
   name:'名称',paused:'暂停',profile:'策略绑定',version:'版本',build:'构建',sources:'机场数',groups:'分组',
   interval_hours:'更新间隔（小时）',ai_monitor:'AI 监控',auto_monitor:'自动切换监控',auto_monitor_ms:'监控阈值（毫秒）',
   allowed_countries:'地区',minimum_purity:'纯净度下限',min_retained_percent:'最低保留比例',ranking:'排名条件',
@@ -73,6 +74,7 @@ export function reportPlan(intent,data){
   }else if(typeof p.before==='string'||typeof p.after==='string'){
     add('name',p.before,p.after)
   }else if(p.before||p.after){
+    if(p.changed?.includes('google_access'))add('google_access',!!before.google_access,!!after.google_access)
     for(const k of ['name','paused','interval_hours','minimum_purity','min_retained_percent','ai_monitor','auto_monitor','auto_monitor_ms']){
       if(after[k]!==undefined||p.changed?.includes(k)||action.endsWith('.remove'))add(k,before[k],after[k])
     }

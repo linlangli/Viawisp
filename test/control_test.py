@@ -109,6 +109,18 @@ class Migration(unittest.TestCase):
         self.assertEqual(self.call("GET", self.link)["name"], "concurrent")
         self.assertEqual(self.download(), self.original)
 
+    def test_google_access_preview_keeps_existing_settings(self):
+        old = self.call("GET", "/profiles/personal")
+        self.assertNotIn("google_access", old)
+        preview, approval = self.task_plan("profile.patch", self.id, {"google_access": True})
+        self.assertEqual(preview["changed"], ["google_access"])
+        self.assertTrue(preview["after"]["google_access"])
+        self.assertEqual(old, self.call("GET", "/profiles/personal"))
+        result = self.call("POST", "/tasks/execute", approval)
+        self.assertEqual(result["state"], "queued")
+        self.assertEqual(dict(old, google_access=True), self.call("GET", "/profiles/personal"))
+        self.call("POST", "/profiles/validate", dict(self.spec, google_access="true"), 422)
+
     def test_management_shared_profile_and_undo(self):
         other = self.store.create("other", self.original)["id"]
         self.call("PUT", "/subscriptions/"+other+"/binding", {"profile":"personal"})

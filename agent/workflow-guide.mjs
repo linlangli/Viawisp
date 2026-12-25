@@ -281,7 +281,8 @@ export function summarize(result,tool,intent){
     }else if(data.admission==='published'&&data.download_verified===true)
       outcome='已核对当前发布和下载，新增机场通过 '+data.source.passed+' 个节点，下载共 '+data.download.nodes+' 个节点'
     else if(data.verified===true&&[data.nodes,data.groups,data.rules].every(count))
-      outcome='下载和解析通过，'+data.nodes+' 个节点，'+data.groups+' 个分组，'+data.rules+' 条规则。未测试节点连通性'
+      outcome='下载和解析通过，'+data.nodes+' 个节点，'+data.groups+' 个分组，'+data.rules+' 条规则。'+
+        (data.google_access?'已核实 Google 分流与专用加密 DNS。':'')+'未测试节点连通性'
     else if(data.reused)outcome=action==='subscription.setup'?'已找到现有订阅，无需重复创建':'已复用当前服务，无需部署'
     else if(data.connected===false)outcome='尚未连接目标服务'
     else if(data.state==='done'&&data.job)outcome='已发布'+(count(data.passed)?'，通过检测 '+data.passed+' 个节点':'')

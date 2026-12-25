@@ -161,6 +161,7 @@ class Profile(Model):
     minimum_purity: int = Field(0, ge=0, le=100)
     groups: list[Group] | None = Field(None, min_length=1)
     proxy_domains: list[str] = []
+    google_access: bool | None = None
     overrides: list[Override] | None = None
     rule_providers: dict[str, dict] | None = None
     strategies: dict[Id, Strategy] | None = Field(None, max_length=64)

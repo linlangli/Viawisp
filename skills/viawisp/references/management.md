@@ -162,6 +162,12 @@
 - transition 描述当前状态。awaiting_input 和 awaiting_selection 按提示澄清，awaiting_approval 必须按当前授权方式确认。polling 只查原编号，continuing 按 next 进入下一步，review 仅进行指示的核对或独立恢复预览。completed 表示该流程完成，stopped 表示停止。terminal=true 时不要继续该流程。
 - 续接步骤须照抄 next.arguments，保留 anchor、订阅、条件、限制和顺序。只读步骤产生的续接引用在当前进程保留五分钟。写步骤的后续入口仅在原任务核验成功后开放，有效期随本机任务记录。transition_used 时查询原任务，禁止重建写操作。恢复或重试仍须遵守原要求并单独授权。
 
+## Google 登录和 Gmail
+
+- 用 `viawisp_plan({"intent":"profile.patch","input":{"subscription_name":"日常","values":{"google_access":true}}})`。按实际订阅替换示例名称。仅更新此字段，开启时五条规则优先于已有规则，关闭时还原原规则次序。共享策略按预览核对副本、绑定与历史影响。旧服务需先核对版本并单独升级。
+- Google 登录、Gmail 主机及三类静态资源交给承担 proxy 角色的分组。Google 相关域名经该组使用 Google 和 Cloudflare 的 HTTPS 加密解析。其余域名和代理节点地址沿用系统解析，不更改系统 DNS、YouTube 分流或软路由设置。
+- 发布完成后核对 `subscription.verify` 返回的 `data.google_access=true`。这只说明下载内容包含相应规则和 DNS，不代表客户端已加载或帐号已登录。
+
 ## 服务器应急节点
 
 - 查询 `viawisp_status({"intent":"emergency.status"})`。enabled 表示配置，ready 表示内部监听，verified 表示当前检查结果。只在 enabled、ready、verified 都为真时报告入口握手已核实，不据此推断实际出口质量。旧版本需单独预览 server.upgrade。

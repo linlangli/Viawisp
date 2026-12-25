@@ -414,7 +414,7 @@ begin
         # may fetch resources, so the fixture only uses a local direct proxy.
         label = 'viawisp-template-' + SecureRandom.hex(8)
         test_profile = published_profile(build_config([{'name' => label, 'type' => 'direct'}], [label], [label]))
-        sample = test_profile.slice('proxies', 'proxy-groups', 'mode')
+        sample = test_profile.slice('proxies', 'proxy-groups', 'mode', 'dns')
         sample['rules'] = test_profile['rules'].select { |rule| rule.start_with?('MATCH,', 'DOMAIN,', 'DOMAIN-SUFFIX,', 'DOMAIN-KEYWORD,') }
         path = File.join(STATE, 'template.yaml')
         write_private(path, YAML.dump(sample))
@@ -442,6 +442,7 @@ begin
       write_private(File.join(STATE, 'result.yaml'), data)
       preferred = @cli_run.fetch('details').find { |n| n['ai_status'].to_s.include?('首选') }
       summary = @cli_run.reject { |key, _| key == 'details' }
+      summary['google_access'] = true if @policy['google_access']
       summary['preferred'] = preferred.slice('name', 'purity') if preferred
       write_private(File.join(STATE, 'summary.json'), JSON.generate(summary))
     end
