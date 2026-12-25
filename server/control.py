@@ -1,6 +1,7 @@
 """V2 control plane. V1 remains the sole public download endpoint."""
 import hmac
 import device_metrics
+import emergency
 import router_metrics
 import router_scenes
 import home_priority
@@ -30,6 +31,12 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class EmergencyChange(Model):
+    confirm: bool
+    revision: router_metrics.Digest
+    action: Literal["enable", "rotate", "disable"]
 
 
 class RemoteAccess(Model):
@@ -246,6 +253,8 @@ CREATE TRIGGER IF NOT EXISTS cleanup AFTER DELETE ON subscriptions
 
 
 class Store(SubscriptionStore):
+    managed_view = 'delivered_subscriptions'
+
     def __init__(self, directory, key):
         self._active = ContextVar("task_db", default=None)
         self.directory = directory
@@ -259,6 +268,14 @@ class Store(SubscriptionStore):
                 db.execute("INSERT OR IGNORE INTO control_meta VALUES('key_check',?)",
                            (self.cipher.encrypt(b"pilot-v2"),))
                 self.cipher.decrypt(db.execute("SELECT value FROM control_meta WHERE name='key_check'").fetchone()[0])
+
+        self.gateway = emergency.Gateway(self)
+
+    def connect(self):
+        db = super().connect()
+        if hasattr(self, "gateway"):
+            emergency.install_view(db, self.cipher)
+        return db
 
     @contextmanager
     def atomic(self):
@@ -371,6 +388,18 @@ def create_app(store=None, admin=None, operator=None):
     async def unavailable(request, exc):
         return JSONResponse({"detail": "database_unavailable"}, 503)
 
+    @app.get(base + "/emergency", dependencies=private)
+    def emergency_status():
+        return store.gateway.status()
+
+    @app.put(base + "/emergency", dependencies=private)
+    def emergency_change(data: EmergencyChange):
+        return store.gateway.change(data)
+
+    @app.get(base + "/emergency/export", dependencies=private)
+    def emergency_export():
+        return store.gateway.export()
+
     @app.get(base + "/remote-access", dependencies=private)
     def access_status():
         with store.transaction(False) as db:
@@ -415,7 +444,7 @@ def create_app(store=None, admin=None, operator=None):
     def health():
         with store.transaction(False) as db:
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
-        return {"api": 2, "task_protocol": 1, "source_workflows": 1, "policy_templates": 1, "remote_clients": 1, "server_version": metadata.get("version"), "pending": pending, "server_digest": digest, "device_metrics": 1, "extension_catalog": 1,
+        return {"api": 2, "emergency": int(bool(store.gateway.host)), "task_protocol": 1, "source_workflows": 1, "policy_templates": 1, "remote_clients": 1, "server_version": metadata.get("version"), "pending": pending, "server_digest": digest, "device_metrics": 1, "extension_catalog": 1,
                 "router_diagnostics": 1, "router_metrics": 1, "router_collection": 1, "router_download": 1, "video_network": 1, "router_history": 1, "router_snapshot_names": 1,
                 "router_scenes": 1, "router_observe": 1,
                 "home_priority": 1, "scene_priority": 1, "scene_layout": 1, "video_cost": 1}

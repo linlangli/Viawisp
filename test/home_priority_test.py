@@ -449,6 +449,24 @@ class Home(unittest.TestCase):
         self.assertEqual(self.view()["business"]["youtube"]["reason"],"decoder_limited")
         self.assertEqual(self.groups()["视频优选"],["自动切换"])
 
+    @patch.dict("os.environ", VIAWISP_NODE_HOST="emergency.example.test")
+    def test_emergency_overlay_preserves_home_ranking_and_indices(self):
+        with self.store.transaction() as db:
+            db.execute("INSERT INTO control_meta VALUES('emergency',?)",
+                       (self.store.cipher.encrypt(secrets.token_bytes(32)),))
+        initial = self.get()
+        for age in (1200,900,600):
+            self.report(age,body=initial)
+        self.switch(True)
+        ranked = self.get()
+        self.assertEqual(self.groups()["家庭测速"],["A","B","C"])
+        self.assertEqual(self.groups()["自动切换"][0],"B")
+        self.assertEqual(self.groups()["自动切换"][-1],"🆘 Viawisp 应急节点")
+        self.assertIsNone(mapping(ranked)["identities"][-1])
+        self.report(300,body=ranked)
+        schedule(self.store)
+        self.assertTrue(self.view()["serving"])
+
     def test_existing_home_view_upgrade_preserves_order_and_source(self):
         self.seed_scenes()
         before = self.get()

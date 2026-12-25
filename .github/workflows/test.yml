@@ -63,6 +63,7 @@ jobs:
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/router_flow.py
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/device_flow.py
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/basic_mode.py
+          MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/emergency_test.py
 
   compose:
     runs-on: ubuntu-24.04

@@ -10,6 +10,7 @@ from collections import defaultdict
 from typing import Annotated, Literal
 
 import yaml
+import emergency
 import router_diagnostics as diagnostics
 import router_scenes
 import scene_priority
@@ -235,7 +236,7 @@ def mapping(body):
                   for g in config.get("proxy-groups", [])]
         if any(not isinstance(g, list) or not all(isinstance(n, str) for n in g) for g in groups):
             raise ValueError()
-        identities = [node_id(p) if p.get("server") and p.get("port") and p.get("type")
+        identities = [node_id(p) if not emergency.is_emergency(p) and p.get("server") and p.get("port") and p.get("type")
                       and not p.get("dialer-proxy") else None for p in config["proxies"]]
         tests = [dict(name=g["name"], test=digest(json.dumps([g["url"], g.get("expected-status"), g.get("timeout")])))
                  if g.get("type") == "url-test" and g.get("url") else None
@@ -277,7 +278,7 @@ def match(store, sid, data):
         return result
 
     with store.transaction(False) as db:
-        row = db.execute("""SELECT profile FROM served_subscriptions JOIN bindings ON sid=id
+        row = db.execute("""SELECT profile FROM delivered_subscriptions JOIN bindings ON sid=id
                             WHERE id=? AND paused=0""", (sid,)).fetchone()
         if not row:
             raise HTTPException(404, "not_found")
@@ -329,7 +330,7 @@ def save_map(store, db, rid, fingerprint, version, config):
 
 def enroll(store, sid, data):
     with store.transaction() as db:
-        row = db.execute("""SELECT profile FROM served_subscriptions JOIN bindings ON sid=id
+        row = db.execute("""SELECT profile FROM delivered_subscriptions JOIN bindings ON sid=id
                             WHERE id=? AND paused=0""", (sid,)).fetchone()
         if not row:
             raise HTTPException(409, "subscription_changed")
@@ -372,7 +373,7 @@ def authorize(store, header):
 
 def binding(db, rid, key):
     row = db.execute("""SELECT token_hash,profile,paused,m.digest,m.mapping,a.sid FROM router_agents a
-                        JOIN served_subscriptions s ON s.id=a.sid LEFT JOIN router_maps m ON m.rid=a.id
+                        JOIN delivered_subscriptions s ON s.id=a.sid LEFT JOIN router_maps m ON m.rid=a.id
                         WHERE a.id=?""", (rid,)).fetchone()
     if not row or not hmac.compare_digest(row["token_hash"] or "", key):
         raise HTTPException(401, "unauthorized")
@@ -502,7 +503,7 @@ def status(store):
     result = []
     with store.transaction(False) as db:
         for row in db.execute("""SELECT a.*,s.profile,s.paused,m.digest,m.version FROM router_agents a
-                                 JOIN served_subscriptions s ON s.id=a.sid LEFT JOIN router_maps m ON m.rid=a.id
+                                 JOIN delivered_subscriptions s ON s.id=a.sid LEFT JOIN router_maps m ON m.rid=a.id
                                  ORDER BY created DESC"""):
             last = db.execute("""SELECT * FROM router_windows WHERE rid=? AND finished>=?
                                  ORDER BY finished DESC LIMIT 1""", (row["id"], now - RETENTION)).fetchone()
@@ -641,7 +642,7 @@ def analyze(store, rid, hours, limit):
         binding = db.execute("""SELECT s.profile,s.paused,a.revoked,a.sid,m.digest,m.version,m.mapping,
                                 b.profile AS base,b.updated_at,r.observed,r.base AS origin,r.last_match
                                 FROM router_agents a JOIN subscriptions b ON b.id=a.sid
-                                JOIN served_subscriptions s ON a.sid=s.id LEFT JOIN router_maps m ON m.rid=a.id
+                                JOIN delivered_subscriptions s ON a.sid=s.id LEFT JOIN router_maps m ON m.rid=a.id
                                 LEFT JOIN router_sync r ON r.rid=a.id
                                 WHERE a.id=?""", (rid,)).fetchone()
         if not binding:

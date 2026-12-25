@@ -738,6 +738,37 @@ class PilotRemote < PilotMenu
     {endpoint: endpoint, enabled: enabled, copied: enabled, action: operation}
   end
 
+  EMERGENCY_EXPORT = '导出独立应急节点'
+
+  def emergency_export
+    config = v2('GET', 'emergency/export')
+    node = config.fetch('proxies').first
+    raise unless config['proxies'].size == 1 && node['name'] == '🆘 Viawisp 应急节点' &&
+                 node['type'] == 'vless' && node['tls'] == true && node['skip-cert-verify'] == false &&
+                 node['uuid'].match?(/\A[0-9a-f-]{36}\z/) && config['rules'] == ['MATCH,Proxies']
+    folder = File.join(STATE, 'exports')
+    FileUtils.mkdir_p(folder, mode: 0700)
+    path = File.join(folder, "emergency-#{SecureRandom.hex(6)}.yaml")
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0600) { |file| file.write(YAML.dump(config)) }
+    puts "已导出 #{path}", '此文件含独立凭据。请妥善保管，轮换后需重新导出。'
+  rescue StandardError
+    puts '未能导出。请让 Agent 检查服务版本、应急节点状态和本机目录权限。'
+  ensure
+    pause
+  end
+
+  def emergency_request(data)
+    settings = access_settings
+    origin = publishing_origin(settings.fetch('url'))
+    raise '应急节点需要 HTTPS。' unless origin.scheme == 'https' && !settings['v1']
+    token = client_token(origin, settings, 'emergency')
+    if data
+      raise '请核实应急节点计划。' unless data['origin'] == origin.to_s && data['confirm'] == true
+      return server_request(origin, token, 'PUT', route: 'emergency', payload: data.slice('action', 'revision', 'confirm'))
+    end
+    server_request(origin, token, 'GET', route: 'emergency')
+  end
+
   def subscription_menu(heading, entry, origin, settings, single, admin)
     reports = ENV['VIAWISP_MAINTENANCE'] == '1'
     actions = {}
@@ -746,6 +777,7 @@ class PilotRemote < PilotMenu
     actions[:export] = '导出订阅文件'
     actions[:refresh] = '立即更新订阅'
     actions[:upgrade] = SERVICE_UPDATE if admin && single
+    actions[:emergency] = EMERGENCY_EXPORT if admin && single && origin.scheme == 'https'
     if reports && admin
       actions[:analysis] = '查看软路由云端分析'
       actions[:nodes] = '查看 YouTube 和 PS5 当前节点'
@@ -768,6 +800,7 @@ class PilotRemote < PilotMenu
     when :export then puts "已导出 #{export(entry)['file']}"
     when :refresh then update_subscription(entry)
     when :upgrade then return update_service(origin, settings)
+    when :emergency then return emergency_export
     when :analysis then router_cloud
     when :nodes then current_router_nodes
     end
@@ -806,9 +839,11 @@ class PilotRemote < PilotMenu
     end
     selected = list.index { |row| row['id'] == @selected_subscription_id } || 0
     labels << SERVICE_UPDATE if can_update && list.length != 1
+    labels << EMERGENCY_EXPORT if can_update && list.length != 1 && origin.scheme == 'https'
     index = list.length == 1 ? 0 : menu("#{title}\n服务地址  #{origin}", labels, selected, home: true)
     exit unless index
     return update_service(origin, settings) if index == list.length
+    return emergency_export if index == list.length + 1
     entry = list.fetch(index)
     @selected_subscription_id = entry.fetch('id')
     name = names.fetch(index)
@@ -899,6 +934,7 @@ class PilotRemote < PilotMenu
            end
     return stage_private_source if [resource, action] == ['source', 'stage']
     result = case [resource, action]
+             when ['server', 'emergency'] then emergency_request(data)
              when ['server', 'binding']
                origin = publishing_origin(publishing_settings.fetch('url'))
                path = deployment_path(origin)

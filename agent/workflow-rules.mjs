@@ -29,7 +29,7 @@ export function sequenceError({steps,ssh,source_id,addition,source_name,handle})
 const publishes=new Set(['source.cleanup','source.add','source.detach','subscription.create','subscription.setup',
   'subscription.refresh','subscription.rollback','policy.apply','policy.wizard','policy.batch','profile.patch','monitor.patch',
   'router.prioritize','router.unprioritize'])
-const restarts=new Set(['server.upgrade','server.restore','server.repair','server.setup','server.migrate','server.deploy',
+const restarts=new Set(['server.upgrade','server.restore','server.repair','server.setup','server.migrate','server.deploy','server.emergency_gateway',
   'router.install','router.upgrade','router.uninstall','router.connectivity','router.restore_connectivity'])
 const conflicts={
   restart:'此操作可能重启组件或短暂中断服务，与禁止重启或中断的要求冲突。',
@@ -48,6 +48,11 @@ export function conflict(intent,input,preview){
     effects.add('write')
     if(op.startsWith('router.'))effects.add('router')
     if(op.startsWith('server.')&&op!=='server.connect')effects.add('server')
+    if(op==='server.emergency'){
+      effects.add('publish')
+      effects.add('other_subscriptions')
+      if(input.action!=='enable')effects.add('restart')
+    }
     if(restarts.has(op))effects.add('restart')
     if(publishes.has(op))effects.add('publish')
   }

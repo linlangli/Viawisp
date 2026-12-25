@@ -1,5 +1,7 @@
 """Opt-in integration check. Uses a unique Docker project and loopback ports."""
 import importlib.util
+import http.client
+import ssl
 import json
 import os
 from pathlib import Path
@@ -47,12 +49,40 @@ with tempfile.TemporaryDirectory() as root:
                           stdout=subprocess.PIPE).stdout.decode().strip()
         link = "subscriptions/" + token + ".yaml"
         assert get(link) == b"proxies: [A]"
+        # Use the local TLS gateway only. No bearer on the command line.
+        def emergency(action=None):
+            conn = http.client.HTTPSConnection("localhost", port, context=ssl._create_unverified_context(), timeout=5)
+            try:
+                headers = {"Authorization": "Bearer "+result["token"], "Content-Type": "application/json"}
+                path = "/api/v2/emergency"
+                if action:
+                    revision = emergency()["revision"]
+                    data = json.dumps(dict(action=action, confirm=True, revision=revision))
+                    conn.request("PUT", path, data, headers)
+                else:
+                    conn.request("GET", path, headers=headers)
+                res = conn.getresponse()
+                assert res.status == 200, res.status
+                return json.loads(res.read())
+            finally:
+                conn.close()
+
+        assert not emergency()["enabled"]
         saved = m.main("backup", domain)["backup"]
+        enabled = emergency("enable")
+        assert enabled["ready"]
+        conn = http.client.HTTPSConnection("localhost", port, context=ssl._create_unverified_context(), timeout=5)
+        conn.request("GET", "/viawisp-emergency", headers={"Upgrade": "websocket", "Connection": "Upgrade",
+                     "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ==", "Sec-WebSocket-Version": "13"})
+        assert conn.getresponse().status == 101
+        conn.close()
         assert m.main("restore", domain, saved)["restored"] == saved
         assert get(link) == b"proxies: [A]"
         assert m.install(domain, bundle, True)["backup"]
         assert get(link) == b"proxies: [A]"
         assert result == m.main("connect", domain)
+        assert emergency() == enabled
+        assert not emergency("disable")["enabled"]
         print("Viawisp Compose: gateway, API, snapshots, restore, upgrade and credentials passed")
     finally:
         release = m.CURRENT if m.CURRENT.exists() else m.ROOT / "staged"

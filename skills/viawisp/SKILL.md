@@ -1,6 +1,6 @@
 ---
 name: viawisp
-description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常驻采集、将家庭网络延迟、视频优选和游戏优选同步到原订阅、按倍率和套餐余量优化 YouTube、分析 PS5 外服路径、按业务管理受保护的自动切换，或管理自托管的 Mihomo 订阅服务、机场、分流策略、定时更新和备份。换设备优先复用已有服务。
+description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常驻采集、将家庭网络延迟、视频优选和游戏优选同步到原订阅、按倍率和套餐余量优化 YouTube、分析 PS5 外服路径、按业务管理受保护的自动切换，或管理自托管的 Mihomo 订阅服务、服务器应急节点、机场、分流策略、定时更新和备份。换设备优先复用已有服务。
 ---
 
 # Viawisp
@@ -32,3 +32,9 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 | 服务部署与授权 | help.server |
 | 采集、观察与软路由 | help.router |
 | 恢复与验收 | help.recovery |
+
+## 服务器应急节点
+
+使用完整本机插件。先用 `viawisp_status` 的 `emergency.status` 查询当前管理员实例，缺少能力时预览升级。用户明确请求后，使用 `viawisp_plan` 的 `server.emergency`，action 取 enable、rotate 或 disable。新部署或接入时可给 server.setup、server.connect 传 emergency=true，接入后按 next 单独预览。开启会让所有当前和未来受管订阅使用服务器流量，轮换或关闭会中断应急连接并使旧凭据失效。说明范围并取得本人批准。入口验证通过后提醒更新客户端订阅，管理员运行 `viawisp` 选择「导出独立应急节点」可在零机场时使用。不要读取、粘贴或转发导出文件。见[使用及验证](references/management.md#服务器应急节点)。
+
+监听就绪但公网握手失败时，可用 `viawisp_plan` 的 `server.emergency_gateway` 核对当前绑定实例的外部 Nginx。只为可识别的专用站点补缺失的路径。若旧域名解析失败，预览可能包含改用同实例已验证的管理别名并重建容器。须单独说明备份、重载和中断影响并取得本人批准。修复后复查应急状态、下载和实际连接。

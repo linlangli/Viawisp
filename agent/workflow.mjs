@@ -7,6 +7,7 @@ import {journal,nonce,key,digest} from './workflow-state.mjs'
 import {acceptService} from './workflow-checks.mjs'
 import {followStep,executionState,launchJob,reportProgress,running,serverBinding,outcome} from './workflow-jobs.mjs'
 import {templates} from './templates.mjs'
+import {emergencyStep,emergencyInput} from './workflow-emergency.mjs'
 import {serverInputs,serverStep} from './workflow-server.mjs'
 import {assessFailure} from './workflow-recovery.mjs'
 import {recommend,summarize} from './workflow-guide.mjs'
@@ -46,12 +47,15 @@ add('plan','policy.wizard',wizardInput,policyWizard)
 for(const [tool,intent] of [['status','policy.batch.compile'],['plan','policy.batch']])
   add(tool,intent,batchInput,(ctx,input)=>policyWizard(ctx,input,intent))
 add('plan','subscription.setup',setupInput,setupSubscription)
+add('status','emergency.status',z.strictObject({}),emergencyStep)
+add('plan','server.emergency',emergencyInput,emergencyStep)
 for(const [intent,schema] of Object.entries(serverInputs))
   add(intent==='server.restore'?'recover':'plan',intent,schema,async(ctx,input)=>{
     const step=await serverStep(ctx,intent,input)
-    if(input.onboard&&!step.continuation&&(step.apply||step.status==='succeeded')){
+    if((input.emergency||input.onboard)&&!step.continuation&&(step.apply||step.status==='succeeded')){
       const domain=input.domain??new URL(ctx.auth.url).hostname
-      const follow={intent:'subscription.setup',input:{domain}}
+      const follow=input.emergency?{intent:'server.emergency',input:{domain,action:'enable',...(input.onboard&&{onboard:true})}}:
+        {intent:'subscription.setup',input:{domain}}
       if(step.apply)step.continuation=follow
       else step.next=followStep(follow)
     }
@@ -515,7 +519,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
           row.step=plan.data.action
           row.subject=plan.data.preview.id
         }
-        if(['subscription.setup','workflow.run','subscription.verify'].includes(plan.continuation?.intent))
+        if(['subscription.setup','workflow.run','subscription.verify','server.emergency'].includes(plan.continuation?.intent))
           row.follow=bindFollow(plan.continuation,origin,id)
         if(plan.background&&launch){
           Object.assign(row,{job:saved,check:plan.check,stage:'queued',heartbeat:clock()})

@@ -44,9 +44,21 @@ def proxy_mode():
     return "external" if ENV.exists() and "PROXY_MODE=external" in ENV.read_text().splitlines() else "caddy"
 
 
+def emergency_override(domain):
+    if not domain or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*\.[a-z]{2,63}", domain) or domain != alias_name():
+        raise ValueError("alias_mismatch")
+    return json.dumps({"services": {service: {"environment": {"VIAWISP_NODE_HOST": domain}}
+                                    for service in ("api", "worker", "scheduler")}})
+
+
 def compose(release, *args, **kwargs):
     folder = release / "server/compose"
     mode = ["-f", folder / "external.yaml"] if proxy_mode() == "external" else ["--profile", "caddy"]
+    override = ROOT / "emergency-override.json"
+    if proxy_mode() == "external" and override.exists():
+        if override.is_symlink() or override.read_text() != emergency_override(alias_name()):
+            raise ValueError("unexpected_emergency_override")
+        mode.extend(["-f", override])
     # Do not let the SSH session override project credentials or enable Caddy.
     env = {k: v for k, v in os.environ.items() if not k.startswith(("COMPOSE_", "PILOT_"))
            and k not in {"INSTANCE", "DOMAIN", "VIAWISP_IMAGE", "PROXYCHECK_API_KEY"}}
@@ -149,6 +161,7 @@ def render_ip_site(folder, alias):
     request_body {{
         max_size 2MB
     }}
+    reverse_proxy /viawisp-emergency api:8767
     reverse_proxy api:8766
 }}
 """
@@ -265,7 +278,7 @@ def inspect(domain, requested="auto"):
             "ps", "-aq", "--filter", "label=com.docker.compose.project=" + PROJECT, stdout=subprocess.PIPE
         ).stdout.strip():
             blockers.append("existing_installation")
-        for port in (UPSTREAMS if mode == "external" else (80, 443)):
+        for port in ((*UPSTREAMS, 8767) if mode == "external" else (80, 443)):
             with socket.socket() as sock:
                 try:
                     sock.bind(("127.0.0.1" if mode == "external" else "", port))

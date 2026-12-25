@@ -26,6 +26,14 @@ class Net::HTTP
     response = Net::HTTPOK.new('1.1', '200', 'OK')
     response.instance_variable_set(:@read, true)
     case req.path
+    when '/api/v2/subscriptions'
+      response.body = '[]'
+      return response
+    when '/api/v2/emergency/export'
+      node = {'name'=>'🆘 Viawisp 应急节点', 'type'=>'vless', 'tls'=>true, 'skip-cert-verify'=>false,
+              'server'=>'service.test', 'uuid'=>'0465d74a-4106-42fa-8b97-b4b63b369c51'}
+      response.body = JSON.generate('proxies'=>[node], 'rules'=>['MATCH,Proxies'])
+      return response
     when '/api/v2/health'
       response.body = JSON.generate(task_protocol: 1, remote_clients: 1)
       return response

@@ -12,7 +12,7 @@ import { z } from 'zod'
 const root = new URL('../', import.meta.url)
 const load = file => readFileSync(new URL(file, root), 'utf8')
 const target = { ssh, domain }
-const proxy = z.enum(['caddy', 'external']).optional().describe('external 复用现有 HTTPS 反向代理，仅监听回环端口 8765/8766')
+const proxy = z.enum(['caddy', 'external']).optional().describe('external 复用现有 HTTPS 反向代理，仅监听回环端口 8765/8766/8767')
 const legacy = z.object(Object.fromEntries(['subscriptions', 'bindings', 'profiles', 'sources', 'versions']
   .map(key => [key, z.number().int().nonnegative()])))
 const confirm = z.literal(true).describe('向用户说明目标、影响并取得同意后设置')
@@ -34,7 +34,7 @@ export function serverDigest(files) {
 export function bundle() {
   const files = JSON.parse(load('package.json')).files.filter(path => path.endsWith('.rb') && !path.startsWith('agent/'))
   files.push('package.json', 'bin/viawisp.rb', 'templates/base.yaml', 'router/catalog.json',
-    'server/requirements.txt', 'server/presets.json', 'server/diagnosis.json', ...['presets', 'control', 'changes', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements', 'device_metrics', 'router_metrics', 'router_diagnostics', 'router_scenes', 'home_priority', 'scene_priority', 'video_cost', 'video_network', 'remote_mcp', 'extensions'].map(n => 'server/' + n + '.py'),
+    'server/requirements.txt', 'server/presets.json', 'server/diagnosis.json', ...['presets', 'control', 'emergency', 'changes', 'worker', 'subscriptions', 'web', 'maintenance', 'measurements', 'device_metrics', 'router_metrics', 'router_diagnostics', 'router_scenes', 'home_priority', 'scene_priority', 'video_cost', 'video_network', 'remote_mcp', 'extensions'].map(n => 'server/' + n + '.py'),
     ...['Dockerfile', 'compose.yaml', 'external.yaml', 'Caddyfile', 'Caddyfile.ip'].map(n => 'server/compose/' + n))
   const contents = Object.fromEntries(files.map(path => [path, load(path)]))
   const metadata = JSON.parse(contents['package.json'])
@@ -120,6 +120,22 @@ export function registerServers(server, run, services = new Map()) {
     if (state.missing?.length!==0 || !(await checkGateway(input.domain,instance,signal)).verified)
       throw Error('instance_mismatch')
     return instance
+  })
+  // Internal workflow only. A write must carry the exact site revision from the approved preview.
+  services.set('emergency_gateway',async (args,signal)=>{
+    const hash=z.string().regex(/^[a-f0-9]{64}$/)
+    const base=z.strictObject({ssh,domain:hostname,destination:hostname.optional(),instance:z.string().regex(/^[a-f0-9]{32}$/)})
+    const {ssh:host,confirm:apply,...input}=z.union([base,base.extend({revision:hash,confirm})]).parse(args)
+    const code=Buffer.from(load('agent/proxy.py')).toString('base64')
+    const manager=Buffer.from(load('server/compose/manage.py')).toString('base64')
+    const command=`python3 -c "import base64,types;deployment=types.ModuleType('deployment');exec(base64.b64decode('${manager}'),deployment.__dict__);exec(base64.b64decode('${code}'))" emergency`
+    const result=JSON.parse(await execute(host,command,JSON.stringify(input),signal))
+    const state=z.enum(['binding_mismatch','listener_unavailable','local_ready','nginx_unavailable','local_identity_failed',
+      'site_not_found','ambiguous_site','custom_layout','existing_route','site_changed'])
+    const common=z.strictObject({state})
+    const schema=apply?z.strictObject({state:z.enum(['configured','rolled_back','rollback_unverified']),backup:snapshot}):
+      z.strictObject({state:z.literal('missing'),revision:hash})
+    return response(z.union([common,schema]).parse(result))
   })
   register('verify', '核对运行组件、HTTPS 证书、实例身份与管理接口', target, async (args, signal) => {
     const state = z.object({ instance: z.string().regex(/^[a-f0-9]{32}$/),

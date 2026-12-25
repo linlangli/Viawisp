@@ -3,15 +3,18 @@ import {endpoint,hostname} from './onboarding.mjs'
 import {ssh} from './ssh.mjs'
 import {digest, key} from './workflow-state.mjs'
 import {inventory,acceptService} from './workflow-checks.mjs'
+import {gatewayStep} from './workflow-emergency.mjs'
 
 const target={domain:endpoint.optional(),ssh:ssh.optional()}
 const proxy=z.enum(['external','caddy']).optional()
+const emergency=z.literal(true).optional().describe('接入后单独预览开启应急节点，仍需本人确认。')
 const onboard=z.literal(true).optional().describe('接入完成后引导创建订阅，每一步独立确认。')
 export const serverInputs={
-  'server.setup':z.strictObject({...target,proxy,onboard}),
+  'server.emergency_gateway':z.strictObject({}),
+  'server.setup':z.strictObject({...target,proxy,onboard,emergency}),
   'server.pair':z.strictObject({ssh}),
   'server.site':z.strictObject({domain:hostname,ssh,service:z.enum(['nginx','caddy']),accept_acme_terms:z.boolean()}),
-  'server.connect':z.strictObject({domain:endpoint.optional(),onboard,method:z.enum(['saved','file','service_ssh']).optional(),service_ssh:ssh.optional()}),
+  'server.connect':z.strictObject({domain:endpoint.optional(),onboard,emergency,method:z.enum(['saved','file','service_ssh']).optional(),service_ssh:ssh.optional()}),
   ...Object.fromEntries(['upgrade','repair','backup','restore'].map(op=>['server.'+op,z.strictObject({
     ...target,...(op==='upgrade'?{when:z.literal('needed').optional()}:{}),...(op==='restore'?{backup:z.string().regex(/^[a-f0-9]{24}$/)}:{})
   })]))
@@ -93,7 +96,7 @@ export async function serverStep(ctx,intent,input){
       plan.guard=stable(state)
       plan.message+=(state.https==='external'?' 外部反代需单独配置并验证。':' 需同意 Let’s Encrypt 订户协议，申请和续期证书。')+
         (action==='server.migrate'?' 迁移保留原数据和令牌，到期任务可能立即执行。':' 将下载并启动服务。')
-      plan.continuation={intent:'server.connect',input:{domain,method:'service_ssh',service_ssh:ssh,...(input.onboard&&{onboard:true})}}
+      plan.continuation={intent:'server.connect',input:{domain,method:'service_ssh',service_ssh:ssh,...(input.onboard&&{onboard:true}),...(input.emergency&&{emergency:true})}}
     }
     return plan
   }
@@ -111,6 +114,8 @@ export async function serverStep(ctx,intent,input){
     if(server.state==='matched')return done({skipped:true},'已核对服务端构建，一致，跳过升级。')
   }
   const saved=await call('server binding')
+  if(intent==='server.emergency_gateway'&&!saved.ssh)
+    return block('binding_required','应急网关维护需要已核实的主机关联。')
   if(saved.domain!==domain || saved.ssh && ssh && !sameHost(saved.ssh,ssh))
     return block('binding_mismatch','主机与已保存关联不一致，先核对连接。')
   if(!saved.ssh && !ssh)return ask('ssh',sshQuestion)
@@ -126,6 +131,7 @@ export async function serverStep(ctx,intent,input){
   // A stopped stack may be repaired only through its previously pinned host.
   if(intent==='server.repair'&&!expected)return block('binding_required','修复需要已核验的部署关联。')
   const identity=intent==='server.repair'?null:await verify()
+  if(intent==='server.emergency_gateway')return gatewayStep(ctx,host,identity,verify)
   // Scheduled jobs may republish while the image builds. Compare the stable
   // subscription identity and binding, not timestamps or measured node counts.
   const before=intent==='server.upgrade'?await inventory(call):null

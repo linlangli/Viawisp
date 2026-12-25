@@ -1,4 +1,5 @@
 """Device-only observations. No imports from the ranking or publication paths."""
+import emergency
 import hashlib
 import json
 import statistics
@@ -99,7 +100,7 @@ def unpack(store, row):
 
 def save(store, sid, device, network, data):
     key = (sid, device, network)
-    query = "SELECT profile,pid FROM served_subscriptions JOIN bindings ON sid=id WHERE id=? AND paused=0"
+    query = "SELECT profile,pid FROM delivered_subscriptions JOIN bindings ON sid=id WHERE id=? AND paused=0"
     with store.transaction(False) as db:
         row = db.execute(query, (sid,)).fetchone()
     if not row:
@@ -108,6 +109,8 @@ def save(store, sid, device, network, data):
     if hashlib.sha256(body.encode()).hexdigest() != data.digest:
         raise HTTPException(409, "subscription_changed")
     proxies = yaml.safe_load(body)["proxies"]
+    if proxies and emergency.is_emergency(proxies[-1]):
+        proxies.pop()
     now = int(time.time())
     measured = now if data.measured_at is None else data.measured_at
     if not now - WINDOW <= measured <= now + 60:
@@ -174,7 +177,7 @@ def save(store, sid, device, network, data):
 def read(store, sid, device, network, *, ranking=False):
     now = int(time.time())
     with store.transaction(False) as db:
-        row = db.execute("""SELECT measured,payload,profile,paused FROM device_reports JOIN served_subscriptions ON sid=id
+        row = db.execute("""SELECT measured,payload,profile,paused FROM device_reports JOIN delivered_subscriptions ON sid=id
                             WHERE sid=? AND device=? AND network=? AND measured>=?""",
                          (sid, device, network, now - WINDOW)).fetchone()
     result = dict(origin="device", usage="user_experience", device=device, network=network, nodes=[], current=False,
@@ -207,6 +210,8 @@ def read(store, sid, device, network, *, ranking=False):
     legacy = {n["name"]: n for n in report["nodes"] if "index" not in n}
     states = set()
     for index, proxy in enumerate(yaml.safe_load(row["profile"])["proxies"]):
+        if emergency.is_emergency(proxy):
+            continue
         items = report["samples"].get(str(index), {})
         baseline = full.get(index) or legacy.get(proxy["name"])
         if baseline and "network" not in items:

@@ -83,7 +83,7 @@
 2. 先 ssh_inspect。遇到 unknown_host_key 或 authentication_failed，说明将创建专用 Ed25519 密钥、向指定账号追加公钥。获准后调用 ssh_setup，把返回的 local_command 交给用户本人在本机终端执行。不要代跑配对命令，不在会话中接收密码。配对请求十分钟内一次有效。用户应对照主机控制台确认指纹。遇到 host_key_changed 必须暂停并核实变化原因，不删除 known_hosts 或跳过验证。配对后再检查。
 3. 调用 server_plan。SSH 目标为稳定公网 IPv4 时可不传 domain，后续工具使用计划返回的 domain。SSH 别名和内网地址需要用户提供真实公网入口。已有域名时用 dns_check 核对 A/AAAA 记录和目标，说明设置方法并复查。无域名时选择内置 Caddy 和公网 IPv4，自动使用短期 ACME 证书，提醒用户 IP 变化会影响旧地址。不要关闭 TLS 校验、使用自签名证书或降级 HTTP。
 4. 展示依赖、内存、磁盘、监听端口、UFW 和代理情况。missing 非空时，在全新 Debian/Ubuntu 系统经用户明确授权后用 server_prepare 安装 Python 3、Docker 官方软件源和 Engine/Compose，启用 Docker。使用 root 或经明确许可的 ssh.sudo=true（需要免交互 sudo），确认后保持同一 SSH 身份和 sudo 选项。已有 Docker 异常或其他容器运行时先诊断，不卸载已有软件。重新运行 server_plan，处理 blockers 后再继续。
-5. 提醒用户在云安全组和本机防火墙放行 TCP 80、443，保留 SSH 访问，禁止向公网开放 8765/8766。监听检测不能证明公网可达。若发现已有网关，遵循下方反向代理流程。讲清楚联网下载、证书申请与服务条款，取得授权。证书由网关管理，无需用户手动续期。
+5. 提醒用户在云安全组和本机防火墙放行 TCP 80、443，保留 SSH 访问，禁止向公网开放 8765/8766/8767。监听检测不能证明公网可达。若发现已有网关，遵循下方反向代理流程。讲清楚联网下载、证书申请与服务条款，取得授权。证书由网关管理，无需用户手动续期。
 6. 安装后先 server_verify，检查进程、公开 HTTPS 证书到期时间、实例标识和匿名管理接口拒绝访问。新证书可能需等待，失败时先 network_check、dns_check 和 server_inspect，核实端口、证书、云防火墙和上游，禁止盲目重复部署。确认是已托管实例组件停机时可获准使用 server_repair，再次验证。成功后 server_connect、doctor、subscription_list，继续引导添加机场、策略和自动更新。
 7. 用户已有公网 IP 实例并希望增加域名时，仅在内置 Caddy 模式下，先核实新域名只解析到该 IP，经授权调用 server_add_domain（domain 原 IP，alias 新域名）。分别 server_verify 两个入口，确认后用新域名 server_connect。同一令牌仍可用于原 IP，不重新创建订阅。
 

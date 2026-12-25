@@ -16,5 +16,6 @@
         max_size 2MB
     }
     respond /.well-known/viawisp "{$INSTANCE}" 200
+    reverse_proxy /viawisp-emergency api:8767
     reverse_proxy api:8766
 }

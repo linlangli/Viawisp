@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from device_metrics import Digest, Strict
 from subscriptions import PROFILE_LIMIT
 import router_metrics as rm
+import emergency
 import scene_priority as sp
 
 from extensions import BusinessKind, SCENES
@@ -143,9 +144,10 @@ def refresh_baseline(store, db, sid, body):
     try:
         baseline = base_groups(body, sp.choices(db, sid))
         if baseline:
-            encoded = store.cipher.encrypt(json.dumps(dict(rm.mapping(baseline), base_digest=rm.digest(body))).encode())
+            delivered = emergency.edition(db, sid, baseline)
+            encoded = store.cipher.encrypt(json.dumps(dict(rm.mapping(delivered), base_digest=rm.digest(body))).encode())
             db.execute("INSERT OR REPLACE INTO home_editions VALUES(?,?,?,?)",
-                       (sid, rm.digest(baseline), int(time.time()), encoded))
+                       (sid, rm.digest(delivered), int(time.time()), encoded))
             db.execute("UPDATE flat_scenes SET baseline=? WHERE sid=?", (baseline, sid))
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, yaml.YAMLError, HTTPException):
         # The profile trigger already invalidated the previous edition.
@@ -159,6 +161,9 @@ def evidence(store, db, rid, sid, latest, base, active, dest):
         return dest
     if active and fingerprint == rm.digest(active):
         return rm.mapping(active)
+    current = db.execute("SELECT profile FROM delivered_subscriptions WHERE id=?", (sid,)).fetchone()
+    if current and fingerprint == rm.digest(current[0]):
+        return rm.mapping(current[0])
     pin = db.execute("SELECT mapping FROM router_maps WHERE rid=? AND digest=?", (rid, fingerprint)).fetchone()
     if not pin:
         return None
@@ -379,7 +384,9 @@ def evaluate(store, rid, change=None, *, scheduled=False, preview_only=False):
                     raise conflict
                 variants.clear()
         documents = [v[2] for v in variants] + [home_body, baseline]
-        for body in dict.fromkeys(filter(None, documents)):
+        with store.transaction(False) as db:
+            deliveries = [emergency.edition(db, sid, body) for body in dict.fromkeys(filter(None, documents))]
+        for body in filter(None, deliveries):
             encrypted = store.cipher.encrypt(json.dumps(dict(rm.mapping(body), base_digest=rm.digest(row["profile"]))).encode())
             maps.append((sid, rm.digest(body), now, encrypted))
     with store.transaction() as db:

@@ -8,6 +8,7 @@ x-service: &service
   read_only: true
   tmpfs: [/tmp:mode=1777]
   environment: &data
+    VIAWISP_NODE_HOST: ${DOMAIN:?}
     PILOT_DATA_KEY: ${PILOT_DATA_KEY:?}
 
 services:

@@ -33,6 +33,8 @@ class RequestError(Exception):
 
 
 class SubscriptionStore:
+    managed_view = 'served_subscriptions'
+
     def __init__(self, directory):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = directory / "subscriptions.sqlite3"
@@ -131,7 +133,7 @@ class SubscriptionStore:
         with closing(self.connect()) as db:
             # The standalone v1 download service may share a managed v2 database.
             managed = db.execute("SELECT 1 FROM sqlite_master WHERE type='view' AND name='served_subscriptions'").fetchone()
-            query = ("SELECT profile FROM served_subscriptions WHERE token=? AND paused=0" if managed else
+            query = (f"SELECT profile FROM {self.managed_view} WHERE token=? AND paused=0" if managed else
                      "SELECT profile FROM subscriptions WHERE token=? AND paused=0")
             entry = db.execute(query, (token,)).fetchone()
         if entry is None:

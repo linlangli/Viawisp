@@ -41,9 +41,9 @@ def snapshot(directory, key, stream, restore=False):
                     raise ValueError("router_credentials_changed")
                 # Keep current access across restore, never resurrect a revoked bearer.
                 with copy:
-                    copy.execute("DELETE FROM control_meta WHERE name='remote_mcp' OR name GLOB 'client:*'")
+                    copy.execute("DELETE FROM control_meta WHERE name IN ('remote_mcp','emergency') OR name GLOB 'client:*'")
                     copy.executemany("INSERT INTO control_meta VALUES(?,?)",
-                                     db.execute("SELECT name,value FROM control_meta WHERE name='remote_mcp' OR name GLOB 'client:*'"))
+                                     db.execute("SELECT name,value FROM control_meta WHERE name IN ('remote_mcp','emergency') OR name GLOB 'client:*'"))
                 copy.backup(db)
             else:
                 with path.open("rb") as source:

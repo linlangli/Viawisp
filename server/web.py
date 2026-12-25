@@ -1,5 +1,6 @@
 """Compose entry point. Public downloads and credential-free instance check."""
 import os
+from contextlib import asynccontextmanager
 from remote_mcp import gateway
 from pathlib import Path
 
@@ -25,7 +26,19 @@ def application(store):
     def identity(request):
         return Response(os.environ["INSTANCE"], headers={"Cache-Control": "no-store"})
 
-    endpoint, lifespan = gateway(store)
+    endpoint, remote_lifespan = gateway(store)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        async with remote_lifespan(app):
+            if store.gateway.host:
+                store.gateway.thread.start()
+            try:
+                yield
+            finally:
+                if store.gateway.host:
+                    store.gateway.close()
+
     return Starlette(lifespan=lifespan, routes=[
         Route("/api/v2/mcp", endpoint, methods=["POST"]),
         Route("/.well-known/viawisp", identity, methods=["GET"]),

@@ -7,6 +7,8 @@ import {normalizeRequest,regionRequest} from './workflow-phrases.mjs'
 import {stepName} from './workflow-rules.mjs'
 
 const labels={
+  'server.emergency_gateway':'检查并修复应急网关',
+  'server.emergency':'配置服务器应急节点','emergency.status':'查看应急节点',
   'policy.batch':'批量编辑分组','policy.batch.compile':'批量编译分组',
   'workflow.run':'按步骤处理订阅','source.cleanup':'核对失效机场','policy.wizard':'引导配置分组策略',
   versions:'检查组件版本','workflow.latest':'查询最近任务',
@@ -150,6 +152,18 @@ export function recommend(request,env,lookup,repair){
   }else for(const phrase of positive){
     const clause=phrase.toLowerCase()
     const server=serverWords.test(clause),router=routerWords.test(clause)
+    if(/应急.*(?:网关|反代|转发)/.test(clause)&&/修复|补齐/.test(clause)&&!readonly&&!changeQuestion.test(clause)){
+      add('server.emergency_gateway')
+      continue
+    }
+    if(/应急节点|应急线路/.test(clause)){
+      const action=/关闭|停用|禁用/.test(clause)?'disable':/轮换|重置/.test(clause)?'rotate':
+        /启用|开启|打开/.test(clause)?'enable':null
+      if(!action||readonly||changeQuestion.test(clause))add('emergency.status')
+      else if(action==='enable'&&/部署/.test(clause))add('server.setup',{emergency:true})
+      else add('server.emergency',{action})
+      continue
+    }
     if(readonly&&/订阅/.test(clause)&&/更新|刷新/.test(clause)&&!server&&!router){
       add('subscription',resolve(selected))
       continue
@@ -283,7 +297,18 @@ export function summarize(result,tool,intent){
   if(status==='needs_confirmation'&&result.approval?.command)step='请本人在终端核对并批准本次计划。'
   if(status==='blocked'&&result.reason==='paused')outcome='订阅已暂停，跳过下载'
   if(status==='blocked'&&result.reason==='download_unverified')outcome='订阅下载或解析未通过'
+  if(key==='server.emergency'&&count(data.subscriptions))
+    scope='应急设置影响全部受管订阅，当前未暂停 '+data.subscriptions+' 条。'
+  if(['server.emergency','emergency.status'].includes(key)&&status==='succeeded'&&typeof data.enabled==='boolean'){
+    outcome=data.enabled?(data.verified?'已开启，监听和 TLS 握手通过':'已开启，入口待核实'):'已关闭'
+    if(!next&&data.enabled)step=data.verified?'更新客户端订阅，可在终端导出独立应急配置。':'请检查 HTTPS 网关的 WebSocket 转发。'
+  }
   if(status==='needs_confirmation'&&key==='server.upgrade')scope+='先备份，重启时订阅下载可能短暂中断。'
+  if(key==='server.emergency_gateway'&&status==='needs_confirmation')
+    scope=(data.previous_host?'应急入口从 '+data.previous_host+' 切换到 '+data.host+'，重建服务容器。':'')+
+      '备份站点，补充应急路径并平滑重载 Nginx，可能短暂影响 HTTPS 连接。'
+  if(key==='server.emergency_gateway'&&status==='succeeded'&&data.verified)
+    step='核对订阅下载，更新客户端订阅和独立配置，再实测应急节点。'
   if(key==='subscription.verify'||data.skipped)scope='只读检查，无配置变更。'
   if(data.sequence?.merged)scope+=' 已合并重复刷新。'
   if(status==='succeeded'&&action==='workflow.run'&&next?.arguments?.intent==='workflow.run'&&next.arguments.input?.steps?.length)

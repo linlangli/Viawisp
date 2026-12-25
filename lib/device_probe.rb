@@ -179,6 +179,8 @@ module DeviceProbe
       File.binread(path)
     end
     nodes = profile_yaml(body.force_encoding('UTF-8')).fetch('proxies')
+    nodes.pop if nodes.last && nodes.last['type'] == 'vless' && nodes.last['name'].start_with?('🆘 Viawisp 应急节点') &&
+                 nodes.last.dig('ws-opts', 'path') == '/viawisp-emergency'
     raise '仅支持 1 至 2000 个节点' unless nodes.size.between?(1, 2000)
     started = Time.now.to_i
     samples = Array.new(nodes.size)

@@ -38,6 +38,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 |---|---|
 | `client` | `{}` |
 | `device` | `id? string, subscription_name? string, context_id? string` |
+| `emergency.status` | `{}` |
 | `history` | `id? string, subscription_name? string, context_id? string` |
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
@@ -68,6 +69,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 |---|---|
 | `client` | `{}` |
 | `device` | `id? string, subscription_name? string, context_id? string` |
+| `emergency.status` | `{}` |
 | `history` | `id? string, subscription_name? string, context_id? string` |
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
@@ -129,10 +131,12 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `router.unsync` | `connection_id? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `router.upgrade` | `connection_id? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `server.backup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
-| `server.connect` | `domain? string, onboard? true, method? saved / file / service_ssh, service_ssh? {host string, user? string, port? integer, sudo? boolean}, forbid? [restart / publish / router / server / write / other_subscriptions]` |
+| `server.connect` | `domain? string, onboard? true, emergency? true, method? saved / file / service_ssh, service_ssh? {host string, user? string, port? integer, sudo? boolean}, forbid? [restart / publish / router / server / write / other_subscriptions]` |
+| `server.emergency` | `action enable / rotate / disable, domain? string, onboard? true, forbid? [restart / publish / router / server / write / other_subscriptions]` |
+| `server.emergency_gateway` | `forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `server.pair` | `ssh {host string, user? string, port? integer, sudo? boolean}, forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `server.repair` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
-| `server.setup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, proxy? external / caddy, onboard? true, forbid? [restart / publish / router / server / write / other_subscriptions]` |
+| `server.setup` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, proxy? external / caddy, onboard? true, emergency? true, forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `server.site` | `domain string, ssh {host string, user? string, port? integer, sudo? boolean}, service nginx / caddy, accept_acme_terms boolean, forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `server.upgrade` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, when? needed, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `source.add` | `id? string, subscription_name? string, values? {source_id string} 或 {source_id string, name string, handle string}, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |

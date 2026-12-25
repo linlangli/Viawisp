@@ -146,6 +146,29 @@ class ClientAuthTest < Minitest::Test
     end
   end
 
+  def test_emergency_export_without_subscriptions
+    FileUtils.mkdir_p(@state)
+    File.write(@file, JSON.generate(url: 'https://service.test', menu_role: 'admin'))
+    env = @env.merge('RUBYOPT' => '-r./test/remote_access_stub')
+    PTY.spawn(env, File.expand_path('../bin/viawisp', __dir__)) do |r, w, pid|
+      assert r.expect('2. 导出独立应急节点', 5)
+      w.puts '2'
+      screen = r.expect('重新导出', 5).first
+      refute_includes screen, '0465d74a'
+      assert_includes screen, '已导出'
+      w.puts
+      assert r.expect('输入编号', 5)
+      w.puts 'q'
+      r.read
+      Process.wait(pid)
+      assert_predicate $?, :success?
+    end
+    files = Dir.glob(File.join(@state, 'exports', '*.yaml'))
+    assert_equal 1, files.size
+    assert_equal 0600, File.stat(files.first).mode & 0777
+    assert_includes File.read(files.first), '0465d74a'
+  end
+
   def test_daily_menu
     login('admin', @admin)
     File.write(@file, JSON.generate(url: @origin, menu_role: 'admin'))

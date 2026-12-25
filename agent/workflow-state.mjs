@@ -21,7 +21,7 @@ const domain=z.string().max(253).regex(/^[a-zA-Z0-9.-]+$/)
 const snapshot=z.string().regex(/^[a-f0-9]{24}$/)
 const onboard=z.literal(true).optional()
 const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
-const serverInput=z.strictObject({domain:domain.optional(),ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),onboard,
+const serverInput=z.strictObject({domain:domain.optional(),ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),onboard,emergency:z.literal(true).optional(),
   when:z.literal('needed').optional(),backup:snapshot.optional(),service:z.enum(['nginx','caddy']).optional(),accept_acme_terms:z.boolean().optional(),...limits})
 const serverPlan=z.strictObject({
   intent:z.enum(['server.upgrade','server.restore','server.backup','server.repair','server.setup','server.site','server.pair']),
@@ -52,8 +52,9 @@ const record=z.strictObject({
   follow:z.union([
     z.strictObject({intent:z.literal('workflow.run'),input:z.strictObject({id:resource,steps:sequenceSteps,anchor:hash,...limits})}),
     z.strictObject({intent:z.enum(['server.setup','server.connect']),input:z.strictObject({
-      domain,onboard,ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),service_ssh:ssh.optional(),
+      domain,onboard,emergency:z.literal(true).optional(),ssh:ssh.optional(),proxy:z.enum(['caddy','external']).optional(),service_ssh:ssh.optional(),
       method:z.literal('service_ssh').optional()})}),
+    z.strictObject({intent:z.literal('server.emergency'),input:z.strictObject({domain,action:z.literal('enable'),onboard})}),
     z.strictObject({intent:z.literal('subscription.setup'),input:z.strictObject({
       domain,source_id:resource.optional(),profile_id:resource.optional()})}),
     z.strictObject({intent:z.literal('subscription.verify'),input:z.strictObject({id:resource})})

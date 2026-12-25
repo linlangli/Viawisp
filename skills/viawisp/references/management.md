@@ -156,3 +156,12 @@
 - 例如 `viawisp_plan({"intent":"workflow.run","input":{"id":"daily","steps":["subscription.verify",{"step":"subscription.refresh","when":"failure"}],"forbid":["router"]}})`。以 data.sequence.condition、skipped 和 message 为准，向用户说明已跳过的操作。
 - transition 描述当前状态。awaiting_input 和 awaiting_selection 按提示澄清，awaiting_approval 必须按当前授权方式确认。polling 只查原编号，continuing 按 next 进入下一步，review 仅进行指示的核对或独立恢复预览。completed 表示该流程完成，stopped 表示停止。terminal=true 时不要继续该流程。
 - 续接步骤须照抄 next.arguments，保留 anchor、订阅、条件、限制和顺序。只读步骤产生的续接引用在当前进程保留五分钟。写步骤的后续入口仅在原任务核验成功后开放，有效期随本机任务记录。transition_used 时查询原任务，禁止重建写操作。恢复或重试仍须遵守原要求并单独授权。
+
+## 服务器应急节点
+
+- 查询 `viawisp_status({"intent":"emergency.status"})`。enabled 表示配置，ready 表示内部监听，verified 表示当前检查结果。只在 enabled、ready、verified 都为真时报告入口握手已核实，不据此推断实际出口质量。旧版本需单独预览 server.upgrade。
+- 开启 `viawisp_plan({"intent":"server.emergency","input":{"action":"enable"}})`。可在无订阅时使用。作用于当前实例的全部受管订阅，旧版未绑定订阅不变。每个链接凭据独立。轮换传 rotate，关闭传 disable。旧凭据失效后更新订阅，重新导出独立文件。只预览或未核实时不要重复执行。
+- 内置 Caddy 复用 443。既有外部站点需将 /viawisp-emergency 的 WebSocket 请求转到本机 8767，禁止向公网开放内部端口。核验失败先查状态和网关配置，不能绕过插件修改服务器。
+- 当 ready 为真而 verified 为假时，通过 `viawisp_plan({"intent":"server.emergency_gateway"})` 检查已绑定实例的 Nginx。只为专用 HTTPS 站点补缺失的转发。旧域名解析失败时可改用同一实例已核实的管理别名，须说明域名变化、容器重建和短暂中断。重载前备份站点，本机握手失败自动回滚。公网未核实时复查 emergency.status，禁止重放。站点备份与数据库快照分开，不能用 server.restore 恢复站点。
+- 入口通过后核实 subscription.verify，再按需单独预览 device.probe，传 mode=network 及实际应急节点名。确认后只在本机检测，按 sample.network 的有效样本报告结果。
+- 建议提前刷新客户端，保持「自动切换」，手动固定线路时可直接选「🆘 Viawisp 应急节点」。独立文件含凭据，仅由管理员在本机终端导出。局域网策略回退仍用 viawisp recover。

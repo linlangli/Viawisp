@@ -113,7 +113,7 @@ class Deployment(unittest.TestCase):
         plan = manage.main("inspect", self.domain, requested="external")
         self.assertEqual(plan["action"], "deploy")
         bind = manage.socket.socket.return_value.__enter__.return_value.bind
-        self.assertEqual([c.args[0] for c in bind.call_args_list], [('127.0.0.1', 8765), ('127.0.0.1', 8766)])
+        self.assertEqual([c.args[0] for c in bind.call_args_list], [('127.0.0.1', 8765), ('127.0.0.1', 8766), ('127.0.0.1', 8767)])
 
     def test_failed_start_resumes_only_on_same_domain_and_keeps_keys(self):
         with patch.object(manage, "start", side_effect=RuntimeError):

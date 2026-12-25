@@ -6,6 +6,7 @@ import {resolve,join} from 'node:path'
 import {Client} from '@modelcontextprotocol/sdk/client/index.js'
 import {StdioClientTransport} from '@modelcontextprotocol/sdk/client/stdio.js'
 import {workflows} from '../agent/workflow.mjs'
+import {emergencyStep,gatewayStep} from '../agent/workflow-emergency.mjs'
 import {approvalProblem,journal} from '../agent/workflow-state.mjs'
 import {management} from '../agent/management.mjs'
 
@@ -55,7 +56,15 @@ function fixture(t){
     state.reads.push(op)
     switch(op){
       case 'auth status':return reply(state.auth)
-      case 'doctor':return reply({api:2,task_protocol:1,source_workflows:1,server_version:state.version??'v',server_digest:state.active})
+      case 'server emergency':
+        if(data){
+          state.writes.push(data.action)
+          assert.equal(data.origin,state.auth.url)
+          assert.equal(data.revision,state.emergency.revision)
+          state.emergency={...state.emergency,enabled:false,ready:false,revision:'e'.repeat(64)}
+        }
+        return reply(state.emergency)
+      case 'doctor':return reply({api:2,emergency:state.emergency?1:0,task_protocol:1,source_workflows:1,server_version:state.version??'v',server_digest:state.active})
       case 'subscription list':return reply(state.subscriptions)
       case 'subscription verify one':
       case 'subscription verify two':
@@ -597,4 +606,114 @@ test('conditional server check skips a matching build, stops on unknown and resu
   assert.equal(check.status,'succeeded',check.message)
   assert.equal(check.transition.state,'completed')
   assert.equal(s.writes.length,1)
+})
+
+test('opt-in emergency node uses a separate, scoped approval even without any subscriptions',async t=>{
+  const s=fixture(t)
+  s.subscriptions=[]
+  const setup=await s.flow('plan',{intent:'server.setup',input:{emergency:true,onboard:true}})
+  assert.equal(setup.status,'succeeded')
+  assert.equal(setup.next.arguments.intent,'server.emergency')
+  const request=setup.next.arguments
+  assert.equal((await s.flow('plan',request)).reason,'upgrade_required')
+  s.emergency={host:'example.test',enabled:false,ready:false,revision:'b'.repeat(64),subscriptions:0}
+  const status=await s.flow('status',{intent:'emergency.status'})
+  assert.equal(status.data.enabled,false)
+  assert.deepEqual((await s.flow('discover',{request:'开启服务器应急节点'})).next.arguments.input,{action:'enable'})
+  const plan=await s.flow('plan',request)
+  assert.equal(plan.status,'needs_confirmation')
+  assert.equal(plan.risk,'high')
+  assert.equal(plan.data.subscriptions,0)
+  assert.doesNotMatch(JSON.stringify(plan),/bbbbbbbb/)
+  s.approve=false
+  assert.equal((await s.execute(plan)).reason,'declined')
+  assert.deepEqual(s.writes,[])
+  s.approve=true
+  s.emergency.enabled=true
+  const intent='server.emergency'
+  assert.equal((await s.flow('plan',{intent,input:{action:'rotate',forbid:['other_subscriptions']}})).reason,'constraint_conflict')
+  const disable=await s.flow('plan',{intent,input:{action:'disable'}})
+  assert.equal((await s.execute(disable)).status,'succeeded')
+  assert.deepEqual(s.writes,['disable'])
+  s.auth.admin=false
+  assert.equal((await s.flow('status',{intent:'emergency.status'})).reason,'admin_required')
+})
+
+test('gateway repair binds the preview, retains the backup and requires a public handshake',async()=>{
+  const info={host:'example.test',enabled:true,ready:true,revision:'a'.repeat(64),subscriptions:1}
+  const instance='a'.repeat(32),revision='b'.repeat(64),backup='c'.repeat(24)
+  let changes=0,reachable=false
+  const ctx={call:async()=>info,block:reason=>({reason}),done:data=>({data,status:'succeeded'}),
+    stage:(message,data,apply)=>({message,apply}),service:async (name,args)=>{
+      assert.equal(name,'emergency_gateway')
+      assert.equal(args.instance,instance)
+      if(!args.confirm)return {state:'missing',revision}
+      assert.equal(args.revision,revision)
+      changes++
+      return {state:'configured',backup}
+    }}
+  const plan=()=>gatewayStep(ctx,{host:'host'},instance,async()=>instance,async()=>changes>0&&reachable)
+  const changed=await plan()
+  info.revision='d'.repeat(64)
+  assert.equal((await changed.apply()).reason,'context_changed')
+  assert.equal(changes,0)
+  const failed=await (await plan()).apply()
+  assert.equal(failed.status,'recoverable')
+  assert.equal(failed.data.result.backup,backup)
+  changes=0
+  reachable=true
+  assert.equal((await (await plan()).apply()).status,'succeeded')
+  assert.equal((await plan()).status,'succeeded')
+  assert.equal(changes,1)
+})
+
+test('only a continuing DNS failure allows switching the emergency endpoint to the connected alias',async()=>{
+  const old='old.example.org',alias='api.example.org',instance='a'.repeat(32)
+  const current={host:old,enabled:true,ready:true,revision:'a'.repeat(64),subscriptions:1}
+  let failure='dns',writes=0
+  const ctx={auth:{url:'https://'+alias},call:async()=>current,block:reason=>({reason}),done:data=>({data,status:'succeeded'}),
+    stage:(message,data,apply)=>({message,data,apply}),service:async (name,args)=>{
+      assert.equal(args.destination,alias)
+      if(!args.confirm)return {state:'missing',revision:'b'.repeat(64)}
+      writes++
+      current.host=alias
+      return {state:'configured',backup:'c'.repeat(24)}
+    }}
+  const probe=async (host,signal,diagnostics)=>{
+    if(host===alias)return true
+    diagnostics.failure=failure
+    return false
+  }
+  const plan=()=>gatewayStep(ctx,{host:'host'},instance,async()=>instance,probe)
+  const first=await plan()
+  assert.equal(first.data.previous_host,old)
+  assert.equal(first.data.host,alias)
+  assert.match(first.message,/重建/)
+  failure='tls'
+  assert.equal((await first.apply()).reason,'context_changed')
+  assert.equal(writes,0)
+  failure='dns'
+  assert.equal((await (await plan()).apply()).status,'succeeded')
+  assert.equal(writes,1)
+})
+
+test('emergency activation needs a verified public handshake after the internal listener starts',async()=>{
+  for(const reachable of [false,true]){
+    let info={host:'example.test',enabled:false,ready:false,revision:'f'.repeat(64),subscriptions:1}
+    const ctx={
+      auth:{admin:true,url:'https://example.test'},
+      call:async cmd=>cmd==='doctor'?{emergency:1}:info,
+      done:data=>({status:'succeeded',data}),stage:(message,data,apply)=>({apply}),
+      run:async(cmd,{data})=>{
+        assert.equal(data.revision,info.revision)
+        assert.equal(data.confirm,true)
+        info={...info,enabled:true,ready:true,revision:'a'.repeat(64)}
+        return {structuredContent:{result:info}}
+      }
+    }
+    const plan=await emergencyStep(ctx,{action:'enable'},async host=>host===info.host&&reachable)
+    const result=await plan.apply()
+    assert.equal(result.status,reachable?'succeeded':'recoverable')
+    assert.doesNotMatch(JSON.stringify(result),/aaaaaaaa/)
+  }
 })
