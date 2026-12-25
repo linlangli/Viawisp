@@ -48,6 +48,7 @@
     "lib/keychain.rb",
     "templates/base.yaml",
     "README.md",
+    "docs/guide.md",
     "docs/openclash-plan.md",
     "router/bin/linux-arm64",
     "router/bin/linux-amd64",
