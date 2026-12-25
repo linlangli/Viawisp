@@ -21,7 +21,7 @@ jobs:
     uses: ./.github/workflows/test.yml
   publish_npm:
     needs: tests
-    runs-on: macos-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: npm-production
     permissions:
@@ -47,6 +47,10 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           registry-url: https://registry.npmjs.org
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: router/go.sum
       - run: npm install --global npm@11.11.0
       - run: ruby -c bin/viawisp.rb && ./bin/viawisp --version
       - run: npm run build:router && npm pack --ignore-scripts --dry-run

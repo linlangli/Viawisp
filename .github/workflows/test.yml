@@ -10,38 +10,75 @@ permissions:
 
 jobs:
   test:
-    runs-on: macos-15
-    timeout-minutes: 12
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
-      - name: Test local MCP and Skill installation
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: router/go.sum
+      - run: npm ci --ignore-scripts
+      - name: Test and build router binaries
         run: |
-          npm ci --ignore-scripts
           (cd router && go test ./... && go vet ./...)
           npm run build:router
           sh -n router/viawisp.init
           sh -n agent/openclash-router.sh
+      - name: Test MCP, onboarding and packaging
+        run: |
           npm test
-          /usr/bin/ruby test/client_auth.rb
-          /usr/bin/ruby test/setup_sync.rb
-          /usr/bin/ruby test/openclash_sync.rb
           bash -n install.sh
           sh -n agent/bootstrap.sh
           python3 test/onboarding_test.py
           python3 test/deploy_test.py
           ./bin/viawisp --version
           npm pack --dry-run
-      - name: Test configuration
-        run: /usr/bin/ruby test/policies.rb
       - name: Prepare isolated API tests
         run: |
           python3 -m venv "$RUNNER_TEMP/pilot-tests"
           "$RUNNER_TEMP/pilot-tests/bin/pip" install -r server/requirements.txt httpx
           "$RUNNER_TEMP/pilot-tests/bin/python" test/router_test.py
           "$RUNNER_TEMP/pilot-tests/bin/python" test/home_priority_test.py
+      - name: Test router and server with a pinned Mihomo kernel
+        run: |
+          curl -fsSL --retry 3 https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-linux-amd64-v1-v1.19.34.gz -o "$RUNNER_TEMP/core.gz"
+          echo "0c07340a01408d033dda4088ea2a4c1e4d82aeed7b2f84f7c046e93b6ff3290c  $RUNNER_TEMP/core.gz" | sha256sum -c -
+          gzip -dc "$RUNNER_TEMP/core.gz" > "$RUNNER_TEMP/mihomo"
+          chmod 700 "$RUNNER_TEMP/mihomo"
+          (cd router && MIHOMO_CORE="$RUNNER_TEMP/mihomo" go test -count=1 -run TestPolicyMihomo)
+          MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/control_test.py
+          MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/router_flow.py
+          MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/emergency_test.py
+
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: "1.26.x"
+          cache-dependency-path: router/go.sum
+      - name: Test macOS installation, keychain and launch agents
+        run: |
+          npm ci --ignore-scripts
+          npm run build:router
+          node --test test/openclash-collector.test.mjs
+          /usr/bin/ruby test/client_auth.rb
+          /usr/bin/ruby test/setup_sync.rb
+          /usr/bin/ruby test/openclash_sync.rb
+          /usr/bin/ruby test/policies.rb
+      - name: Prepare isolated API tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/pilot-tests"
+          "$RUNNER_TEMP/pilot-tests/bin/pip" install -r server/requirements.txt httpx
       - name: Test with a pinned Mihomo kernel
         shell: bash
         run: |
@@ -57,13 +94,9 @@ jobs:
           gzip -dc "$asset" > mihomo
           chmod 700 mihomo
           cd "$GITHUB_WORKSPACE"
-          (cd router && MIHOMO_CORE="$RUNNER_TEMP/mihomo" go test -count=1 -run TestPolicyMihomo)
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" /usr/bin/ruby test/menu_flow.rb
-          MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/control_test.py
-          MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/router_flow.py
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/device_flow.py
           MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/basic_mode.py
-          MIHOMO_CORE="$RUNNER_TEMP/mihomo" "$RUNNER_TEMP/pilot-tests/bin/python" test/emergency_test.py
 
   compose:
     runs-on: ubuntu-24.04
