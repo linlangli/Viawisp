@@ -109,6 +109,22 @@ Agent 可用 `viawisp_discover({"request":"升级服务端，软路由不用升�
 
 默认本机 MCP 支持[简易向导](skills/viawisp/references/management.md#简易向导)。Agent 可以直接转达不含链接和凭证的请求，按插件给出的选项编号或短答案继续。多步任务会列出已完成、已合并、条件跳过与待处理步骤。用户只需核对目标和预览，按提示完成本人授权。新机场的原始链接仅在本机终端执行 `viawisp import-source` 时输入。
 
+支持字符串 input 的本机协议 2 可以用 `viawisp_plan({"input":"日常订阅多久刷新一次？"})` 查询实际绑定的定时配置。只问方法时返回本机说明，明确只推荐时不生成变更预览。可说“选第 2 项”“返回上一步”“继续上次操作”或“取消”。文字不能授权。需要执行时仍按原预览由本人批准。
+
+#### Agent 宿主直接转发
+
+能取得原始用户消息的宿主可以使用 npm 包中的适配器。每个对话创建一次，按顺序转发用户主动交给 Viawisp 的消息，保留条件和排除项。请先移除链接、凭证和私密编号。适配器仅调用本机协议 2 的 `viawisp_plan`，不调用执行工具。
+
+```js
+import {createGuide} from 'viawisp/agent/guide.mjs'
+
+// client 是已连接本机 viawisp mcp 的 MCP 客户端
+const send = createGuide(client)
+const result = await send(userMessage)
+```
+
+展示 result.message、summary 和当前选项，再把下一轮用户答复交给同一个 send。每个适配器有独立的会话标识。未使用适配器的客户端在同一 MCP 连接内共用一个默认对话，若要交错管理多个任务，请使用显式的 session_id。问答与回退记录只保留在当前进程，过期后重新核对。宿主没有直传能力时，仍需要模型发出有效的工具调用。
+
 订阅名可以用「」标明，尤其适合名称含标点或操作词的情况。明确指定的名称找不到时，向导会请你核对，只有一条订阅也不会替换目标。同名时按编号选择。多项请求如果有步骤或条件无法完整处理，向导会在预览前停下。多组只需检查时可以加上“只编译，不保存”。
 
 选错订阅时，可以告诉 Agent “刚才的订阅选错了，重新让我选”。支持更正的向导会撤销旧问题或预览，保留原目标中的操作、条件和限制。新订阅需要你亲自选择，名称、来源等后续答案需重新核对。长列表每页最多 8 项，按当前页的编号选择或翻页。
@@ -533,7 +549,7 @@ puts latency.value if latency.status == :ok
 - [Skill](skills/viawisp/SKILL.md)保留入口、授权和结果核对规则。本机 `viawisp_discover` 传 `{"intent":"help"}` 查说明目录，传 `{"intent":"help.policy"}` 只读取分组主题，传业务意图查字段。说明来自随包分发的[分项指南](skills/viawisp/references/guides.md)，不访问服务。
 
 - 意图和输入字段由 MCP 注册表生成。新增意图或模板后运行 `npm run docs:generate` 并提交[参数表](skills/viawisp/references/intents.md)。测试和打包前会执行 `npm run docs:check` 检查文档是否同步。
-- `npm run test:requests` 将中文原话直接交给向导，在隔离数据上检查目标、操作顺序、条件、排除项、纠错、翻页、跨进程恢复和整批预览。无需启动模型，结果只衡量向导对这些请求的处理。
+- `npm run test:requests` 将中文原话直接交给向导，在隔离数据上检查目标、操作顺序、条件、排除项、纠错、翻页、跨进程恢复和整批预览。其中 10 个向导场景另用用户原话逐轮直传，不读取预设工具步骤。无需启动模型，结果只衡量向导对这些请求的处理。
 - `npm test` 在临时目录回放工具调用及文本 JSON 两种格式，覆盖复用、目标歧义、授权、断线恢复、诊断、来源追加和模板。回放通过仅说明接口行为符合预期。
 - 要对比实际模型，请在源码目录执行 `npm run test:models -- model-a model-b`，将示例名替换成本机已加载的模型名。默认访问 `http://127.0.0.1:11434/v1/chat/completions`，可用 `VIAWISP_EVAL_ENDPOINT` 指定其他回环 HTTP 地址。需要兼容 Chat Completions 和工具调用，使用本地推理服务。评测只提供 Skill、工具定义和虚构数据，执行目标均为测试替身。
 - 用 `npm run test:models -- --runs 3 --scenarios verify,autofill,denied --output /tmp/viawisp-eval.json model-a model-b` 对同一批场景重复评测。省略场景默认运行完整的 137 个用例，含 54 个条件表达、36 个追加与验证组合以及多分组、纠错、恢复等用例。`--suite core` 只跑原有 17 个场景。`--suite wizard` 单独运行新增的 10 个向导场景，包括选错目标、恢复、翻页、取消和条件失败。默认 1 轮，最多 20 轮。输出文件须为新文件。报告只保留统计和各场景结果，不记录对话。

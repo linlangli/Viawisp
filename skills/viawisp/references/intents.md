@@ -54,6 +54,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, context_id? string` |
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string, context_id? string` |
+| `subscription.schedule` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.verify` | `id? string, subscription_name? string, context_id? string` |
 | `versions` | `scope? server / router / all, context_id? string` |
 | `workflow.detail` | `detail_id string` |
@@ -84,6 +85,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, context_id? string` |
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string, context_id? string` |
+| `subscription.schedule` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.verify` | `id? string, subscription_name? string, context_id? string` |
 | `versions` | `scope? server / router / all, context_id? string` |
 | `workflow.detail` | `detail_id string` |
@@ -91,9 +93,9 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 
 ## viawisp_plan
 
-简易向导只传 input.request，保留条件，勿传链接或凭证。按 next 补 choice 或 answer。可按编号翻页。can_change_target 时可用 session_id 和 action=change_target 重新选。仅查询或预览。高级模式传 intent。policy.batch 批量编辑分组。
+简易向导首选 {"input":"用户原话"}。逐轮只传一句话、编号或回答，保留条件，不传链接或凭证。支持继续、返回上一步、选错了、取消、恢复草稿。只查或预览，不能执行。
 
-参数 `intent? string, input? object, workflow_id? string`
+参数 `intent? string, input? string 或 object, workflow_id? string`
 
 | intent | input |
 |---|---|

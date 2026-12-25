@@ -17,13 +17,15 @@ import {reportPlan,reportResult} from './workflow-diff.mjs'
 import {helpView} from './workflow-help.mjs'
 import {batchMode} from './workflow-batch.mjs'
 import {retryAnswer,schemaCorrection,withCorrection} from './workflow-correction.mjs'
-import {batchInput,businessFlow,compileInput,policyWizard,selectSubscription,subscriptionChoices,sequenceInput,wizardInput} from './workflow-business.mjs'
+import {batchInput,businessFlow,compileInput,policyWizard,selectSubscription,subscriptionChoices,sequenceInput,wizardInput,
+  scheduleInput,subscriptionSchedule} from './workflow-business.mjs'
 import {limits,conflict,transition} from './workflow-rules.mjs'
 import {expandAnswer,fillForm,hasForm,optionsFor} from './workflow-form.mjs'
 import {responseViews} from './workflow-output.mjs'
 import {startSteps,markSteps,completeSteps,presentProgress,progressFor} from './workflow-progress.mjs'
 import {choicePage,chooseTarget,originalOperation,shortView} from './workflow-choice.mjs'
 import {simpleWizard} from './workflow-simple.mjs'
+import {conversation,dialogControl} from './workflow-dialog.mjs'
 import {rememberDraft,restoreDraft,resumeStep,selectionKey,targetKey} from './workflow-drafts.mjs'
 
 const catalog=new Map()
@@ -90,6 +92,7 @@ add('status','versions',z.strictObject({scope:componentScope}),async(ctx,{scope}
 add('status','workflow.latest',z.strictObject({scope:componentScope,upgrade:z.boolean().optional()}),
   (ctx,input)=>ctx.latest(input))
 add('status','workflow.detail',z.strictObject({detail_id:key}), (ctx,input)=>ctx.detail(input.detail_id))
+add('status','subscription.schedule',scheduleInput,subscriptionSchedule)
 // Resume is expanded before dispatch. It never grants execution authority.
 const resumeInput=z.strictObject({task_id:key})
 catalog.set('workflow.resume',{tool:'plan',schema:resumeInput})
@@ -120,8 +123,9 @@ const tools={
     'request 只推荐入口，保留条件，去除链接或凭证。空参数发现环境。intent 查单项格式，help 查说明目录，help.policy 查分组向导。'],
   status:[operation,'只读查询。subscription.verify 验证下载，policy.compile 编译单组，policy.batch.compile 编译多组。按 workflow_id 查任务，空参数列任务与草稿。详情按 more。'],
   diagnose:[operation,'只读诊断。network 按 input.subscription_name 查询已有采集，不启动探测。同名按 workflow_id 和编号继续。'],
-  plan:[{...operation,input:input.describe('简易向导用 {"request":"完整目标"} 或 {"session_id":"原编号","choice":1}，非选择题用 answer。可更正目标时用原 session_id 和 action=change_target。高级模式按 intent 填字段。')},
-    '简易向导只传 input.request，保留条件，勿传链接或凭证。按 next 补 choice 或 answer。可按编号翻页。can_change_target 时可用 session_id 和 action=change_target 重新选。仅查询或预览。高级模式传 intent。policy.batch 批量编辑分组。'],
+  plan:[{...operation,input:z.union([z.string(),z.record(z.string(),z.unknown())]).optional()
+    .describe('一句话向导用字符串。兼容对象 {request}、{session_id,choice}、{session_id,answer} 和 action=change_target。高级模式按 intent 填对象。')},
+    '简易向导首选 {"input":"用户原话"}。逐轮只传一句话、编号或回答，保留条件，不传链接或凭证。支持继续、返回上一步、选错了、取消、恢复草稿。只查或预览，不能执行。'],
   recover:[operation,'预览恢复。undo 用回执，subscription.rollback 用版本，server.restore 用快照。'],
   execute:[{workflow_id:key,confirm:z.literal(true)},'只执行已授权计划。服务维护提交到后台，running 时按 next 查询原任务。超时用 status 查原编号，禁止重发。']
 }
@@ -221,7 +225,14 @@ const errorResult=e=>Object.hasOwn(errors,e?.message)?block(e.message,errors[e.m
 export function workflows({run,services,clock=Date.now,store=journal(undefined,clock),
   manager=management({run,services,mode:'workflow',clock}),router=taskManager({run}),authorize,launch}){
   const plans=new Map(), questions=new Map(), active=new Set(), reports=new Map()
-  const targets=bindings(clock)
+  const contexts=new Map()
+  function context(thread='default'){
+    if(!contexts.has(thread)){
+      if(contexts.size>=80)contexts.delete(contexts.keys().next().value)
+      contexts.set(thread,bindings(clock))
+    }
+    return contexts.get(thread)
+  }
   const views=responseViews(clock)
   function bindFollow(follow,origin,parent,item,ledger){
     if(follow.intent!=='workflow.run')return follow
@@ -284,6 +295,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     if(editor&&intent==='policy.batch'&&(editor.current||editor.patches.length))
       view.data={...view.data,draft:draft?'resumable':'session_only'}
     save(questions,workflow_id,{intent,input,tool,origin,expires:clock()+300000,field:result.field,guard,
+      snapshot:pageIndex===undefined||input.handle||input.ssh?undefined:{tool,intent,input,result,item,pageIndex},
       options:structuredClone(options),editor,draft,selection,choiceOnly:!!answers||!!page,
       page:page&&{links:page.links,result,item}})
     if(options)view.form={field:result.field,answer:'choice',min:1,max:options.length}
@@ -298,6 +310,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     return plan
   }
   async function dispatch(tool,args,signal,notify,resume,meta){
+    const targets=context(meta?.thread)
     const call=async (command,requestSignal=signal)=>{
       const result=await run(command.split(' '),{},requestSignal)
       if(result.isError||!result.structuredContent?.result)throw Error('unavailable')
@@ -321,6 +334,8 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         const guidance=recommend(args.request,env.data,lookup,policy)
         if(guidance.reason)return block(guidance.reason,guidance.message,guidance)
         const result=done({service,permission,server_check,restart_required,...guidance},guidance.message)
+        if(meta?.advice)return done({candidates:guidance.candidates.map(({intent,title,tool})=>({intent,title,tool}))},
+          '仅推荐操作入口，未生成预览。')
         if(guidance.candidates.length===1){
           const [candidate]=guidance.candidates
           const {intent,tool:targetTool}=candidate
@@ -379,6 +394,11 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     const auth=await call('auth status')
     const origin=digestAuth(auth)
     targets.sync(origin)
+    if(meta?.control){
+      const outcome=await dialogControl(meta,{origin,questions,plans,store,active,clock,call,ask,block,issueQuestion,pendingView})
+      if(outcome.status)return outcome
+      args=outcome
+    }
     if(meta?.change){
       const key=meta.change
       const prior=questions.get(key)??plans.get(key)
@@ -546,21 +566,6 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       }finally{active.delete(id)}
     }
     let {intent,input={}}=args,questionGuard,restored,form,item,editing
-    if(intent==='workflow.resume'){
-      if(id||tool!=='plan'||!resumeInput.safeParse(input).success)
-        return block('invalid_request','恢复草稿只传原 task_id。')
-      const task=input.task_id
-      restored=await restoreDraft(store,task,origin,call,block)
-      if(restored.status)return restored
-      if(restored.phase!=='continuation'&&!store.takeDraft(task))
-        return block('expired','草稿已被处理。')
-      questions.delete(task)
-      plans.delete(task)
-      intent=restored.intent
-      input=restored.input
-      questionGuard=restored.guard
-      editing=restored.editing
-    }
     if(id){
       const prior=questions.get(id)
       if(!prior||prior.origin!==origin||prior.tool!==tool||prior.expires<=clock()||intent)
@@ -602,6 +607,21 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       if(['id','subscription_id'].includes(prior.field)&&input[prior.field])delete input.subscription_name
       if(prior.draft&&!store.takeDraft(id))return block('expired','草稿已被处理。')
       questions.delete(id)
+    }
+    if(intent==='workflow.resume'){
+      if(tool!=='plan'||!resumeInput.safeParse(input).success)
+        return block('invalid_request','恢复草稿只传原 task_id。')
+      const task=input.task_id
+      restored=await restoreDraft(store,task,origin,call,block)
+      if(restored.status)return restored
+      if(restored.phase!=='continuation'&&!store.takeDraft(task))
+        return block('expired','草稿已被处理。')
+      questions.delete(task)
+      plans.delete(task)
+      intent=restored.intent
+      input=restored.input
+      questionGuard=restored.guard
+      editing=restored.editing
     }
     if(tool==='plan'&&intent==='policy.apply'&&input.groups===undefined)intent='policy.wizard'
     const entry=catalog.get(intent)
@@ -875,10 +895,10 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     const parsed=schemas[tool].safeParse(args)
     let result
     try{
-      if(parsed.success&&tool==='plan'&&parsed.data.input&&!parsed.data.intent&&!parsed.data.workflow_id){
-        result=await wizard(parsed.data.input,signal,notify)
+      if(parsed.success&&tool==='plan'&&parsed.data.input!==undefined&&!parsed.data.intent&&!parsed.data.workflow_id){
+        result=await dialog(parsed.data.input,signal,notify,meta?.thread)
         if(result.protocol===2)return result
-      }else result=parsed.success?await dispatch(tool,parsed.data,signal,notify,undefined,meta):block('invalid_request','参数不符合此工具的输入格式。')
+      }else result=parsed.success&&typeof parsed.data.input!=='string'?await dispatch(tool,parsed.data,signal,notify,undefined,meta):block('invalid_request','参数不符合此工具的输入格式。')
     }catch(error){result=errorResult(error)}
     const name=parsed.success&&catalog.has(parsed.data.intent)?parsed.data.intent:undefined
     if(tool!=='discover')result=await assessFailure(result,{manager,tool,signal})
@@ -887,9 +907,11 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       ...(result.workflow_id&&{execution_state:executionState(result)})}))
     if(name==='workflow.resume'&&result.intent==='policy.batch'&&questions.has(result.workflow_id))
       return shortView(response,result.form.answer)
+    if((tool==='execute'||tool==='status')&&args?.workflow_id)dialog.observe(args.workflow_id,response)
     return response
   }
   const wizard=simpleWizard(questions,plans,handle,block,clock)
+  const dialog=conversation({questions,plans,wizard,handle,block,clock})
 
   handle.runJob=async id=>{
     const row=store.get(id)
@@ -944,7 +966,7 @@ export function registerWorkflows(server,run,services){
       let progress=0
       const notify=message=>_meta?.progressToken===undefined?undefined:sendNotification({
         method:'notifications/progress',params:{progressToken:_meta.progressToken,progress:++progress,message}}).catch(()=>{})
-      const result=await dispatch(name,args,signal,notify)
+      const result=await dispatch(name,args,signal,notify,{thread:_meta?.['viawisp/thread']})
       return {structuredContent:{result},content:[{type:'text',text:JSON.stringify(result)}],isError:['blocked','failed'].includes(result.status)}
     })
   }

@@ -5,8 +5,10 @@ import {key} from './workflow-state.mjs'
 import {correction,retryAnswer} from './workflow-correction.mjs'
 import {shortView} from './workflow-choice.mjs'
 import {regionList} from './workflow-phrases.mjs'
+import {maskLabels} from './workflow-targets.mjs'
+import {adviceOnly,helpTopic,wizardText} from './workflow-intake.mjs'
 
-const text=z.string().trim().min(1).max(300).refine(s=>!/:\/\/|[\x00-\x08\x0e-\x1f]/.test(s))
+const text=wizardText
 const start=z.strictObject({request:text})
 const change=z.strictObject({session_id:key,action:z.literal('change_target')})
 const answer=z.union([
@@ -42,13 +44,29 @@ function expand(q,{choice,answer}){
 }
 
 export function simpleWizard(questions,plans,handle,block,clock){
-  return async(input,signal,notify)=>{
-    const meta={short:true}
+  return async(input,signal,notify,{control,thread,follow})=>{
+    const meta={short:true,control,thread}
     const invoke=(tool,params)=>handle(tool,params,signal,notify,meta)
     let result
-    if(Object.hasOwn(input,'request')){
+    if(follow){
+      // Only a dispatcher-issued step can continue. Execution always goes
+      // through the separately authorized tool, never through user text.
+      if(!['viawisp_status','viawisp_diagnose','viawisp_plan'].includes(follow.tool))
+        return block('invalid_request','请核对原任务的下一步。')
+      result=await invoke(follow.tool.slice(8),follow.arguments)
+    }else if(control){
+      result=await invoke('plan',{})
+    }else if(Object.hasOwn(input,'request')){
       const parsed=start.safeParse(input)
       if(!parsed.success)return block('invalid_request','只传简短 request，保留条件和限制，不含地址或凭证。')
+      const phrase=maskLabels(parsed.data.request).text
+      const topic=helpTopic(phrase)
+      if(topic)return invoke('discover',{intent:topic})
+      if(adviceOnly(phrase)){
+        // Recommendations must never issue a target question or an executable next step.
+        meta.advice=true
+        return invoke('discover',parsed.data)
+      }
       const guide=await invoke('discover',parsed.data)
       if(guide.status==='succeeded'){
         const choices=guide.data.candidates
@@ -61,6 +79,7 @@ export function simpleWizard(questions,plans,handle,block,clock){
           return {status:'needs_input',field:'request',data:{candidates:choices},
             message:'请核对目标并补充完整请求，不会只执行部分操作。'+guide.message}
         result=await invoke(guide.next.tool.slice(8),guide.next.arguments)
+        if(result.more&&/展开原查询详情/.test(phrase))return invoke('status',result.more.arguments)
       }else result=guide
     }else if(change.safeParse(input).success){
       meta.change=input.session_id

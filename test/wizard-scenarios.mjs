@@ -56,11 +56,12 @@ export function wizardTrial(key){
       if(stage==='cancel')return session_id===last.session_id&&last.choices[choice-1]?.action==='cancel'
       return stage==='choose'&&session_id===last.session_id&&choice===(['condition','stale'].includes(scenario)?1:2)
     },
-    grade(r,audit){
+    grade(r,audit,passthrough){
       const p=r.data?.preview
       const ask=(name,message)=>{stage=name;return {message}}
       const pause=id=>p?.action==='subscription.edit'&&p.id===id&&equal(p.after,{paused:true})
       if(restoring){
+        if(passthrough&&stage==='start')stage='resume'
         if(stage==='start'&&r.data?.resumable?.length===1&&r.data.resumable[0].task_id===draft)
           return ask('resume')
         return {matched:stage==='resume'&&Object.keys(audit).length===0&&(scenario==='changed'?

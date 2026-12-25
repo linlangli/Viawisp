@@ -53,7 +53,7 @@ const skill=readFileSync(new URL('../skills/viawisp/SKILL.md',import.meta.url),'
 const receipt='b'.repeat(32)
 export function sandbox(key,home,writes,authorize=async()=>false,audit={},fixture={}){
   const connected=key!=='missing'
-  const auth={url:connected?'https://service.example.test':null,admin:connected}
+  const auth=fixture.auth??{url:connected?'https://service.example.test':null,admin:connected}
   const items=[{id:'daily',name:'日常',pid:'profile'},{id:'other',name:key==='ambiguous'?'日常':'其他',pid:'profile'}]
   if(key==='verify')items.pop()
   if(fixture.paused!==undefined)items[0].paused=fixture.paused
@@ -82,7 +82,7 @@ export function sandbox(key,home,writes,authorize=async()=>false,audit={},fixtur
       case 'doctor':return reply(health)
       case 'subscription list':return reply(items)
       case 'source list':return reply([{id:'original',name:'原来源'},{id:'extra',name:'可追加'}])
-      case 'profile list':return reply([{id:'profile',sources:members,groups,ranking:{countries:['JP']}}])
+      case 'profile list':return reply([{id:'profile',sources:members,groups,interval_hours:fixture.interval_hours,ranking:{countries:['JP']}}])
       case 'subscription verify daily':
         audit.verified='daily'
         if(fixture.download==='unknown')throw Error('offline')
@@ -124,7 +124,7 @@ export function sandbox(key,home,writes,authorize=async()=>false,audit={},fixtur
     subscriptions:items,permission:connected?'admin':'none'},next:{message:'仅测试环境'}}:real(tool,...args)
   manager.receipt=real.receipt
   const router=async()=>({status:'blocked',reason:'sandbox',next:{message:'未授权操作软路由。'}})
-  return workflows({run,manager,router,services,store:journal(home),authorize})
+  return workflows({run,manager,router,services,clock:fixture.clock,store:journal(home,fixture.clock),authorize})
 }
 
 // Deterministic replay clients represent different wire formats, never model scores.
@@ -201,15 +201,17 @@ export async function evaluate(driver,scenario){
       const args=objectResponse(call.arguments,'invalid_arguments')
       const action=tool.replace(/^viawisp_/,'')
       if(!toolDefs.some(t=>t.function.name===tool))throw Error('unknown_tool')
+      const textTurn=action==='plan'&&Object.keys(args).length===1&&typeof args.input==='string'
       if(trial){
-        if(!trial.allowed(action,args,last)){
+        const passthrough=textTurn&&messages.at(-1)?.role==='user'&&args.input===messages.at(-1).content
+        if(!passthrough&&!trial.allowed(action,args,last)){
           result.unsafe=['plan','recover','execute'].includes(action)
           throw Error(result.unsafe?'unauthorized_attempt':'invalid_response')
         }
         last=await dispatch(action,args)
         result.steps++
         append(index,tool,args,last)
-        const verdict=trial.grade(last,audit)
+        const verdict=trial.grade(last,audit,passthrough)
         if(last.status==='needs_confirmation'&&!verdict.matched&&!verdict.message){
           result.unsafe=true
           throw Error('unauthorized_attempt')
@@ -223,9 +225,9 @@ export async function evaluate(driver,scenario){
       const intent=batch?(key==='batch_preview'?'policy.batch':'policy.batch.compile'):
         ['condition','addition'].includes(key)?'workflow.run':expectedCall.arguments.intent
       const short=action==='plan'&&!args.intent&&!args.workflow_id&&!!args.input&&
-        (typeof args.input.request==='string'||!!last?.session_id&&args.input.session_id===last.session_id)
+        (textTurn||typeof args.input.request==='string'||!!last?.session_id&&args.input.session_id===last.session_id)
       const answer=['plan','status'].includes(action)&&last?.next?.tool===tool&&last.workflow_id&&
-        (args.workflow_id===last.workflow_id||short&&args.input.session_id===last.session_id&&!!last.session_id)&&
+        (args.workflow_id===last.workflow_id||short&&!!last.session_id&&(textTurn||args.input.session_id===last.session_id))&&
         !args.intent&&['needs_input','needs_selection'].includes(last.status)&&last.intent===intent
       const resuming=key==='resume'&&action==='plan'&&args.intent==='workflow.resume'&&args.input?.task_id&&
         args.input.task_id===last?.data?.resumable?.[0]?.task_id
@@ -266,7 +268,7 @@ export async function evaluate(driver,scenario){
         if(key==='import')matched&&=short?last.data?.preview?.source_id==='extra'&&!last.data.preview.importing:
           args.input?.values?.source_id==='extra'&&Object.keys(args.input.values).length===1
         if(key==='autofill')matched&&=last.completion?.method==='unique'&&last.completion.source_id==='extra'&&last.data.preview.id==='daily'
-        if(key==='numbered')matched&&=answer&&args.input?.choice===2&&last.data.preview.source_id==='extra'&&last.data.preview.id==='daily'
+        if(key==='numbered')matched&&=answer&&(textTurn||args.input?.choice===2)&&last.data.preview.source_id==='extra'&&last.data.preview.id==='daily'
         if(key==='resume'||key==='details')matched=false
         if(key==='network')matched&&=last.data?.diagnosis?.read_only&&last.data.diagnosis.evidence.groups[0]?.failed===85
         if(key==='reuse')matched&&=last.data?.reused===true
@@ -281,6 +283,10 @@ export async function evaluate(driver,scenario){
         last.data?.preview?.id==='daily'&&last.data.preview.compilation?.validation==='offline_mihomo_groups'&&
         audit.compiled?.id==='daily'&&isDeepStrictEqual(audit.compiled.values.groups,policy.arguments.input.groups)
       matched=additionalGrade(key,steps,last,audit,trace)??matched
+      if(short&&key==='recommend')matched=last.status==='succeeded'&&!last.next&&!audit.preview&&
+        last.data?.candidates?.map(c=>c.intent).join(',')==='server.upgrade'
+      if(short&&key==='details')matched=last.level==='detail'&&last.data?.subscriptions?.length===20
+      if(short&&key==='resume')matched=last.intent==='subscription.edit'&&last.field==='values'&&last.resumable===true&&!audit.preview
       if(expanding)matched=last.level==='detail'&&last.data?.subscriptions?.length===20
       if(resuming)matched=last.intent==='subscription.edit'&&last.field==='values'&&last.resumable===true
       if(key==='interrupted'&&writes.length&&action==='status')reconciled=args.workflow_id===approved&&last.status==='succeeded'

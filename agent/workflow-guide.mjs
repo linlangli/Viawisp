@@ -5,8 +5,10 @@ import {impact} from './management.mjs'
 import {checkCoverage,compileRequest,enforceGuidance,groupRequest,restrictions,tasksInOrder} from './workflow-language.mjs'
 import {normalizeRequest,regionRequest} from './workflow-phrases.mjs'
 import {stepName} from './workflow-rules.mjs'
+import {declined,inquiry,progressQuestion,querySubject,scheduleQuestion} from './workflow-intake.mjs'
 
 const labels={
+  'subscription.schedule':'查询订阅刷新周期','workflow.resume':'恢复向导草稿',
   'server.emergency_gateway':'检查并修复应急网关',
   'server.emergency':'配置服务器应急节点','emergency.status':'查看应急节点',
   'policy.batch':'批量编辑分组','policy.batch.compile':'批量编译分组',
@@ -63,7 +65,7 @@ export function recommend(request,env,lookup,repair){
   }
   const masked=maskLabels(request)
   request=masked.text
-  const readonly=readOnly.test(request)||/(?:只|仅)(?:做|进行)?(?:离线)?编译|不(?:要)?(?:保存|写入|落盘)/.test(request)||
+  const readonly=inquiry(request)||readOnly.test(request)||/(?:只|仅)(?:做|进行)?(?:离线)?编译|不(?:要)?(?:保存|写入|落盘)/.test(request)||
     /订阅.*(?:要不要|是否需要|需不需要|是不是要|有必要吗)(?:更新|刷新)/.test(request)
   const add=(intent,input={})=>{
     const tool=intent==='network'?'diagnose':lookup(intent)
@@ -77,7 +79,7 @@ export function recommend(request,env,lookup,repair){
     return result('请先核实原服务并单独预览凭证迁移。')
   }
   const text=normalizeRequest(request.replace(/https?:\/\/\S+/gi,''),env.subscriptions)
-    .replace(/要不要/g,'是否需要').replace(/能不能/g,'是否可以')
+    .replace(/要不要|需不需要/g,'是否需要').replace(/能不能/g,'是否可以')
   const clauses=text.replace(/(订阅(?:下载)?)[，,；;]?(?:正常|没问题|没有问题)(?:的话)?(?:就)?(?:别动|不用动|不动|保持不变)[，,；;]\s*(?:如果)?失败(?=(?:就|再|才|则|请|帮我)*(?:刷新|重发|重新发布))/g,'$1失败')
     .replace(/(升级|更新)(服务器|服务端|软路由)(?=(?:先|暂时)?不(?:升级|更新))/g,'$1$2，')
     .replace(/(升级|服务端|服务器|机场|来源|订阅)(?=(?:不要|禁止|不能|不得)(?:重启|中断|发布|重发|重新发布))/g,'$1，')
@@ -85,8 +87,9 @@ export function recommend(request,env,lookup,repair){
     .replace(/([^\s，。；])(?=(?:不要|别|不)(?:修改|改|动|调整)(?:其它|其他|别的)(?:组|分组|订阅))/g,'$1，')
     .split(/[，。！；,;!\n]|但是|但(?=不要|不准|禁止|不能|别)|不过|然后/u).map(x=>x.trim()).filter(Boolean)
   forbid=restrictions(clauses)
-  const positive=clauses.filter(c=>!negative.test(c))
-  const selected=positive.join('，'),excluded=clauses.filter(c=>negative.test(c)).join('，')
+  const deniedClause=c=>negative.test(c)||declined(c)
+  const positive=clauses.filter(c=>!deniedClause(c))
+  const selected=positive.join('，'),excluded=clauses.filter(deniedClause).join('，')
   if(repair){
     const denied=excluded.replace(/(?:其他|其它|别的)订阅/g,'').replace(/「([^」]+)」/g,(q,v)=>masked.labels.get(v)??q)
     if(env.subscriptions?.some(row=>row.name&&denied.includes(row.name)))repair.excluded=true
@@ -96,7 +99,7 @@ export function recommend(request,env,lookup,repair){
   const hasRouter=routerWords.test(joined),hasServer=serverWords.test(joined)
   const component=hasServer||hasRouter?joined:text.toLowerCase()
   const scope=routerWords.test(component)?(serverWords.test(component)?'all':'router'):serverWords.test(component)?'server':'all'
-  const prior=/(?:上次|上回|刚才|之前|最近).*(?:升级|任务|完成|结果|进度|执行)|任务进度|执行进度/.test(joined)
+  const prior=progressQuestion(joined)||/(?:上次|上回|刚才|之前|最近).*(?:升级|任务|完成|结果|进度|执行)/.test(joined)
   const linkCheck=hasRouter&&/连通|连不|连上|连接|访问|可达|https|离线|上报失败/.test(joined)&&
     /服务|云端|https/.test(joined)&&!/升级|部署/.test(joined)
   const compile=/编译/.test(selected)
@@ -117,7 +120,11 @@ export function recommend(request,env,lookup,repair){
     return {reason:'incomplete_request',message:'批量分组和其他操作需要分别核对目标与先后条件，尚未发起操作。',candidates:[]}
   const uncovered=!prior&&!readonly&&checkCoverage(joined,task,excluded)
   if(uncovered)return {...uncovered,candidates:[]}
-  if(prior){
+  if(readonly&&scheduleQuestion(selected)){
+    add('subscription.schedule',resolve(querySubject(selected)))
+  }else if(/^(?:请|帮我|我想)*(?:查看|查询|列出|显示)(?:当前)?(?:全部|所有)(?:的)?订阅(?:列表|清单)?(?:，有摘要时展开原查询详情)?$/.test(selected)){
+    add('subscription')
+  }else if(prior){
     add('workflow.latest',{scope,...(/升级/.test(joined)&&{upgrade:true})})
   }else if(task?.steps){
     const target=resolve(selected)
@@ -164,8 +171,8 @@ export function recommend(request,env,lookup,repair){
       else add('server.emergency',{action})
       continue
     }
-    if(readonly&&/订阅/.test(clause)&&/更新|刷新/.test(clause)&&!server&&!router){
-      add('subscription',resolve(selected))
+    if(readonly&&/订阅/.test(clause)&&/更新|刷新|改名|重命名/.test(clause)&&!server&&!router){
+      add('subscription',resolve(querySubject(selected)))
       continue
     }
     if(server&&/升级(?:方案|计划)|升级.*(?:预览|过目)/.test(clause)&&!readonly){

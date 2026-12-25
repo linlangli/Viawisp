@@ -112,7 +112,7 @@
     "build:router": "sh router/build.sh",
     "docs:generate": "node agent/reference.mjs",
     "docs:check": "node agent/reference.mjs --check",
-    "test:requests": "node --test test/requests.test.mjs test/wizard.test.mjs",
+    "test:requests": "node --test test/requests.test.mjs test/wizard.test.mjs test/dialog.test.mjs",
     "test:models": "node test/agent-eval.mjs",
     "prepack": "npm run docs:check && npm run build:router",
     "test": "npm run docs:check && node --test test/*.test.mjs"

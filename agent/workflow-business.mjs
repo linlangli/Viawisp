@@ -12,6 +12,20 @@ import {setupInput} from './workflow-subscription.mjs'
 
 const resource=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const target={id:resource.optional(),subscription_name:z.string().trim().min(1).max(80).optional()}
+export const scheduleInput=z.strictObject(target)
+export async function subscriptionSchedule(ctx,input){
+  if(!ctx.auth.admin||ctx.auth.v1)return ctx.block('admin_required','请先核对管理员连接。')
+  const row=await selectSubscription(ctx.call,input,ctx.ask,ctx.block,{includePaused:true})
+  if(row.status)return row
+  const {id,name,pid,paused,updated_at}=row
+  const subscription={id,name,pid,paused:!!paused,updated_at}
+  if(!pid)return ctx.done({subscription,interval_hours:null},'尚未绑定策略，无法确定定时刷新周期。')
+  const profiles=(await ctx.call('profile list')).filter(p=>p.id===pid)
+  const hours=profiles.length===1?profiles[0].interval_hours:undefined
+  if(!Number.isInteger(hours)||hours<0)return ctx.block('unverified','无法核实绑定策略的刷新周期。',{subscription})
+  return ctx.done({subscription,interval_hours:hours},(paused?'订阅已暂停。':'')+
+    (hours?'绑定策略设为每 '+hours+' 小时刷新一次。':'绑定策略未开启定时刷新。'))
+}
 const group=templateGroups.element.shape
 const requested=z.strictObject({name:group.name,preset:group.preset,allowed_regions:group.allowed_regions,
   region_only:z.literal(true).optional()})
