@@ -6,6 +6,7 @@ import { homedir, hostname } from 'node:os'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { z } from 'zod'
 import { policyRequest, scenesRequest, registerPolicy, recoveryActions, videoCost, videoCandidate } from './openclash-policy.mjs'
+import { managedRepairBinding } from './openclash-sync.mjs'
 import { connectivity } from './openclash-connectivity.mjs'
 import { execute } from './ssh.mjs'
 import { openClashWorkflow, safeName } from './openclash-setup.mjs'
@@ -463,6 +464,13 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
           return fail('collector_required','请核对运行进程、可用内存与临时路由策略。')
         if (!recovery) {
           const verified=await openClashWorkflow({run,home,inspect,allowHistory:true})('plan',{connection_id:args.connection_id},signal)
+          if(verified.reason==='version_mismatch'){
+            const response=await run(['subscription','url',result.subscription_id],{},signal)
+            const url=response.isError ? undefined : response.structuredContent?.result?.url
+            const proof=await managedRepairBinding(result,await inspect(result.ssh,signal),url,signal)
+            if(!proof)return fail('unverified_profile','无法核实原地址、运行节点、单文件更新任务或备份，未改动任何配置。')
+            return connectivity({...result,proof},args,signal,notify)
+          }
           if(verified.status!=='verified')return fail('unverified_profile','尚未核对已关联的活动订阅。')
         }
         return connectivity(result,args,signal,notify)
@@ -500,7 +508,7 @@ export function routerManager({run,home=homedir(),inspect=inspectOpenClash,remot
         if (url.protocol!=='https:' || url.origin!==service) return fail('https_required','请核对服务地址。')
         if (operation==='test_resolvers') {
           const report=await inspect(result.ssh,signal,{testOrigin:service})
-          if (!report.resolver_test?.rows) return fail('resolver_test_unavailable','未取得有效解析检查结果。',{detail:report.resolver_test?.reason??report.error})
+          if (!report.resolver_test?.rows) return fail('resolver_test_unavailable','未取得有效解析检查结果。',{detail:report.resolver_test?.reason??report.error,info:report.network_support})
           return done('diagnosed','已在内核运行用户下测试当前 DNS 与服务入口，未写入配置。',{
             router_id:result.router_id,connection_id:args.connection_id,service,...report.resolver_test,info:report.network_support})
         }

@@ -64,13 +64,13 @@ const trace = z.object({
     evidence,collector:evidence}).nullable()
 })
 const resolvers = z.array(z.enum(['223.5.5.5','223.6.6.6','119.29.29.29','180.76.76.76','114.114.114.114','1.1.1.1','8.8.8.8',
-  'local','ipv4','https','tls','tcp','udp','dhcp','quic','other']))
+  'system','local','ipv4','https','tls','tcp','udp','dhcp','quic','other']))
 const summary = z.object({
   resolver_test:z.object({reason:z.enum(['uid','scope','failed','ArgumentError','TypeError','Errno::ENOENT','Errno::EPERM']).optional(),
     hosts:count.optional(),uid:z.boolean().optional(),rows:z.array(z.object({index:count,resolved:count,tcp:z.boolean(),service:z.boolean(),node:z.boolean(),direct:z.boolean()})).max(8).optional()}).optional(),
   network_support:z.object({tools:z.array(z.enum(['curl','nslookup','dig','timeout','su','runuser','setpriv','busybox','sha256sum'])),
     core_path:z.boolean(),ends_exit:z.boolean(),bypass:z.boolean(),socket:z.boolean(),uid:count,root:z.boolean(),hook:z.boolean(),temp:z.boolean(),exit_lines:count,active_lines:count,
-    exists:z.boolean(),managed:z.boolean(),nameservers:resolvers,fallback:resolvers,policy_count:count,direct_count:count,
+    exists:z.boolean(),managed:z.boolean(),nameservers:resolvers,proxy_resolvers:resolvers.optional(),fallback:resolvers,policy_count:count,direct_count:count,
     overwrite:z.object({argument:count,executable:z.boolean(),layout:z.enum(['prefixed','basename','unknown']),
       overlay:z.enum(['unmanaged','present','missing'])}).optional(),
     proxy_count:count,dns_enabled:z.boolean(),filter:z.enum(['blacklist','whitelist']),core_standard:z.boolean()}).optional(),

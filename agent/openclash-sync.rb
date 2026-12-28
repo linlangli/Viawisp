@@ -64,7 +64,46 @@ class OpenClashSync
       io.read(limit+4)
     end
     return unless $?.success? && reply && reply.bytesize.between?(4,limit+3) && reply.end_with?('200')
-    checksum_bytes(reply.byteslice(0,reply.bytesize-3))
+    @download = reply.byteslice(0,reply.bytesize-3)
+    checksum_bytes(@download)
+  end
+
+  def compare_source
+    return unless @download && File.size(@path).between?(1,4*1024*1024)
+    local = YAML.safe_load(File.read(@path),aliases:true)
+    fresh = YAML.safe_load(@download,aliases:true)
+    return unless [local,fresh].all? { |o| o.is_a?(Hash) && o['proxies'].is_a?(Array) }
+    keys = %w[proxies proxy-groups rules dns]
+    flags = keys.map { |key| [key,local[key].eql?(fresh[key])] }.to_h
+    flags['group_changes'] = group_changes(local,fresh)
+    names = %w[nameserver proxy-server-nameserver nameserver-policy enhanced-mode enable listen fallback default-nameserver]
+    a,b=[local,fresh].map { |o| o.fetch('dns',{}) }
+    flags['modes'] = [a,b].map { |h| %w[redir-host fake-ip].include?(h['enhanced-mode']) ? h['enhanced-mode'] : h.key?('enhanced-mode') ? 'other' : 'absent' }
+    flags['dns_keys'] = names.select { |key| a[key]!=b[key] || a.key?(key)!=b.key?(key) }
+    flags['custom_dns'] = a.reject { |k,_| names.include?(k) } != b.reject { |k,_| names.include?(k) }
+    flags['other'] = local.reject { |k,_| keys.include?(k) }.eql?(fresh.reject { |k,_| keys.include?(k) })
+    flags
+  rescue StandardError
+    nil
+  end
+
+  # Only report fixed policy labels, never member names.
+  def group_changes(local, fresh)
+    a,b = [local,fresh].map { |o| o.fetch('proxy-groups',[]) }
+    names = %w[自动切换 YouTube PS5 家庭测速]
+    return ['structure'] unless [a,b].all? { |gs| gs.map { |g| g['name'] }.uniq.size==gs.size }
+    return ['other'] unless a.reject { |g| names.include?(g['name']) }==b.reject { |g| names.include?(g['name']) }
+    a,b = [a,b].map { |gs| gs.sort_by { |g| g['name'] } }
+    return ['structure'] unless a.map { |g| g['name'] }==b.map { |g| g['name'] }
+    a.zip(b).map do |x,y|
+      next if x==y
+      name=x['name']
+      next 'other' unless %w[自动切换 YouTube PS5 家庭测速].include?(name)
+      next 'other' unless [x,y].all? { |g| %w[fallback url-test].include?(g['type']) }
+      next 'settings' unless x.merge('proxies'=>[])==y.merge('proxies'=>[]) && %w[fallback url-test].include?(x['type'])
+      next 'members' unless x.fetch('proxies').sort==y.fetch('proxies').sort
+      name.dup
+    end.compact
   end
 
   def subscription
@@ -161,7 +200,7 @@ class OpenClashSync
   def runner(meta)
     section = meta['record'] == 'missing' ? SECTION : @key
     raise unless section && @expected.match?(/\A[0-9a-f]{64}\z/)
-    <<~SH
+    body = <<~SH
       #!/bin/sh
       set -eu
       [ "$(uci -q get openclash.config.enable)" = 1 ]
@@ -176,6 +215,13 @@ class OpenClashSync
       [ "$(sha256sum #{UPDATER} | cut -d ' ' -f 1)" = '#{checksum(UPDATER)}' ]
       exec #{UPDATER} '#{@path}'
     SH
+    return body unless meta['align']
+    raise unless meta['align'].match?(/\A[a-f0-9]{64}\z/)
+    run = meta['settle'] ? "#{UPDATER} '#{@path}' || exit 20\nsleep 20" : "#{UPDATER} '#{@path}'"
+    body.sub("exec #{UPDATER} '#{@path}'",run) + <<~SH
+      [ "$(sha256sum #{ROOT}/align.rb | cut -d ' ' -f 1)" = '#{meta['align']}' ]
+      exec ruby #{ROOT}/align.rb '#{@expected}' '#{@path}'
+    SH
   end
 
   def scoped_issue
@@ -189,6 +235,7 @@ class OpenClashSync
     stage = 'drift'
     return 'drift' unless @values == @meta['before'] && lines == [entry(@meta)] &&
       File.read("#{ROOT}/refresh") == runner(@meta)
+    return 'drift' if @meta['align'] && checksum("#{ROOT}/align.rb")!=@meta['align']
     @guard = check_guards
     nil
   rescue StandardError
@@ -379,12 +426,123 @@ class OpenClashSync
     batch(changes) unless changes.empty?
     raise unless OPTIONS.map { |k| get("config.#{k}") } == before && subscription.first == @meta['record']
     File.unlink("#{ROOT}/previous.yaml", "#{ROOT}/state")
+    File.unlink("#{ROOT}/align.rb") if @meta['align']
     File.unlink("#{ROOT}/refresh") if @scoped
     Dir.rmdir(ROOT)
     inspect_state
   end
 
-  def perform(action, expected, stamp, backup)
+  # Only an omitted OpenClash DNS mode may differ. Keep the generated
+  # runtime and the signed source separate. Never reload the core here.
+  def mode_gap?
+    flags = compare_source
+    flags && flags.values_at('proxies','proxy-groups','rules','other').all? &&
+      flags['modes']==%w[absent redir-host] && flags['dns_keys']==['enhanced-mode'] && !flags['custom_dns']
+  end
+
+  # An out-of-date automatic ranking may only stage the timer helper.
+  # Never use this condition to rewrite the source or reload OpenClash.
+  def timer_only_gap?
+    f=compare_source
+    f && f.values_at('proxies','rules','other').all? && !f['proxy-groups'] &&
+      f['modes']==%w[absent redir-host] && f['dns_keys']==['enhanced-mode'] && !f['custom_dns'] &&
+      !f['group_changes'].empty? && (f['group_changes']-%w[settings 自动切换 家庭测速 YouTube PS5]).empty?
+  end
+
+  def replace_checked(file, previous, data)
+    st = File.lstat(file)
+    raise unless st.file? && st.nlink==1 && st.uid==Process.uid
+    tmp = "#{file}.vw.#{$$}"
+    made = false
+    File.open(tmp,'wx',0o600) do |f|
+      made = true
+      f.write(data)
+      f.chown(st.uid,st.gid)
+      f.chmod(st.mode & 0o777)
+    end
+    raise unless File.lstat(file).ino==st.ino && checksum(file)==previous
+    File.rename(tmp,file)
+  ensure
+    File.unlink(tmp) if made && File.exist?(tmp)
+  end
+
+  def run_installed(value)
+    system('ruby',"#{ROOT}/align.rb",@expected,@path,@source,value,
+           in: '/dev/null', out: '/dev/null', err: '/dev/null')
+  end
+
+  def align_source(state, pin, helper=nil, required=nil, timer_only=false)
+    raise unless !state['reason'] && @scoped && @guard==0 && @meta && state['record']=='matching' && state['enabled']
+    value = @download ? checksum_bytes(@download) : download_digest
+    raise unless value && (!pin || value==pin) && (!required || value==required)
+    return state if value==@source
+    if timer_only
+      raise unless pin && helper && @meta['align'] && timer_only_gap?
+    else
+      raise unless mode_gap?
+    end
+    raise unless inspect_state['reason'].nil? && @guard==0 && @scoped && @meta
+    old = File.binread(@path)
+    raise unless checksum_bytes(old)==@source
+    installing = pin && @meta['align']!=checksum_bytes(helper)
+    if installing
+      raise unless helper && pin && helper.bytesize.between?(1000,131072)
+      original = File.binread("#{ROOT}/state")
+      script = File.binread("#{ROOT}/refresh")
+      prior = File.binread("#{ROOT}/align.rb") if @meta['align']
+      extra = @meta.merge('align'=>checksum_bytes(helper),'settle'=>true)
+      updated = YAML.dump(extra)
+      next_script = runner(extra)
+    end
+    if pin
+      id = File.binread('/dev/urandom',12).unpack('H*').first
+      dir = "#{ROOT}.align-#{id}"
+      Dir.mkdir(dir,0o700)
+      %w[state refresh].each { |key| File.binwrite("#{dir}/#{key}",File.binread("#{ROOT}/#{key}")) }
+      File.binwrite("#{dir}/align.rb",prior) if prior
+      File.binwrite("#{dir}/source.yaml",old)
+      raise unless checksum("#{dir}/source.yaml")==@source
+    end
+    begin
+      if installing
+        if prior
+          replace_checked("#{ROOT}/align.rb",@meta['align'],helper)
+        else
+          File.open("#{ROOT}/align.rb",'wx',0o600) { |f| f.write(helper) }
+        end
+        created = true
+        replace_checked("#{ROOT}/state",checksum_bytes(original),updated)
+        replace_checked("#{ROOT}/refresh",checksum_bytes(script),next_script)
+      end
+      raise if File.exist?('/tmp/lock/openclash_subs.lock') || get('config.config_path')!=@path
+      if timer_only
+        raise unless checksum(@path)==@source && checksum("#{ROOT}/align.rb")==checksum_bytes(helper)
+        raise unless system('ruby','-c',"#{ROOT}/align.rb",out:'/dev/null',err:'/dev/null')
+      elsif pin
+        raise unless checksum("#{ROOT}/align.rb")==checksum_bytes(helper) && run_installed(value)
+      else
+        replace_checked(@path,@source,@download)
+      end
+      @source = value unless timer_only
+      after = inspect_state
+      raise unless !after['reason'] && @guard==0 && after['record']=='matching' && @meta['align']
+      after.merge('alignment_backup'=>id)
+    rescue StandardError
+      replace_checked(@path,value,old) if !timer_only && checksum(@path)==value
+      if created
+        replace_checked("#{ROOT}/refresh",checksum_bytes(next_script),script) if File.binread("#{ROOT}/refresh")==next_script
+        replace_checked("#{ROOT}/state",checksum_bytes(updated),original) if File.binread("#{ROOT}/state")==updated
+        if prior
+          replace_checked("#{ROOT}/align.rb",checksum_bytes(helper),prior)
+        elsif File.binread("#{ROOT}/align.rb")==helper
+          File.unlink("#{ROOT}/align.rb")
+        end
+      end
+      {'reason'=>'unverified','alignment_backup'=>id}
+    end
+  end
+
+  def perform(action, expected, stamp, backup, helper=nil)
     @expected = expected
     state = inspect_state
     return state if action == 'plan' || state['reason']
@@ -392,9 +550,12 @@ class OpenClashSync
       return {'reason'=>'unverified'} unless state['record']=='matching'
       value = download_digest
       return {'reason'=>'unverified'} unless value
-      return state.merge('download_digest'=>value)
+      return state.merge('download_digest'=>value,'same_sections'=>compare_source)
     end
     return {'reason' => 'changed'} unless state['stamp'] == stamp && backup.match?(/\A[a-f0-9]{24}\z/)
+    if %w[align align_timer].include?(action) && @meta && @meta['backup']==backup && @address.match?(/\A[a-f0-9]{64}\z/)
+      return align_source(state,@address,helper,nil,action=='align_timer')
+    end
     return enable(state['record'], backup) if action == 'sync' && !@meta
     return reschedule if action == 'reschedule' && @meta && @meta['backup'] == backup
     if action == 'refresh' && @scoped && @meta && @meta['backup'] == backup && @guard == 0
@@ -408,9 +569,37 @@ end
 
 if $PROGRAM_NAME == '-'
   begin
-    action, source, expected, stamp, backup, address = DATA.read.lines.map(&:chomp)
-    puts YAML.dump(OpenClashSync.new(source, address).perform(action, expected, stamp, backup))
+    action, source, expected, stamp, backup, address = 6.times.map { DATA.gets&.chomp }
+    puts YAML.dump(OpenClashSync.new(source, address).perform(action, expected, stamp, backup, DATA.read))
   rescue StandardError
     puts YAML.dump('reason' => 'unverified')
+  end
+end
+
+if $PROGRAM_NAME == "#{OpenClashSync::ROOT}/align.rb"
+  begin
+    expected, path, original, required = ARGV
+    raise unless expected.match?(/\A[a-f0-9]{64}\z/) && path.match?(%r{\A/etc/openclash/config/[[:alnum:]_.-]{1,96}\.yaml\z})
+    attempts = original ? 1 : 4
+    attempts.times do |i|
+      sleep 12 if i>0
+      s = OpenClashSync.new(nil,nil)
+      raise unless s.get('config.config_path')==path && !File.symlink?(path)
+      digest = s.checksum(path)
+      raise if original && original!=digest
+      s = OpenClashSync.new(digest,nil)
+      state = s.perform('plan',expected,nil,nil)
+      if state['reason']
+        next if %w[pending watchdog].include?(state['reason'])
+        exit 22
+      end
+      # Only retry a failed read. A failed write or conflicting file stops the job.
+      next unless s.download_digest
+      result = s.align_source(state,nil,nil,required)
+      exit(result['reason'] ? 24 : 0)
+    end
+    exit 23
+  rescue StandardError
+    exit 25
   end
 end

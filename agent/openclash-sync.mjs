@@ -29,6 +29,7 @@ const reasons={
 }
 const digest=z.string().regex(/^[a-f0-9]{64}$/)
 const state=z.object({
+  alignment_backup:connectionKey.nullish(),same_sections:z.object({group_changes:z.array(z.enum(['structure','settings','members','other','自动切换','YouTube','PS5','家庭测速'])),modes:z.array(z.enum(['fake-ip','redir-host','absent','other'])).length(2),dns_keys:z.array(z.enum(['nameserver','proxy-server-nameserver','nameserver-policy','enhanced-mode','enable','listen','fallback','default-nameserver'])),custom_dns:z.boolean(),proxies:z.boolean(),'proxy-groups':z.boolean(),rules:z.boolean(),dns:z.boolean(),other:z.boolean()}).nullish(),
   download_digest:digest.optional(),reason:z.enum(Object.keys(reasons)).nullable(),
   enabled:z.boolean(),minutes:z.int().nonnegative().nullable(),others:z.int().nonnegative(),
   same_address:z.int().nonnegative(),blank:z.int().nonnegative(),retain_rules:z.boolean(),
@@ -53,7 +54,7 @@ const timerStopped=data=>blocked('timer_inactive',
 // The plan sends only a digest for comparison. A missing record gets its
 // private address over SSH stdin only after approval, never in MCP output.
 export async function nativeSync(ssh,fields,signal) {
-  const input=script+'\n__END__\n'+fields.join('\n')+'\n'
+  const input=script+'\n__END__\n'+fields.join('\n')+'\n'+(['align','align_timer'].includes(fields[0])?script:'')
   const timeout=AbortSignal.timeout(fields[0]==='plan'?30000:240000)
   const output=await execute(ssh,'ruby -',input,signal?AbortSignal.any([signal,timeout]):timeout)
   const decoded=spawnSync('ruby',['-ryaml','-rjson','-e','puts JSON.generate(YAML.safe_load(STDIN.read))'],
@@ -61,13 +62,31 @@ export async function nativeSync(ssh,fields,signal) {
   return result.parse(JSON.parse(decoded.stdout))
 }
 
+// A pruned publication is never treated as a matched subscription. This
+// proof authorizes only a preview for repairing a previously owned overlay.
+export async function managedRepairBinding({service,ssh,subscription_id},report,url,signal,exchange=nativeSync) {
+  const prefix=service+'/subscriptions/'
+  const live=report?.runtime
+  if(!/^https:\/\/[a-zA-Z0-9.-]+$/.test(service)||!url?.startsWith(prefix)||
+     !/^[a-zA-Z0-9_-]{43}\.yaml$/.test(url.slice(prefix.length))||!digest.safeParse(report?.source_digest).success||
+     !report.flags?.enable||report.mode!=='rule'||!report.proxies_read||!report.rules_read||
+     !live?.nodes||live.providers||live.chained||report.source_nodes!==live.nodes||
+     live.active_nodes!==live.nodes||live.aligned_nodes!==live.nodes)return
+  const expected=createHash('sha256').update(url).digest('hex')
+  const s=await exchange(ssh,['plan',report.source_digest,expected],signal)
+  if(s.reason||!s.scoped||!s.enabled||s.global||!s.watchdog||s.guard!==0||s.record!=='matching'||
+     !s.backup||s.minutes!==60||!timerRunning(s))return
+  return {source:report.source_digest,binding:hash([subscription_id,expected,s.stamp,s.backup,s.minute])}
+}
+
 export async function syncSubscription({run,inspect,home,local,exchange=nativeSync,wait=sleep},
   {goal,connection_id,revision,confirm},signal,notify) {
-  let evidence
-  const verify=openClashWorkflow({run,inspect,home,identities:false,allowHistory:true,onVerified:v=>{ evidence=v }})
+  let evidence, mismatch
+  const verify=openClashWorkflow({run,inspect,home,identities:false,allowHistory:true,onMismatch:v=>{ mismatch=v },onVerified:v=>{ evidence=v }})
   const check=()=>verify('plan',{connection_id},signal)
   const association=await check()
-  if (association.status!=='verified' || !evidence) return blocked(association.reason??'unverified',association.next.message)
+  if (association.reason==='version_mismatch' && mismatch && ['verify_download','refresh'].includes(goal)) evidence=mismatch
+  else if (association.status!=='verified' || !evidence) return blocked(association.reason??'unverified',association.next.message)
   const {facts,report}=evidence
   const {service,ssh,subscription_id,subscription_name}=facts
   const scope={service,ssh,subscription_id,subscription_name,connection_id}
@@ -86,7 +105,10 @@ export async function syncSubscription({run,inspect,home,local,exchange=nativeSy
     return blocked('context_changed','管理服务或订阅地址未通过核验。')
   }
   const expected=createHash('sha256').update(url).digest('hex')
-  if (goal==='verify_download') {
+  if (goal==='verify_download' || mismatch) {
+    const proof=mismatch && await managedRepairBinding(scope,report,url,signal,exchange)
+    if (mismatch && !proof)
+      return blocked('unverified_profile','定时任务与原订阅地址未通过核对。')
     const checked=await exchange(ssh,['verify_download',digest.parse(report.source_digest),expected],signal)
     if (checked.reason || !checked.download_digest) return blocked('unverified','软路由未能校验已绑定的订阅下载，未刷新文件。')
     const current=await run(['subscription','probe'],{data:{id:subscription_id,mode:'list'}},signal)
@@ -95,9 +117,33 @@ export async function syncSubscription({run,inspect,home,local,exchange=nativeSy
         digest.parse(publication.digest)!==checked.download_digest) {
       return blocked('unverified','未核实软路由下载内容与最新发布一致，请核对是否刚刚更新。')
     }
+    if (goal==='refresh') {
+      const f=checked.same_sections
+      const timerOnly=f && !f['proxy-groups'] && f.group_changes.length>0 &&
+        f.group_changes.every(x=>['settings','自动切换','家庭测速','YouTube','PS5'].includes(x))
+      if(!f?.proxies||(!f['proxy-groups']&&!timerOnly)||!f.rules||!f.other||f.custom_dns||
+         f.dns_keys.join(',')!=='enhanced-mode'||f.modes.join(',')!=='absent,redir-host'||
+         !checked.backup||!checked.scoped||checked.guard!==0||checked.record!=='matching')
+        return blocked('version_mismatch','仅支持修复原生更新遗漏的 DNS 模式，其他差异请先核对。')
+      const nextRevision=hash([goal,connection_id,proof,checked.download_digest,checked.stamp,checked.backup,hash(script)])
+      const data={alignment:true,timer_only:timerOnly,connection_id,subscription_id,minute:checked.minute,minutes:checked.minutes,nodes:publication.nodes.length}
+      if(!confirm)return {status:'ready',...data,next:{kind:'confirm',tool:'viawisp_execute',
+        message:timerOnly?'自动分组与云端不同。仅备份并更新定时校正程序，保留源文件和原计划，不重载 OpenClash。等待原生定时更新同步分组，20 秒后再下载同一订阅核对，读取失败最多重试三次。只在唯一差异是缺少 DNS 模式时校正，可能丢弃跨版本采集窗口。安装失败尝试回退。':'已核对云端原件，唯一区别是本地源文件缺少 enhanced-mode。备份源文件和任务脚本，恢复原订阅文件。保留定时和运行中的 DNS 模式，不重载 OpenClash。更新校正程序并现场调用。原生更新后等待 20 秒再下载同一订阅核对，读取失败最多重试三次，仅在相同差异时修复。失败尝试回退。可能丢弃跨版本采集窗口。',
+        arguments:{action:goal,connection_id,revision:nextRevision}}}
+      if(revision!==nextRevision || signal?.aborted)return blocked('plan_changed','预览后源文件、下载或任务变化。')
+      await notify(timerOnly?'正在备份和更新定时校正程序，保留当前源文件。':'正在备份和校正订阅源文件，并核对原单文件任务。')
+      const result=await exchange(ssh,[timerOnly?'align_timer':'align',report.source_digest,expected,checked.stamp,checked.backup,checked.download_digest],signal)
+      const info={...data,backup:result.alignment_backup}
+      if(result.reason||!result.alignment_backup||result.guard!==0||!result.enabled)return blocked('unverified',reasons.unverified,info)
+      if(timerOnly)return done('scheduled','已复核校正程序及定时任务，尚未刷新源文件。请在下次原生更新后核对下载及上报。',info)
+      const after=await check()
+      if(after.status!=='verified'||evidence.report.source_digest!==checked.download_digest||
+        evidence.facts.subscription_id!==subscription_id||evidence.facts.service!==service)return blocked('unverified',reasons.unverified,info)
+      return done('synced','源文件已与本次云端原件逐字节匹配，运行节点和单文件定时任务已复核。',info)
+    }
     return done('verified','软路由已下载订阅，内容与当前发布一致。未执行刷新或重载。',{
       connection_id,subscription_id,verified:true,nodes:publication.nodes.length,
-      matches_source:checked.download_digest===report.source_digest,enabled:checked.enabled,
+      same_sections:checked.same_sections,refresh_stage:checked.refresh_stage,timer_result:checked.timer_result,matches_source:checked.download_digest===report.source_digest,enabled:checked.enabled,
       minute:checked.minute,minutes:checked.minutes})
   }
   const read=source=>exchange(ssh,['plan',digest.parse(source),expected],signal)

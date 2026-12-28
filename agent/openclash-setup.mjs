@@ -83,7 +83,7 @@ const issues = {
 }
 
 // Recompute the plan on save. No session cache, private URLs or model-generated configuration.
-export function openClashWorkflow({ run, inspect = inspectOpenClash, home = homedir(), onVerified, identities = true,
+export function openClashWorkflow({ run, inspect = inspectOpenClash, home = homedir(), onVerified, onMismatch, identities = true,
   allowHistory = !onVerified }) {
   return async function workflow(action, args, signal) {
     const showNames = action === 'selection' && args.include_names !== false
@@ -172,6 +172,8 @@ export function openClashWorkflow({ run, inspect = inspectOpenClash, home = home
         if (names && Array.isArray(match.nodes) && match.nodes.length===match.count) publication.nodes=match.nodes
       }
     }
+    if (publication.digest !== report.source_digest && saved && action==='plan')
+      onMismatch?.({report,publication,facts:{service:auth.url,ssh:router,subscription_id:sub.id}})
     if (publication.digest !== report.source_digest) return blocked('version_mismatch', '源文件与当前发布内容不一致。请核对订阅和更新方式，未覆盖配置。')
     const live = report.runtime
     if (report.flags.enable !== true || report.mode !== 'rule' || live.providers || live.chained ||

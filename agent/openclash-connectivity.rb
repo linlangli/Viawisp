@@ -56,7 +56,7 @@ module ViawispNetwork
     $?.success? && code=='200'
   end
 
-  def self.apply(action, host, owner, stamp, overlay)
+  def self.apply(action, host, owner, stamp, overlay, source_pin = '-')
     remove = action.end_with?('restore')
     write = action.start_with?('apply_')
     return {'error'=>'input'} unless %w[plan_enable plan_restore apply_enable apply_restore].include?(action) &&
@@ -64,6 +64,7 @@ module ViawispNetwork
     source = OpenClash.uci('config_path')
     name = source[%r{\A/etc/openclash/config/([[:alnum:]_.-]{1,96}\.yaml)\z},1]
     return {'error'=>'profile'} unless name && !File.symlink?(source) && File.read('/etc/viawisp-collector/owner',256).strip==owner
+    return {'error'=>'changed'} unless source_pin=='-' || OpenClash.source_digest(source)==source_pin
     path = "#{CORE}/#{name}"
     pid = OpenClash.active_pid(path)
     return {'error'=>'busy'} unless pid && !File.exist?('/tmp/lock/openclash_subs.lock') &&
@@ -105,16 +106,20 @@ module ViawispNetwork
       return {'error'=>'changed'} if info['managed'] || remove
     end
     if !remove
-      return {'error'=>'policy'} if info['proxy_count']>0 || info['direct_count']>0 || !info['bypass']
-      test = check(config,host,pid)
+      return {'error'=>'changed'} if source_pin!='-' && !repair
+      system_proxy = repair && ViawispOverlay.google_system?(config['dns'])
+      return {'error'=>'policy'} if (info['proxy_count']>0 && !system_proxy) || info['direct_count']>0 || !info['bypass']
+      # Probe only previously installed resolvers when the Google profile uses system.
+      probe = system_proxy ? config.merge('dns'=>config['dns'].merge('nameserver'=>state.fetch('resolvers'))) : config
+      test = check(probe,host,pid)
       good = Array(test['rows']).select { |row| row['node'] && row['direct'] && !row['tcp'] }
       return {'error'=>'dns'} unless good.size>=2
-      pool = config.dig('dns','nameserver').map(&:to_s).select { |v| public_v4?(v) }.uniq
+      pool = probe.dig('dns','nameserver').map(&:to_s).select { |v| public_v4?(v) }.uniq
       verified = good.map { |row| pool.fetch(row['index']-1) }
       selected = repair ? state.fetch('resolvers') : verified.take(2)
       return {'error'=>'dns'} unless (selected - verified).empty?
       state = (state || {}).merge('name'=>name,'host'=>host,'owner'=>owner,'resolvers'=>selected,'hosts'=>test['hosts'],
-               'helper'=>sha(overlay),'had_policy'=>config['dns'].key?('nameserver-policy'),
+               'helper'=>sha(overlay),'system_proxy'=>!!system_proxy,'had_policy'=>config['dns'].key?('nameserver-policy'),
                'had_proxy'=>config['dns'].key?('proxy-server-nameserver'))
       next_hook ||= patch(hook)
       candidate ||= ViawispOverlay.render(raw,state)
@@ -128,6 +133,7 @@ module ViawispNetwork
     return summary unless write
     return {'error'=>'changed'} unless stamp==revision && File.binread(HOOK)==hook && File.read(path)==raw &&
       OpenClash.uci('config_path')==source && OpenClash.active_pid(path)==pid && !File.exist?('/tmp/lock/openclash_subs.lock')
+    return {'error'=>'changed'} unless source_pin=='-' || OpenClash.source_digest(source)==source_pin
     if repair
       return {'error'=>'changed'} unless File.binread("#{ROOT}/state")==previous && File.binread("#{ROOT}/overlay.rb")==helper
       backup = File.binread('/dev/urandom',12).unpack('H*').first

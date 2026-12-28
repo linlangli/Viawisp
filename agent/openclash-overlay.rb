@@ -6,6 +6,13 @@ module ViawispOverlay
   module_function
   GROUP = 'Viawisp service'
   BASE = '/etc/viawisp-network'
+  def google_system?(dns)
+    return false unless defined?(GoogleAccess) && dns['proxy-server-nameserver']==['system'] && dns['nameserver']==['system']
+    policy = dns['nameserver-policy']
+    proxy = Array(policy && policy['+.google.com']).first.to_s.split('#',2).last
+    proxy && GoogleAccess.dns(proxy)['nameserver-policy']==policy
+  end
+
   def transform(config, state, remove = false)
     host, resolvers = state.values_at('host', 'resolvers')
     raise unless /\A[a-z0-9][a-z0-9.-]+\.[a-z]{2,63}\z/.match?(host)
@@ -31,13 +38,15 @@ module ViawispOverlay
       groups.delete(group)
       policy.delete(host)
       dns.delete('nameserver-policy') if policy.empty? && !state['had_policy']
-      if state['had_proxy']
+      if state['system_proxy']
+        dns['proxy-server-nameserver'] = ['system']
+      elsif state['had_proxy']
         dns['proxy-server-nameserver'] = []
       else
         dns.delete('proxy-server-nameserver')
       end
     else
-      raise unless matches.empty? && !policy.key?(host) && Array(dns['proxy-server-nameserver']).empty? &&
+      raise unless matches.empty? && !policy.key?(host) && (Array(dns['proxy-server-nameserver']).empty? || google_system?(dns)) &&
                    Array(dns['direct-nameserver']).empty? && dns['enable'] && !rules.include?(rule) &&
                    !rules.any? { |r| r.to_s.split(',').map(&:strip).any? { |v| v.casecmp(host).zero? || v==GROUP } }
       dns['proxy-server-nameserver'] = resolvers.dup

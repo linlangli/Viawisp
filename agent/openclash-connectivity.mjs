@@ -5,11 +5,11 @@ import {execute} from './ssh.mjs'
 import {connectionKey,hash} from './openclash-history.mjs'
 
 const load=name=>readFileSync(new URL('./openclash'+name+'.rb',import.meta.url),'utf8')
-const overlay=load('-overlay')
+const overlay=readFileSync(new URL('../lib/google_access.rb',import.meta.url),'utf8')+'\n'+load('-overlay')
 const script=['VIAWISP_NETWORK_JOB = true',load(''),load('-network'),overlay,load('-connectivity'),
   `begin
-  action, host, owner, stamp = 4.times.map { DATA.gets.chomp }
-  puts YAML.dump(ViawispNetwork.apply(action, host, owner, stamp, DATA.read))
+  action, host, owner, stamp, source = 5.times.map { DATA.gets.chomp }
+  puts YAML.dump(ViawispNetwork.apply(action, host, owner, stamp, DATA.read, source))
 rescue StandardError
   puts YAML.dump('error'=>'unverified')
 end
@@ -45,17 +45,18 @@ export async function connectivity(state,args,signal,notify,send=exchange){
   const done=(r,message)=>({status:r.status,...data,result:r,next:{kind:'done',message}})
   const remove=args.action==='restore_connectivity'
   if (service!=='https://'+host || !/^[a-z0-9][a-z0-9.-]+\.[a-z]{2,63}$/.test(host))return stop('input')
-  const check=(step,stamp='-')=>send(ssh,[step+(remove?'_restore':'_enable'),host,owner,stamp],signal)
+  const check=(step,stamp='-')=>send(ssh,[step+(remove?'_restore':'_enable'),host,owner,stamp,state.proof?.source??'-'],signal)
   const plan=await check('plan')
   if(plan.error)return stop(plan.error,plan.backup)
+  if(state.proof && !plan.repair)return stop('changed')
   if(plan.status==='absent')return done(plan,'尚未配置此网络覆写。')
   if(plan.status==='current')return done(plan,plan.direct?'已配置专用解析和云端直连优先规则，请核对心跳。':'已安装覆写，当前未确认首选直连，请检查运行状态。')
   if(plan.status!=='ready')return stop('unverified')
-  const revision=hash([connection_id,owner,args.action,plan.revision])
+  const revision=hash([connection_id,owner,args.action,state.proof?.binding,plan.revision])
   if(!args.confirm)return {status:'ready',...data,resolvers:plan.resolvers,hosts:plan.hosts,backup:plan.backup,repair:plan.repair,
     next:{kind:'confirm',tool:'viawisp_execute',arguments:{action:args.action,connection_id,revision},
-      message:(remove?'移除本插件的专用 DNS 和云端分流，恢复原覆写脚本，保留备份。':
-        (plan.repair?'检测到覆写缺失。备份运行配置及旧脚本，修复订阅刷新时的临时文件识别，重新应用原专用 DNS 和分流。':'在软路由上备份运行配置和覆写脚本。')+
+      message:(state.proof?'旧源文件未匹配云端版本，已核实原订阅地址和定时任务。只修复运行配置，等待原定时更新。':'')+(remove?'移除本插件的专用 DNS 和云端分流，恢复原覆写脚本，保留备份。':
+        (plan.repair?'检测到覆写缺失。备份运行配置及旧脚本，重新应用原专用 DNS 和分流，保留 Google 域名策略。':'在软路由上备份运行配置和覆写脚本。')+
         '当前配置的节点及 '+host+' 使用已验证的 DNS（'+plan.resolvers.join('、')+'）。该域名优先 DIRECT，失败回退 Final。隐藏组每 180 秒检查公开入口，可能消耗少量代理流量。')+
       '热重载 OpenClash 可能短暂断网，验收失败尝试回退。保留源订阅、定时任务、手选设置和采集历史。'}}
   if(args.revision!==revision)return stop('changed')

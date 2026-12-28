@@ -147,3 +147,7 @@ bash install.sh
 ## 许可证
 
 Viawisp 采用 [MIT 许可证](https://github.com/linlangli/Viawisp/blob/main/LICENSE)。随包分发的第三方组件适用其各自的许可，相关声明随 npm 包附在 `router/bin/NOTICES`。
+
+订阅历史已无法匹配时，Viawisp 可通过原单文件更新任务和绑定地址核实已托管的网络覆写。修复只更新运行配置及覆写脚本，保留 Google 专用加密解析。源文件仍由原生定时任务更新，需要单独核对下载结果。
+
+单文件定时任务显示无变化但上报订阅不匹配时，先用 router.diagnose 的 verify_subscription 核对 same_sections。仅当本地缺失 enhanced-mode、云端为 redir-host 且所有其他字段相同时，router.refresh 可预览备份并校正原件。alignment=true 时需单独批准，保留运行 DNS 模式和刷新周期，每轮原生更新后等待 20 秒再额外下载同一订阅比对，遇到重载未就绪或下载失败最多重试三次，写入失败停止。其他差异停止，不能强制覆盖。校正后核对备份、订阅摘要、运行配置及新采集窗口。

@@ -851,7 +851,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         const step=stage(value.next.message,{...value.data,resolved},async(s,n)=>normalized(
           await router('execute',{...args,confirm:true},s,n)))
         // The router revision covers the prior binary, target artifact, owner and marker.
-        if(['upgrade','connectivity','restore_connectivity'].includes(goal))step.guard=digest([args.revision,installed?.router])
+        if(['upgrade','connectivity','restore_connectivity','refresh'].includes(goal))step.guard=digest([args.revision,installed?.router])
         return step
       }}
     const {forbid,...params}=input
@@ -904,7 +904,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     if(indirect)return block(indirect.reason,indirect.message,{effect:indirect.effect})
     if(forbid)result.data.forbid=forbid
     if(digestAuth(await call('auth status'))!==origin)return block('context_changed','当前实例已变化，请重新预览。')
-    const persistent=Boolean(result.background||['server.site','server.pair','router.upgrade','router.connectivity','router.restore_connectivity'].includes(intent))
+    const persistent=Boolean(result.background||['server.site','server.pair','router.upgrade','router.connectivity','router.restore_connectivity'].includes(intent)||intent==='router.refresh'&&result.data.alignment===true)
     const cached=!resume&&!restored&&existing(scope)
     if(cached)return cached
     if(persistent&&!resume){

@@ -85,6 +85,80 @@ class NativeUpdateTest < Minitest::Test
     @router.perform('plan', @expected, nil, nil)
   end
 
+  def test_alignment_is_pinned_scoped_and_reversible
+    local = "dns: {}\nproxies: []\n"
+    fresh = "dns: {enhanced-mode: redir-host}\nproxies: []\n"
+    file = File.join(@dir,'home.yaml')
+    File.binwrite(file,local)
+    @data['config.config_path'] = file
+    @router.instance_variable_set(:@path,file)
+    @router.instance_variable_set(:@source,Digest::SHA256.hexdigest(local))
+    @router.instance_variable_set(:@expected,@expected)
+    @router.instance_variable_set(:@scoped,true)
+    @router.instance_variable_set(:@guard,0)
+    @router.instance_variable_set(:@name,'home')
+    @router.instance_variable_set(:@download,fresh)
+    meta={'record'=>'missing','backup'=>@backup,'path'=>file}
+    @router.instance_variable_set(:@meta,meta)
+    Dir.mkdir(OpenClashSync::ROOT,0o700)
+    File.write(OpenClashSync::ROOT+'/state',meta.to_yaml)
+    File.write(OpenClashSync::ROOT+'/refresh',@router.runner(meta))
+    def @router.system(*cmd,**opts)
+      Kernel.system(*cmd,**opts)
+    end
+    def @router.run_installed(value)
+      replace_checked(@path,@source,@download)
+      true
+    end
+    def @router.download_digest; Digest::SHA256.hexdigest(@download); end
+    def @router.checksum(file)
+      return 'a'*64 if file==OpenClashSync::UPDATER
+      Digest::SHA256.file(file).hexdigest
+    end
+    def @router.inspect_state
+      @meta=YAML.safe_load(File.read(OpenClashSync::ROOT+'/state'))
+      {'enabled'=>true,'guard'=>0,'record'=>'matching'}
+    end
+    state=@router.inspect_state
+    helper=File.binread(File.expand_path('../agent/openclash-sync.rb',__dir__))
+    assert_raises(RuntimeError) { @router.align_source(state,'f'*64,helper) }
+    @router.instance_variable_set(:@download,fresh+"rules: []\n")
+    refute @router.mode_gap?
+    @router.instance_variable_set(:@download,fresh)
+    assert @router.mode_gap?
+    result=@router.align_source(state,Digest::SHA256.hexdigest(fresh),helper)
+    assert_equal fresh,File.read(file)
+    assert_equal local,File.read(OpenClashSync::ROOT+'.align-'+result.fetch('alignment_backup')+'/source.yaml')
+    assert_includes File.read(OpenClashSync::ROOT+'/refresh'),'exec ruby'
+    assert_includes File.read(OpenClashSync::ROOT+'/refresh'),'sleep 20'
+    # Upgrade a pinned earlier installation without losing the rollback copy.
+    File.write(file,local)
+    @router.instance_variable_set(:@source,Digest::SHA256.hexdigest(local))
+    upgraded = @router.align_source(state,Digest::SHA256.hexdigest(fresh),helper+"\n")
+    assert_equal helper,File.binread(OpenClashSync::ROOT+'.align-'+upgraded.fetch('alignment_backup')+'/align.rb')
+    assert_equal helper+"\n",File.binread(OpenClashSync::ROOT+'/align.rb')
+    assert_equal fresh,File.read(file)
+    assert system('/bin/sh','-n',OpenClashSync::ROOT+'/refresh')
+    File.write(file,local)
+    @router.instance_variable_set(:@source,Digest::SHA256.hexdigest(local))
+    @router.align_source(state,nil)
+    assert_equal fresh,File.read(file)
+    groups="proxy-groups: [{name: YouTube, type: fallback, proxies: [a, b]}]\n"
+    changed=local+groups
+    File.binwrite(file,changed)
+    @router.instance_variable_set(:@source,Digest::SHA256.hexdigest(changed))
+    next_body=fresh+groups.sub('[a, b]','[b, a]')
+    @router.instance_variable_set(:@download,next_body)
+    assert @router.timer_only_gap?
+    refute @router.mode_gap?
+    @router.align_source(state,Digest::SHA256.hexdigest(next_body),helper,nil,true)
+    assert_equal changed,File.binread(file)
+    assert_equal helper,File.binread(OpenClashSync::ROOT+'/align.rb')
+    @router.instance_variable_set(:@download,next_body.sub('fallback','select'))
+    refute @router.timer_only_gap?
+
+  end
+
   def test_read_only_download_uses_only_the_saved_url
     @data['viawisp_sync'] = 'config_subscribe'
     @data['viawisp_sync.name'] = 'home'

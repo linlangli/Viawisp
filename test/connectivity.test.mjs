@@ -139,3 +139,34 @@ test('router backup, rollback on failed verification and explicit restore keep t
   `
   execFileSync('ruby',['-r','./job.rb','-e',code],{cwd:dir,env:{HOME:dir,PATH:dir+':'+process.env.PATH}})
 })
+
+test('managed repair requires a matching single-file timer and live source alignment',async()=>{
+  const {managedRepairBinding}=await import('../agent/openclash-sync.mjs')
+  const a={service:'https://cloud.test',subscription_id:'test'}
+  const r={source_digest:'a'.repeat(64),flags:{enable:true},mode:'rule',proxies_read:true,rules_read:true,
+    source_nodes:1,runtime:{nodes:1,active_nodes:1,aligned_nodes:1}}
+  const s={enabled:true,scoped:true,global:false,watchdog:true,guard:0,backup:'b'.repeat(24),stamp:'d'.repeat(64),
+    record:'matching',minutes:60,minute:3,timer:{service_enabled:true,service_running:true,owner:true,tab_dir:true,running:1}}
+  const run=patch=>managedRepairBinding(a,r,a.service+'/subscriptions/'+'c'.repeat(43)+'.yaml',null,
+    async(_,fields)=>{assert.equal(fields[0],'plan');assert.equal(fields[1],r.source_digest);return {...s,...patch}})
+  assert.equal((await run({})).source,r.source_digest)
+  for(const patch of [{record:'different'},{guard:2},{global:true},{backup:null},{reason:'drift'},{timer:null}])
+    assert.equal(await run(patch),undefined)
+  r.runtime.aligned_nodes=0
+  assert.equal(await run({}),undefined)
+})
+
+test('owned overlay preserves the Google DoH profile and rejects unrelated proxy DNS',()=>{
+  execFileSync('ruby',['-r','./lib/google_access.rb','-r','./agent/openclash-overlay.rb','-e',`
+    state={'host'=>'cloud.test','resolvers'=>['1.1.1.1','8.8.8.8'],'system_proxy'=>true}
+    raw={'dns'=>GoogleAccess.dns('Final'),'proxy-groups'=>[{'name'=>'Final'}],'rules'=>['MATCH,Final']}
+    out=ViawispOverlay.render(raw.to_yaml,state)
+    raise unless YAML.safe_load(ViawispOverlay.render(out,state,true))==raw
+    raw['dns']['nameserver-policy']['+.example.test']=['system']
+    begin
+      ViawispOverlay.render(raw.to_yaml,state)
+      abort 'foreign policy accepted'
+    rescue RuntimeError
+    end
+  `])
+})

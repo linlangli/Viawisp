@@ -15,7 +15,7 @@ module ViawispNetwork
 
   def kind(entry)
     value = entry.to_s
-    return value if %w[223.5.5.5 223.6.6.6 119.29.29.29 180.76.76.76 114.114.114.114 1.1.1.1 8.8.8.8].include?(value)
+    return value if %w[system 223.5.5.5 223.6.6.6 119.29.29.29 180.76.76.76 114.114.114.114 1.1.1.1 8.8.8.8].include?(value)
     return 'local' if /\A(127\.|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.match?(value)
     return 'ipv4' if /\A[0-9.]+(:\d+)?\z/.match?(value)
     %w[https tls tcp udp dhcp quic].find { |p| value.start_with?(p+'://') } || 'other'
@@ -66,6 +66,7 @@ module ViawispNetwork
      'exists' => File.exist?(ROOT), 'managed' => hook.include?('# Viawisp network v1'),
      'overwrite' => hook_info(init, hook, config),
      'nameservers' => Array(dns['nameserver']).map { |n| kind(n).dup },
+     'proxy_resolvers' => Array(dns['proxy-server-nameserver']).map { |n| kind(n).dup },
      'fallback' => Array(dns['fallback']).map { |n| kind(n).dup },
      'policy_count' => (dns['nameserver-policy'] || {}).size,
      'direct_count' => Array(dns['direct-nameserver']).size,
@@ -110,13 +111,16 @@ module ViawispNetwork
     info = facts(config, pid)
     return {'reason'=>'uid'} unless info['uid']==65534 && unprivileged('id','-u')=='65534'
     upstreams = Array(config.dig('dns','nameserver')).map(&:to_s).select { |v| public_v4?(v) }.uniq.first(4)
+    if upstreams.empty? && info.dig('overwrite','overlay')=='present'
+      upstreams = Array(config.dig('dns','proxy-server-nameserver')).map(&:to_s).select { |v| public_v4?(v) }.uniq.first(4)
+    end
     names = config.fetch('proxies', []).map { |n| n['server'].to_s.downcase }.reject { |s| public_v4?(s) }.uniq
-    return {'reason'=>'scope'} if names.empty? || names.size>8 || upstreams.empty?
+    return {'reason'=>'scope'} if names.empty? || names.size>16 || upstreams.empty?
     rows = []
     [false,true].each do |tcp|
       upstreams.each_with_index do |ns,i|
         ip = address(host,ns,tcp)
-        resolved = names.take(8).take_while { |n| address(n,ns,tcp) }.size
+        resolved = names.take_while { |n| address(n,ns,tcp) }.size
         node = resolved == names.size
         ok = false
         if ip

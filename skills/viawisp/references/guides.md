@@ -70,11 +70,13 @@ needs_input 或 needs_selection 按字段提问，将答案填入 next.arguments
 
 用户明确要求对照时，使用 router.diagnose 的 connection_id 和 compare_service=true。内核按 Final、Proxies、自动切换的顺序寻找可核对的当前节点，与 DIRECT 各探测两次已关联服务的公开 HTTPS 入口。会消耗少量流量并可能更新测速记录，不切换节点。空值表示未获得有效延迟，不能单凭延迟判断采集器实际出口或上报是否成功。
 
-用户要求排查或配置节点专用 DNS 和管理直连时，用 router.diagnose 的 connection_id 和 test_resolvers=true。检查当前配置已有的最多四个公网 IPv4 上游，在内核用户下核对最多八个代理域名、云端域名及 HTTPS，保持证书校验。查看 rows 的 node、service、direct，不能把单条超时推断为全部上游故障。
+用户要求排查或配置节点专用 DNS 和管理直连时，用 router.diagnose 的 connection_id 和 test_resolvers=true。检查当前配置已有的最多四个公网 IPv4 上游，在内核用户下核对最多十六个代理域名、云端域名及 HTTPS，保持证书校验。查看 rows 的 node、service、direct，不能把单条超时推断为全部上游故障。
 
 用户要求启用两项配置时预览 router.connectivity，只传已核实的 connection_id。需已登记的 OpenClash、标准覆写脚本、内核用户 65534、dig 及至少两个通过测试的 UDP 上游。保留全局 DNS 和 Fake-IP，节点用 proxy-server-nameserver，关联域名用 nameserver-policy 和隐藏 fallback（DIRECT、Final）。告知作用于此配置中该域名的全部访问，每 180 秒检查入口、备份和热重载中断风险。本人批准后执行。先核对 result.backup、direct，再查 check_service、collection 心跳与新样本、节点延迟及原订阅更新任务。用 router.diagnose 的 connection_id 和 verify_subscription=true，从软路由仅下载已绑定的订阅并与当前发布比对，不替换文件或执行定时任务。安装完成不代表上报成功。恢复用 viawisp_recover 的 router.restore_connectivity，另行预览授权。遇到漂移不覆盖。
 
-订阅定时更新后再次离线时，按 test_resolvers 的 info.overwrite 核对覆写入口和运行组。layout 为 prefixed 表示 OpenClash 使用带前缀的临时文件。overlay 为 missing 只表示已安装的覆写组不在运行配置中。先核对 trace_service 及实际心跳。用 router.connectivity 预览修复，只在原脚本、设备、配置和备份匹配、原 DNS 复测通过且运行覆写完整缺失时允许。遇到部分残留或冲突停止。说明需要备份和热重载，由本人单独授权。修复后核对运行组、入口和心跳，下一次原生订阅更新后再查是否保留。不要把网络配置授权用于升级采集器。
+订阅定时更新后再次离线时，按 test_resolvers 的 info.overwrite 核对覆写入口和运行组。layout 为 prefixed 表示 OpenClash 使用带前缀的临时文件。overlay 为 missing 只表示已安装的覆写组不在运行配置中。先核对 trace_service 及实际心跳。用 router.connectivity 预览修复，只在原脚本、设备、配置和备份匹配、原 DNS 复测通过且运行覆写完整缺失时允许。旧源文件无法匹配已发布历史时，仅对已托管的单文件任务核实地址摘要、运行节点、守护进程、备份和脚本，不能据此宣称源文件已同步。仅允许原覆写完整缺失时修复，原订阅由定时任务更新。遇到部分残留或冲突停止。Google 模板使用 system 时复测原覆写保存的两台 DNS，保留五条 Google 加密解析策略。说明需要备份和热重载，由本人单独授权。修复后核对运行组、入口和心跳，下一次原生订阅更新后再查是否保留。不要把网络配置授权用于升级采集器。
+
+单文件定时任务显示无变化但上报订阅不匹配时，先用 router.diagnose 的 verify_subscription 核对 same_sections。仅当本地缺失 enhanced-mode、云端为 redir-host 且所有其他字段相同时，router.refresh 可预览备份并校正原件。alignment=true 时需单独批准，保留运行 DNS 模式和刷新周期，每轮原生更新后等待 20 秒再额外下载同一订阅比对，遇到重载未就绪或下载失败最多重试三次，写入失败停止。其他差异停止，不能强制覆盖。校正后核对备份、订阅摘要、运行配置及新采集窗口。
 
 ## 恢复与验收
 
@@ -91,3 +93,5 @@ needs_input 或 needs_selection 按字段提问，将答案填入 next.arguments
 软路由升级及网络覆写（router.upgrade、router.connectivity、router.restore_connectivity）可在同一台管理电脑重启 MCP 后按原 workflow_id 查回，缺失编号用空参数 status 查看 pending。只在原有效期内复用授权。重新预检时核对设备、程序、旧观察标记与配置，变化时停止。确认过期后重新预览，用户取消时停止。服务维护提交后，running 或超时用 viawisp_status 按原 workflow_id 查询。MCP 重启也先查原编号，丢失编号用空参数查 pending 和 workflows。authorized=true 表示本人已批准原计划，按 next 继续。换设备用 receipts 查配置回执。
 
 按 summary 报告结果、影响和下一步，并保留 message 中的风险和具体要求。只有 succeeded 表示当前步骤完成，仍有 next 时逐步预览并核对风险。遇到 blocked、failed、recoverable 先看 recovery.evidence 与 advice，检查不完整时说明未知，按需查[恢复指引](management.md#服务任务与验收)，禁止自动重放。区分保存、发布和终端刷新。单独验证下载用 subscription.verify。
+
+若 router.refresh 返回 timer_only=true，说明自动分组仍待原生同步。本轮只更新已有校正程序，保留源文件。scheduled 仅表示定时程序就绪，须等下轮核对实际下载和新采集窗口。
