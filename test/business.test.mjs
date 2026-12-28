@@ -16,8 +16,8 @@ function setup(t){
   t.after(()=>rmSync(home,{recursive:true,force:true}))
   const sources=[{id:'ok',name:'保留'},{id:'offline',name:'失效'},{id:'cache',name:'可用缓存'}]
   const profile={id:'p',name:'私有策略',sources:sources.map(s=>s.id),groups:[{name:'自动切换',type:'url-test',source:'all'}]}
-  const samples=sources.map(({name},i)=>({name,state:['online','missing','cache'][i],candidates:i===1?0:2,passed:i===0?2:0}))
-  const item={id:'daily',name:'日常',pid:'p',summary:{sources:samples}}
+  const samples=sources.map(({name},i)=>({name,state:['online','missing','cache'][i],missing_runs:i===1?2:0,candidates:i===1?0:2,passed:i===0?2:0}))
+  const item={updated_at:new Date().toISOString(),id:'daily',name:'日常',pid:'p',summary:{sources:samples}}
   const s={home,sources,profile,profiles:[profile],samples,item,now:Date.now(),subscriptions:[item,{id:'spare',name:'备用',pid:'q'}],
     auth:{url:'https://example.test',admin:true},writes:[],approvals:[],receipts:new Map(),routerCalls:[],compiled:[],previews:[]}
   const reply=result=>({structuredContent:{result}})
@@ -25,6 +25,7 @@ function setup(t){
   const run=async(cmd,{data})=>{
     const op=cmd.join(' ')
     switch(op){
+      case 'source window':return reply({handle:'b'.repeat(32)})
       case 'auth status':return reply(s.auth)
       case 'capability catalog':return reply({capabilities:[],scenes:[]})
       case 'doctor':return reply({api:2,task_protocol:1,source_workflows:1,source_preflight:s.legacy?0:1,policy_templates:1})
@@ -49,7 +50,7 @@ function setup(t){
           preview.after=values
         }
         if(action==='source.detach'||action==='source.add'){
-          if(action==='source.add')preview.preflight=true
+          preview.preflight=true
           preview.source_id=values.source_id
           preview.importing=!!values.handle
           preview.source_name=s.drift?'已更名':values.name??sources.find(r=>r.id===values.source_id).name
@@ -71,6 +72,16 @@ function setup(t){
         const {ticket,change}=data.body
         const receipt=ticket.split('.')[1]
         s.writes.push(change)
+        if(s.simulate){
+          if(change.action==='source.add'){
+            const {source_id:id,name}=change.values
+            sources.push({id,name})
+            profile.sources.push(id)
+            samples.push({name,state:'online',passed:2,candidates:2})
+          }
+          if(change.action==='source.detach')profile.sources=profile.sources.filter(k=>k!==change.values.source_id)
+          if(change.action==='subscription.edit')item.name=change.values.name
+        }
         s.receipts.set(receipt,{receipt,action:change.action,state:'done',job:'test',can_undo:true,
           ...(change.action==='source.add'&&{...issued(change.values.source_id),...s.admission}),
           passed:8,subscription:s.wrong?'spare':change.id})
@@ -90,8 +101,8 @@ function setup(t){
       s.routerCalls.push(data)
       return {status:'done',data:{service:s.auth.url,...data},next:{message:'已核验'}}
     }
-    s.flow=workflows({run,clock,manager,router,services:new Map(),store:journal(home,clock),scheduleCheck:fn=>{s.scheduled=fn},
-      authorize:s.terminal?undefined:async prompt=>{s.approvals.push(prompt);return !s.deny}})
+    s.flow=workflows({run,clock,manager,router,privateWindow:s.simulate,services:new Map(),store:journal(home,clock),scheduleCheck:fn=>{s.scheduled=fn},
+      authorize:s.terminal?undefined:async prompt=>{if(s.unavailable)throw Error("approval_unavailable");s.approvals.push(prompt);return !s.deny}})
   }
   s.start()
   s.next=(r,input)=>s.flow(r.next.tool.slice(8),{...r.next.arguments,...(input&&{input})})
@@ -146,7 +157,7 @@ test('cleanup only chooses an unambiguous missing source and protects the last o
   s.samples.push(s.samples[1])
   assert.equal((await go()).reason,'sources_unknown')
   s.samples.pop()
-  Object.assign(s.samples[2],{state:'missing',candidates:0})
+  Object.assign(s.samples[2],{state:'missing',candidates:0,missing_runs:2})
   const pick=await go()
   assert.equal(pick.field,'source_id')
   assert.equal(pick.choices.length,2)
@@ -1361,4 +1372,88 @@ test('detach rechecks remaining online nodes and asks before risking loss of ser
   s.samples[0].passed=1
   assert.equal((await s.next(await plan())).status,'succeeded')
   assert.equal(s.approvals.length,1)
+})
+
+test('preview only retires the execution ID, including after target questions',async t=>{
+  for(const request of ['先预览刷新日常订阅，不要执行','刷新日常订阅，只预览','刷新日常订阅，只看预览']){
+    const s=setup(t)
+    const p=await s.flow('plan',{input:request})
+    assert.equal(p.preview_only,true)
+    assert.equal(p.next,undefined)
+    assert.equal((await s.flow('execute',{workflow_id:p.workflow_id,confirm:true})).reason,'expired')
+    assert.equal(s.writes.length,0)
+  }
+})
+
+test('preview-only survives answering a target question by number',async t=>{
+  const s=setup(t)
+  s.sources.push({id:'extra',name:'新来源'})
+  const q=await s.flow('plan',{input:'给日常加个机场，只看预览'})
+  const p=await s.flow('plan',{input:'选第2项'})
+  assert.equal(q.field,'addition',q.message)
+  assert.equal(p.preview_only,true,p.message)
+  assert.equal(p.next,undefined)
+  assert.equal(s.writes.length,0)
+})
+
+test('an unavailable prompt preserves the original high risk plan until approval',async t=>{
+  const s=setup(t)
+  s.unavailable=true
+  const p=await s.flow('plan',{input:'暂停日常订阅'})
+  assert.equal((await s.next(p)).reason,'approval_unavailable')
+  assert.equal(s.writes.length,0)
+  s.unavailable=false
+  const restored=await s.flow('status',{workflow_id:p.workflow_id})
+  assert.equal(restored.risk,'high')
+  assert.equal((await s.next(restored)).status,'succeeded')
+  assert.equal(s.writes.length,1)
+})
+
+test('cleanup skips a single miss, stale or failed builds cannot authorize silent removal',async t=>{
+  for(const failure of [true,false]){
+    const s=setup(t)
+    s.samples[1].missing_runs=1
+    const plan=()=>s.plan('workflow.run',{id:'daily',steps:['source.cleanup']})
+    assert.equal((await plan()).data.skipped,true)
+    s.samples[1].missing_runs=2
+    s.samples[1].fetch_error='source_timeout'
+    assert.equal((await plan()).data.skipped,true)
+    s.samples[1].fetch_error='source_access'
+    if(failure)s.item.last_build_failure={created:s.now}
+    else s.item.updated_at=new Date(s.now-90000000).toISOString()
+    assert.equal((await plan()).risk,'high')
+    assert.equal(s.writes.length,0)
+  }
+})
+
+test('private window, admission, cleanup, automatic name and download use the same target',async t=>{
+  const s=setup(t)
+  s.simulate=true
+  s.start()
+  const go=input=>s.flow('plan',{input})
+  const q=await go('给日常订阅添加新机场，清理失效机场，按机场名称自动改名，验证下载')
+  assert.equal(q.field,'source_name',q.message)
+  let p=await go({session_id:q.session_id,answer:'新增来源'})
+  for(let i=0;i<10;i++){
+    assert.doesNotMatch(JSON.stringify(p),/b{32}/)
+    if(!p.next)break
+    p=await s.next(p)
+  }
+  assert.equal(p.progress?.state,'completed',p.message)
+  assert.deepEqual(s.writes.map(r=>r.action),['source.add','source.detach','subscription.edit'])
+  assert.equal(s.item.name,'保留-可用缓存-新增来源')
+  assert.equal(s.approvals.length,0)
+  assert.equal(p.data.verified,true)
+})
+
+test('testing the prompt cannot approve a pending change',async t=>{
+  const s=setup(t)
+  const p=await s.flow('plan',{input:'暂停日常订阅'})
+  const check=await s.flow('plan',{input:'测试 Viawisp 确认弹窗'})
+  assert.equal(check.data?.display_verified,true,check.message)
+  assert.equal(s.writes.length,0)
+  s.deny=true
+  assert.equal((await s.next(p)).reason,'declined')
+  assert.equal(s.approvals.length,2)
+  assert.equal(s.writes.length,0)
 })

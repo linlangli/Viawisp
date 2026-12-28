@@ -2,7 +2,7 @@
 // Conditions are evaluated here, never supplied as expressions or booleans.
 import {z} from 'zod'
 
-export const operation=z.enum(['server.upgrade','subscription.verify','source.cleanup','source.add','subscription.refresh'])
+export const operation=z.enum(['server.upgrade','subscription.verify','source.cleanup','source.add','subscription.autoname','subscription.refresh'])
 export const stepName=s=>typeof s==='string'?s:s?.step
 export const sequenceSteps=z.array(z.union([operation,z.strictObject({
   step:operation,when:z.enum(['success','failure','needed'])
@@ -11,9 +11,9 @@ export const limits={forbid:z.array(z.enum(['restart','publish','router','server
   .optional().describe('禁止的副作用。保留用户限制，流程中不可更改。')}
 export function sequenceError({steps,ssh,source_id,addition,source_name,handle}){
   const names=steps.map(stepName)
-  if(names.lastIndexOf('source.add')>0||names.includes('source.add')&&names.includes('source.cleanup')||
+  if(names.lastIndexOf('source.add')>0||names.filter(s=>s==='subscription.autoname').length>1||
     (addition||source_name||handle)&&names[0]!=='source.add'||(source_name||handle)&&addition!=='new')
-    return '追加机场只可放在首步，不能同时清理。只有新机场需要简称和一次性导入编号。'
+    return '追加机场只可放在首步，自动命名限一次。只有新机场需要简称和一次性导入编号。'
   if(names.lastIndexOf('server.upgrade')>0||ssh&&names[0]!=='server.upgrade'||source_id&&names[0]!=='source.cleanup'||
     names.filter(s=>s==='source.cleanup').length>1||names.filter(s=>s==='subscription.refresh').length>1)
     return '升级仅可在首步。清理和刷新各限一次，目标参数仅用于当前步骤。'

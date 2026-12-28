@@ -10,7 +10,7 @@
 
 1. 调用 `viawisp_plan({"input":{"request":"给日常加个机场，然后重新发布并验证下载"}})`。传完整目标和限制，最多 300 字，不含链接、主机凭证或私密编号。只需推荐入口时用 discover。
 2. 有 session_id 时，展示本轮 choices，按用户回答调用 `viawisp_plan({"input":{"session_id":"本轮编号","choice":2}})`。非选择题只补 answer，如 `{"input":{"session_id":"本轮编号","answer":"日本和新加坡"}}`。回答只适用于当前进程和原实例的该问题，五分钟内有效。切勿用旧编号回答新问题。没有 session_id 时按原 next 补字段。
-3. 新来源先提供简称，再由本人执行 `viawisp import-source`，将一次性编号填入本轮 answer。向导按单一来源预览追加并发布。核对 preflight 后按风险等级继续。只有 viawisp_execute 可以提交。拒绝后停止。
+3. 新来源先提供简称，优先在本机私密窗口输入链接，无桌面时才由本人用 `viawisp import-source` 获取编号。向导按单一来源预览追加并发布。核对 preflight 后按风险等级继续。只有 viawisp_execute 可以提交。拒绝后停止。
 4. workflow.run 按 progress.steps 核对整项任务。included 表示计划合并，merged 表示合并操作已完成。invalid_content 表示下载检查已确认失败并进入条件分支。finished 统计已处理步骤，skipped 单列。继续按 next 核对下载。partial、unverified、stopped 都不能宣告全部完成。遇到 incomplete_request、unsupported_condition 或目标不清时，请用户澄清，勿自行删减条件。
 
 如果指定名称没有准确匹配，target_required 要求先核对目标。提供 choices 时，即使只有一条订阅，也要由用户明确选定。超过 8 项按 pagination 和本页编号翻页，每次换用最新 session_id。没有候选时请用「」标明完整名称并保留全部条件。暂停或恢复订阅可直接说明方向，改名问题只填新名称。多分组进入 review 时核对 data.groups 与原话的每一项，一致后按编号继续整批处理。详见[分组与编译](guides.md#分组与编译)。
@@ -56,7 +56,7 @@
 
 - 只省略用户没有指定的字段。唯一订阅可省略 id，subscription 空参数仍列出全部。subscription.create 省略 id 时只复用唯一策略。server.connect 可复用当前域名。软路由按操作分别识别云端登记 router_id 和本机关联 connection_id，云端在线不能替代管理关联。router.collection 只传修改项，省略的 mode 和 seconds 从当前配置读取。授权前核对 data.preview 或 data.resolved。多项、重名或目标不匹配时停止并确认。
 - 用 subscription.setup 从现有环境开始。未连接时按 next 检查部署或接入已有实例。已有实例可直接用 server.connect 并传 onboard=true。单独部署或接入时省略该字段。安装依赖、部署、接入依次确认。接入后再提供来源，不跨实例转交导入编号。
-- 首次使用按 field 提供 source_name 和本人执行 `viawisp import-source` 获得的 handle。也可传 source_id 选择已有机场，或指定已有的单来源策略 profile_id。未指定时复用唯一机场，创建新机场需显式提供新简称。新建向导不替换已有机场。给现有订阅追加机场始终用 source.add。
+- 首次使用按 field 提供 source_name 并优先省略 handle 以使用私密窗口。也可传 source_id 选择已有机场，或指定已有的单来源策略 profile_id。未指定时复用唯一机场，创建新机场需显式提供新简称。新建向导不替换已有机场。给现有订阅追加机场始终用 source.add。
 - 新来源、基础策略、新订阅分别预览并按风险等级执行。沿用服务默认分组和计划。向导发现该策略已有一条订阅时直接引导验证，多个链接请用户指定。确需同一策略再发布独立链接时单独用 subscription.create。发布排队时查询原 workflow_id，成功后按 next 执行 subscription.verify，下载通过才可报告验证完成。私密导入编号不写入工作流记录。
 
 ## 服务任务与验收
@@ -138,8 +138,8 @@
 | 逐步配置已有分组 | `viawisp_plan({"intent":"policy.wizard","input":{"id":"daily"}})` |
 | 新增优选分组 | `viawisp_plan({"intent":"policy.wizard","input":{"id":"daily","group":"办公","create":true,"preset":"privacy","regions":"keep"}})` |
 
-- steps 最多五步。升级或追加来源只放在首步，刷新和清理各限一次。追加和清理分开操作。data.sequence 标明当前步骤、剩余任务和是否合并刷新。追加机场自带发布和下载验收，includedDownload 表示末尾的下载验证已合并。每步完成按 next 原样传递目标和 anchor，不能自行换目标。running 只查原任务。停止或失败时之前完成的步骤保留，不批量回退。服务升级仍会验收全部订阅。
-- source.cleanup 只把上次发布中拉取失败、无可用缓存且候选数为零的来源列作候选。无法对应来源或没有其他确认在线的来源时不解绑。存在多个候选时按 source_id 选择一个。解绑会重新发布，merged=true 表示已包含紧随的刷新。没有候选时跳过清理，仍按用户要求执行后续步骤。
+- steps 最多五步。升级或追加来源只放在首步，刷新和清理各限一次。追加后可继续清理，再用 subscription.autoname 按当前机场顺序以短横线命名。data.sequence 标明当前步骤、剩余任务和是否合并刷新。追加机场自带发布和下载验收，includedDownload 表示末尾的下载验证已合并。每步完成按 next 原样传递目标和 anchor，不能自行换目标。running 只查原任务。停止或失败时之前完成的步骤保留，不批量回退。服务升级仍会验收全部订阅。
+- source.cleanup 只把连续两次发布中拉取失败、无可用缓存且候选数为零的来源列作候选。无法对应来源或没有其他确认在线的来源时不解绑。存在多个候选时按 source_id 选择一个。解绑会重新发布，merged=true 表示已包含紧随的刷新。没有候选时跳过清理，仍按用户要求执行后续步骤。
 - 单组优先使用向导。只编译使用 viawisp_status 的 policy.compile，省略 groups。修改使用 viawisp_plan 的 policy.wizard。两者均按 group、preset、regions 逐步收集缺少的字段。basic 使用客户端自动测速，performance 使用现有综合优选，privacy 使用现有 AI 优选。regions 用 keep 保留，或传两位大写地区代码数组，影响此策略全部 AI 来源组。只读分支到离线编译为止，修改分支还会核对应用预览并要求授权。多个组同时调整优先使用批量向导，已有完整补丁时可继续用 groups 传给 policy.compile 和 policy.apply。
 - 例如只检查「日常」的 Ai 组并允许日本，传 `{"intent":"policy.compile","input":{"subscription_name":"日常","group":"Ai","preset":"privacy","regions":["JP"]}}`。禁止把模板名自动拼入 include。引用和域名列表省略时保持不变，空列表表示清空。引用只能指向真实分组、同批新增分组或 DIRECT、REJECT。出现 unknown_group_reference 时按编号选择保留整组原有引用或替换指定错误项，仍然使用原工具和原编号。自引用和循环引用会被拒绝。
 - 查询成功后可复用返回的 context.context_id，放在下一次支持此字段的 input 中。只在当前 MCP 进程和实例内有效，15 分钟过期。订阅、服务、云端 router_id 和本机 connection_id 分开绑定。切换目标时删除旧引用并显式指定新目标。引用不含授权。过期或歧义时按 next 重新查询确认。

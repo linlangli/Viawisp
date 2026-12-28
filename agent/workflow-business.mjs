@@ -196,6 +196,10 @@ async function appendSource(ctx,{id,addition,source_name,handle}){
     const source_id='src-'+digest(source_name).slice(0,16)
     if(rows.some(r=>r.id===source_id||r.name===source_name))
       return ctx.block('source_conflict','来源已存在，请核对已有来源或更换简称。')
+    if(!handle&&ctx.privateInput){
+      handle=await ctx.privateInput()
+      if(typeof handle!=='string')return handle
+    }
     if(!handle)return ask('handle','请本人执行 viawisp import-source 私密输入链接，仅提供一次性导入编号。')
     name=source_name
     values={source_id,name,handle}
@@ -233,11 +237,12 @@ async function cleanup(ctx,input){
   if(observed.length!==samples.length||new Set(observed).size!==observed.length||
     observed.some(r=>!r||!['online','cache','missing'].includes(r.state)))
     return ctx.block('sources_unknown','来源和发布记录无法一一匹配，请先核对订阅。')
-  const candidates=bound.filter((_,i)=>observed[i].state==='missing'&&observed[i].candidates===0)
+  const candidates=bound.filter((_,i)=>observed[i].state==='missing'&&observed[i].candidates===0&&Number.isSafeInteger(observed[i].missing_runs)&&
+    observed[i].missing_runs>=2&&!['source_timeout','source_tls','source_unavailable'].includes(observed[i].fetch_error))
     .map(({id,name})=>({source_id:id,name}))
   if(input.source_id&&!candidates.some(r=>r.source_id===input.source_id))
     return ctx.block('source_changed','目标不再符合清理条件，未解绑。')
-  if(!candidates.length)return ctx.done({skipped:true},'没有拉取失败且无可用缓存的来源。')
+  if(!candidates.length)return ctx.done({skipped:true},'未找到满足清理条件的来源。单次失败、临时连接故障或仍有缓存的来源会保留。')
   if(sources.length<2||!observed.some(r=>r.state==='online'&&r.candidates>0))
     return ctx.block('last_source','没有可确认的其他在线来源，保留现有绑定。')
   if(!input.source_id&&candidates.length>1)
@@ -249,7 +254,7 @@ async function cleanup(ctx,input){
   if(p.source_id!==source_id||p.before?.id!==ctx.item.pid||digest(p.before?.sources??[])!==digest(sources)||
     digest(p.after?.sources??[])!==digest(sources.filter(s=>s!==source_id)))
     return ctx.block('context_changed','来源绑定已变化，请重新核对。')
-  result.message='该来源上次拉取失败且无可用缓存，可能是临时故障。'+result.message
+  result.message='该来源连续至少两次拉取失败且无可用缓存，仍可能是临时故障。'+result.message
   // The configuration ticket checks bindings, but publication samples can
   // change independently while the operator is reviewing this preview.
   const apply=result.apply
@@ -303,6 +308,35 @@ export async function businessFlow(ctx,input){
         step=remaining.shift().step
         condition='failure'
         result=await conditionalRefresh(ctx,id)
+      }
+    }
+  }else if(step==='subscription.autoname'){
+    const current=await profileFor(ctx)
+    if(!current.profile)return current
+    const rows=await ctx.call('source list')
+    const names=current.profile.sources.map(key=>rows.find(r=>r.id===key)?.name)
+    const name=names.join('-')
+    if(!names.length||names.some(n=>!n)||name.length>80||/[\x00-\x1f\x7f]/.test(name))
+      return ctx.block('invalid_name','无法生成有效名称，请核对机场名称和长度。')
+    if(name===ctx.item.name)result=ctx.done({skipped:true},'订阅名称已与机场一致。')
+    else{
+      result=await ctx.manage({action:'subscription.edit',id,values:{name}})
+      if(result.apply){
+        const apply=result.apply
+        result.apply=async(signal,notify)=>{
+          const list=await ctx.call('profile list',signal)
+          const sources=await ctx.call('source list',signal)
+          const ids=list.find(p=>p.id===ctx.item.pid)?.sources
+          if(!ids||digest(ids)!==digest(current.profile.sources)||ids.some((key,i)=>sources.find(r=>r.id===key)?.name!==names[i]))
+            return ctx.block('context_changed','机场列表已变化，请重新生成名称。')
+          const done=await apply(signal,notify)
+          if(done.status!=='succeeded')return done
+          const target=(await ctx.call('subscription list',signal)).find(r=>r.id===id)
+          if(target?.name!==name||target.pid!==ctx.item.pid||done.data.subscription&&done.data.subscription!==id)
+            return ctx.block('unverified','未核实订阅新名称，已停止后续操作。')
+          done.data.subscription=id
+          return done
+        }
       }
     }
   }else if(step==='source.add')result=await appendSource(ctx,input)

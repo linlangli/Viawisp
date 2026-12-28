@@ -919,6 +919,32 @@ class PilotRemote < PilotMenu
     end
   end
 
+  def private_source_window(data)
+    require 'open3'
+    settings = publishing_settings
+    origin = publishing_origin(settings['url'])
+    raise unless !settings['v1'] && origin.scheme == 'https' && origin == publishing_origin(data.fetch('origin'))
+    token = client_token(origin, settings, 'tasks/import')
+    prompt = "Viawisp · 机场链接仅提交至 #{origin.host}，请粘贴 HTTPS 地址"
+    if RUBY_PLATFORM.include?('darwin')
+      script = <<~APPLE
+        on run argv
+          set reply to display dialog (item 1 of argv) default answer "" with hidden answer buttons {"取消","导入"} default button "导入" cancel button "取消" giving up after 120
+          if not (gave up of reply) then return text returned of reply
+        end run
+      APPLE
+      url, _, status = Open3.capture3('/usr/bin/osascript', '-e', script, prompt)
+    else
+      url, _, status = Open3.capture3('/usr/bin/zenity','--entry','--hide-text','--no-markup','--timeout=120',"--text=#{prompt}")
+    end
+    return {'cancelled'=>true} unless status.success? && !url.strip.empty?
+    raise unless URI.parse(url.strip).is_a?(URI::HTTPS)
+    response = server_request(origin, token, 'POST', route: 'tasks/import', payload: {'url'=>url.strip})
+    {'handle'=>response.fetch('handle')}
+  rescue StandardError
+    {'unavailable'=>true}
+  end
+
   def stage_private_source
     raise '请本人在本机交互终端中运行 viawisp import-source。' unless STDIN.tty? && STDOUT.tty?
     settings = publishing_settings
@@ -954,6 +980,7 @@ class PilotRemote < PilotMenu
            end
     return stage_private_source if [resource, action] == ['source', 'stage']
     result = case [resource, action]
+             when ['source', 'window'] then private_source_window(data)
              when ['server', 'emergency'] then emergency_request(data)
              when ['server', 'binding']
                origin = publishing_origin(publishing_settings.fetch('url'))

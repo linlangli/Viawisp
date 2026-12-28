@@ -11,7 +11,7 @@
 以下为对象参数的兼容方式。
 
 - 当 viawisp_plan 说明含「简易向导」时，常规配置可直接传 `{"input":{"request":"给日常加个机场，然后重新发布并验证下载"}}`。保留用户条件与排除项，不传链接或凭证。只推荐入口时仍用 discover。不要为同一请求同时启动两个流程。
-- 返回 session_id 时按 next 在 input 里补一个 choice 或 answer，沿用本轮编号。选择题从 1 开始，文字题按 summary.next_step 回答。新机场只接收本人通过 `viawisp import-source` 获得的一次性编号。遇到不支持的字段按原 next 走高级模式。简易向导无法批准或执行。
+- 返回 session_id 时按 next 在 input 里补一个 choice 或 answer，沿用本轮编号。选择题从 1 开始，文字题按 summary.next_step 回答。优先使用私密窗口，无桌面时才接收本人通过 `viawisp import-source` 获得的一次性编号。遇到不支持的字段按原 next 走高级模式。简易向导无法批准或执行。
 - 有 form.answer=choice 时按 choices 原顺序让用户选，只在 next.arguments.input 填 `{"choice":1}`（从 1 开始）。核对 completion 自动补全的目标。不要自行选解绑、改绑或把新机场当作已有来源。
 - 有 pagination 时每页最多 8 项，另含翻页选项。按本页从 1 开始的编号填 choice，选择上一页或下一页后换用新 session_id。不要沿用前一页编号或假定只存在本页候选。
 - 用户明确要求更换订阅且 can_change_target 为真时，调用 viawisp_plan，input 仅填 session_id 和 action=change_target。预览阶段将 workflow_id 填入 session_id。旧问题或预览随即失效。请用户选择替代项，保留条件，重新核实来源、名称和编辑内容。已经执行的操作不能更正。
@@ -41,7 +41,7 @@
 
 名称含标点或动词时用「」标明。收到 target_required 时，有 choices 就由用户明确选择当前页编号，再按原 next 补 choice。没有 choices 时用只读 subscription 查清单，带准确名称、条件和限制重新提问。即使只剩一个目标或刚查询过其他目标也不能替代。一次出现多个不同名称时请用户核对操作范围。
 
-接入并创建订阅用 subscription.setup。已有来源用 source.add 追加，source.detach 解绑。新增机场只接受本人通过 `viawisp import-source` 取得的一次性编号，不能传原始链接。订阅改名或暂停用 subscription.edit。订阅验证用 subscription.verify，刷新用 subscription.refresh。管理连接与订阅下载链接用途不同。
+接入并创建订阅用 subscription.setup。已有来源用 source.add 追加，source.detach 解绑。新增机场先传简称并省略 handle，无桌面时才接受本人通过 `viawisp import-source` 取得的一次性编号，不能传原始链接。订阅改名或暂停用 subscription.edit。订阅验证用 subscription.verify，刷新用 subscription.refresh。管理连接与订阅下载链接用途不同。
 
 ## 条件与连续任务
 

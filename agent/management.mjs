@@ -141,7 +141,7 @@ export const impact = {
   'source.import':'保存或替换来源，关联策略下次检测时使用。',
   'policy.apply':'按模板更新指定分组并重新发布原订阅。离线验证分组结构，实际成员取决于发布时的检测。',
   'source.add':'新机场先加密存入机场库。仅预检通过且贡献可用节点时，才切换当前订阅的绑定并发布，随后核对原链接下载。失败不切换，保留机场库记录。',
-  'source.detach':'仅从当前订阅移除来源并重新发布，保留来源库和其他订阅。',
+  'source.detach':'先用剩余来源构建，检查通过后切换绑定并发布。失败时保留原绑定和原配置。',
   'source.remove':'移除未引用的来源。',
   'profile.create':'保存新策略，不创建订阅。',
   'profile.remove':'移除未绑定的策略及历史测量，撤销只能还原配置。',
@@ -212,7 +212,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             const health=await invoke('doctor')
             data.server={version:health.server_version??null,api:health.api,task_protocol:health.task_protocol??null,
               policy_templates:health.policy_templates===1,source_workflows:health.source_workflows===1,
-              source_preflight:health.source_preflight===1,remote_clients:health.remote_clients===1,pending:health.pending,
+              detach_preflight:health.detach_preflight===1,source_preflight:health.source_preflight===1,remote_clients:health.remote_clients===1,pending:health.pending,
               digest:!health.server_digest?'unknown':health.server_digest===current.server?'matched':'different'}
             data.components.server={version:data.server.version,state:data.server.digest,
               running:health.server_digest?.slice(0,12),target:current.server.slice(0,12),
@@ -474,6 +474,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         }
       }
       async function remainingOnline(ids){
+        const age=clock()-Date.parse(entry.updated_at)
+        if(entry.last_build_failure||!Number.isFinite(age)||age< -60000||age>86400000)return false
         const rows=entry.summary?.sources
         if(!Array.isArray(ids)||!ids.length||!Array.isArray(rows))return false
         const sources=await invoke('source list')
@@ -493,6 +495,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         return stop('invalid_preview','服务端预览与目标不匹配，未执行。')
       let remaining
       if(mode==='workflow'&&action==='source.detach'){
+        if(plan.preview.preflight!==true)return stop('upgrade_required','服务端尚不支持解绑预检，请先升级服务。')
         const {source_id,before,after}=plan.preview
         if(source_id!==task.values.source_id||!Array.isArray(before?.sources)||!before.sources.includes(source_id)||
           JSON.stringify(before.sources.filter(id=>id!==source_id))!==JSON.stringify(after?.sources))

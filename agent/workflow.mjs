@@ -1,7 +1,7 @@
 // Protocol 2 is a small front door to the same typed managers as protocol 1.
 // Resolve one intent at a time. Never execute arguments supplied at confirmation.
 import {z} from 'zod'
-import {requiresApproval,interactiveApproval} from './workflow-approval.mjs'
+import {requiresApproval,interactiveApproval,interactionStatus} from './workflow-approval.mjs'
 import {changes,queries,recoveries,management} from './management.mjs'
 import {taskManager,routerSchemas,routerQueries} from './tasks.mjs'
 import {journal,nonce,key,digest} from './workflow-state.mjs'
@@ -20,7 +20,7 @@ import {batchMode} from './workflow-batch.mjs'
 import {retryAnswer,schemaCorrection,withCorrection} from './workflow-correction.mjs'
 import {batchInput,businessFlow,compileInput,policyWizard,selectSubscription,subscriptionChoices,sequenceInput,wizardInput,
   scheduleInput,subscriptionSchedule} from './workflow-business.mjs'
-import {limits,conflict,transition} from './workflow-rules.mjs'
+import {limits,conflict,transition,stepName} from './workflow-rules.mjs'
 import {expandAnswer,fillForm,hasForm,optionsFor} from './workflow-form.mjs'
 import {responseViews} from './workflow-output.mjs'
 import {startSteps,markSteps,completeSteps,presentProgress,progressFor} from './workflow-progress.mjs'
@@ -50,6 +50,9 @@ add('plan','policy.wizard',wizardInput,policyWizard)
 for(const [tool,intent] of [['status','policy.batch.compile'],['plan','policy.batch']])
   add(tool,intent,batchInput,(ctx,input)=>policyWizard(ctx,input,intent))
 add('plan','subscription.setup',setupInput,setupSubscription)
+add('status','interaction.check',z.strictObject({
+  test:z.boolean().optional().describe('仅用户要求测试弹窗时传 true。测试不批准任何业务操作。')
+}),(ctx,input)=>ctx.checkInteraction(input.test))
 add('status','emergency.status',z.strictObject({}),emergencyStep)
 add('plan','server.emergency',emergencyInput,emergencyStep)
 for(const [intent,schema] of Object.entries(serverInputs))
@@ -220,7 +223,7 @@ const errors={
 const errorResult=e=>Object.hasOwn(errors,e?.message)?block(e.message,errors[e.message]):
   block('unavailable','无法核实环境、权限或操作结果。请查询当前状态，不要重复执行。')
 
-export function workflows({run,services,clock=Date.now,store=journal(undefined,clock),
+export function workflows({run,services,clock=Date.now,store=journal(undefined,clock),client,privateWindow=client&&interactionStatus(client).private_input,
   manager=management({run,services,mode:'workflow',clock}),router=taskManager({run}),authorize,launch,
   scheduleCheck=fn=>setTimeout(fn,5000).unref()}){
   const plans=new Map(), questions=new Map(), active=new Set(), reports=new Map()
@@ -400,6 +403,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       env.data.protocol=2
       env.data.intents=Object.fromEntries(['status','diagnose','plan','recover'].map(k=>[k,list(k)]))
       env.data.confirmation='interactive'
+      env.data.interaction=interactionStatus(client)
       env.data.approval_scope='high_risk'
       const current=await call('auth status')
       if(current.url!==env.data.service)return block('context_changed','当前实例已变化，请重新查询。')
@@ -551,10 +555,18 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         const approved=plan.terminal&&store.consume(id,plan.binding)
         const ask=plan.public.risk==='high'&&!approved
         if(ask&&!authorize)return block('client_required','请使用支持本人确认的客户端继续原计划。')
+        let accepted=true
+        if(ask){
+          try{accepted=await authorize(plan.prompt,signal)===true}
+          catch(error){
+            if(error.message!=='approval_unavailable')throw error
+            return {...block('approval_unavailable','无法显示确认框，已保留原计划。恢复交互后在有效期内查询原编号继续。'),workflow_id:id}
+          }
+        }
         plans.delete(id)
         if(plan.draft&&!store.takeDraft(id))return block('expired','草稿已被处理，请查询原任务。')
         if(plan.persistent&&!store.take(id))return block('expired','该计划已被处理。')
-        if(ask&&await authorize(plan.prompt,signal)!==true)
+        if(!accepted)
           return {...block('declined','未获批准，计划已取消。'),ledger:plan.ledger}
         const current=await manager('discover',{environment:true,local_only:true},signal)
         if(current.status!=='done'||current.data.restart_required||plan.expires<=clock()||signal?.aborted||
@@ -744,7 +756,10 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       input=entry.schema.parse({...input,id:item.id})
     }
     const write=tool==='plan'||tool==='recover'
-    const scope=editing?digest([origin,intent,input,questionGuard,editing]):questionGuard?digest([origin,intent,input,questionGuard]):digest([origin,intent,input])
+    const review=meta?.previewOnly||meta?.askFirst&&!intent.startsWith('server.')&&!intent.startsWith('router.')&&
+      !(intent==='workflow.run'&&stepName(input.steps[0])==='server.upgrade')
+    const baseScope=editing?digest([origin,intent,input,questionGuard,editing]):questionGuard?digest([origin,intent,input,questionGuard]):digest([origin,intent,input])
+    const scope=review?digest([baseScope,meta.previewOnly?'preview':'ask']):baseScope
     let installed
     if(write){
       if(!resume&&(intent.startsWith('server.')||intent==='workflow.run')){
@@ -761,6 +776,22 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       if(local.status!=='done'||local.data.restart_required)return block('restart_required','请检查本机插件并重启 Agent。')
     }
     const ctx={auth,call,service,run,block,ask,done,stage,origin,item,questionGuard,editing,
+      checkInteraction:async test=>{
+        const info=interactionStatus(client)
+        if(!test)return done(info,'已检查客户端声明和桌面工具，未测试弹窗。')
+        if(!authorize)return block('client_required','缺少交互客户端。')
+        const accepted=await authorize('Viawisp 弹窗自检。选择同意仅验证本次窗口，不会执行任何变更或授权其他计划。',signal)
+        return accepted?done({...info,display_verified:true},'已收到弹窗测试回复，未授权业务操作。'):
+          block('declined','测试已取消或超时，未验证弹窗。')
+      },
+      privateInput:meta?.previewOnly?async()=>block('preview_only','仅预览时不会收集或暂存链接。新机场需在正式追加时私密输入。'):privateWindow?async()=>{
+        const reply=await run(['source','window'],{data:{origin:auth.url}},signal)
+        const data=reply.structuredContent?.result
+        if(data?.cancelled)return block('cancelled','已取消私密输入，未追加机场。')
+        if(reply.isError||!key.safeParse(data?.handle).success)
+          return block('private_input_unavailable','未取得导入编号，请核对桌面窗口、链接及服务连接。')
+        return data.handle
+      }:undefined,
       detail:id=>views.read({done,block,origin},id),
       query:async (task,requestSignal=signal)=>normalized(await manager('status',{task},requestSignal)),
       environment:async()=>normalized(await manager('discover',{environment:true},signal)),
@@ -884,7 +915,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     const workflow_id=resume?.id??nonce()
     const report=reportPlan(intent,result.data)
     const terminal=resume?.terminal??false
-    const risk=terminal||requiresApproval(report.manifest.action,result.data.preview,input)?'high':'standard'
+    const risk=terminal||meta?.askFirst||requiresApproval(report.manifest.action,result.data.preview,input)?'high':'standard'
     const expires=resume?.expires??Math.min(clock()+300000,(result.data.expires??Infinity)*1000)
     let prompt=(risk==='high'?'高风险操作':'常规变更')+' · '+summary(intent,result.confirmInput??input,result)
     const binding=persistent?serverBinding(workflow_id,scope,result,expires,terminal,installed):
@@ -900,6 +931,12 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     if(batchMode(intent)&&prompt.length>1596)
       return block('approval_too_long','变更内容超出授权界面的显示限制。请减少分组或域名后重新预览，未执行。')
     if(details&&prompt.length+details.length<1596)prompt+=' · '+details
+    if(meta?.previewOnly){
+      delete view.next
+      view.preview_only=true
+      view.message='仅预览，未执行。需要执行时请重新发起操作。'
+      return view
+    }
     if(risk==='high'){
       view.approval={message:'执行时通过客户端或系统对话框确认本次变更。'}
     }else{
@@ -923,6 +960,8 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
   }
   const handle=async (tool,args,signal,notify,meta)=>{
     const parsed=schemas[tool].safeParse(args)
+    const pendingQuestion=questions.get(args?.workflow_id)
+    if(pendingQuestion?.review)meta={...meta,...pendingQuestion.review}
     let result
     try{
       if(parsed.success&&tool==='plan'&&parsed.data.input!==undefined&&!parsed.data.intent&&!parsed.data.workflow_id){
@@ -932,9 +971,12 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     }catch(error){result=errorResult(error)}
     const name=parsed.success&&catalog.has(parsed.data.intent)?parsed.data.intent:undefined
     if(tool!=='discover')result=await assessFailure(result,{manager,tool,signal})
-    const state=transition(result)
+    if(questions.has(result.workflow_id)&&(meta?.previewOnly||meta?.askFirst))
+      questions.get(result.workflow_id).review={previewOnly:meta.previewOnly,askFirst:meta.askFirst}
+    const state=result.preview_only?{state:'review',terminal:true}:transition(result)
     const response=withCorrection(presentProgress({protocol:2,...result,transition:state,summary:summarize(result,tool,name),
       ...(result.workflow_id&&{execution_state:executionState(result)})}))
+    if(result.preview_only)Object.assign(response.summary,{outcome:'仅预览',next_step:result.message})
     if(name==='workflow.resume'&&result.intent==='policy.batch'&&questions.has(result.workflow_id))
       return shortView(response,result.form.answer)
     if((tool==='execute'||tool==='status')&&args?.workflow_id)dialog.observe(args.workflow_id,response)
@@ -986,7 +1028,7 @@ export function registerWorkflows(server,run,services){
     async(args,{signal,_meta,sendNotification})=>{
       if(!dispatch){
         const authorize=interactiveApproval(server.server)
-        dispatch=workflows({run,services,authorize,launch:launchJob})
+        dispatch=workflows({run,services,client:server.server,authorize,launch:launchJob})
       }
       let progress=0
       const notify=message=>_meta?.progressToken===undefined?undefined:sendNotification({

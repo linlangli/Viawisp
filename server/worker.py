@@ -48,7 +48,7 @@ def engine(spec, sources, validate_only=False, store=None, job=None, pending=Non
     with TemporaryDirectory(prefix="pilot-build-") as work:
         state = Path(work)
         policy = dict(spec, validate_only=validate_only)
-        if pending is not None:
+        if pending is not None and job["kind"] == "source_add":
             policy["admission_index"] = len(sources)
         caches = [("proxycheck", state / "cache/proxycheck.json"), *source_caches(sources, state)]
         if store:
@@ -233,7 +233,7 @@ def schedule(store):
 
 def inputs(store, db, job):
     spec = json.loads(one(db, "SELECT spec FROM profiles WHERE id=?", job["pid"])[0])
-    if job["kind"] == "source_add":
+    if job["kind"] in ("source_add", "source_detach"):
         spec = admissions.candidate(db, job, spec)
     sources = []
     for source_id in spec["sources"]:
@@ -258,7 +258,7 @@ def run_once(store, build=None):
         db.execute("UPDATE jobs SET state='running' WHERE id=?", (job["id"],))
     error = "build_failed"
     stage = "inputs_failed"
-    pending = {} if job["kind"] == "source_add" else None
+    pending = {} if job["kind"] in ("source_add", "source_detach") else None
     summary = {}
     try:
         with store.transaction(False) as db:
@@ -267,8 +267,13 @@ def run_once(store, build=None):
         stage = "build_failed" if build else "engine_failed"
         body, summary = build(spec, sources) if build else engine(spec, sources, store=store, job=job, pending=pending)
         stage = "output_failed"
-        if pending is not None:
+        if job["kind"] == "source_add":
             admissions.check_contribution(sources, summary)
+        if job["kind"] == "source_detach":
+            rows = summary.get("sources", [])
+            if ([r["name"] for r in rows] != [s["name"] for s in sources] or
+                    not any(r["state"] == "online" and r.get("passed", 0) > 0 for r in rows)):
+                raise BuildFailure(diagnostic("no_usable_nodes"), rows)
         if "sources" in summary and not any(s["state"] == "online" for s in summary["sources"]):
             error = "all_sources_offline"
             raise ValueError()
@@ -292,7 +297,7 @@ def run_once(store, build=None):
                            (sid, job["name"], secrets.token_urlsafe(32), body, timestamp()))
                 db.execute("INSERT INTO bindings(sid,pid,summary) VALUES(?,?,?)",
                            (sid, job["pid"], json.dumps(summary)))
-            elif job["kind"] in ("refresh", "source_add"):
+            elif job["kind"] in ("refresh", "source_add", "source_detach"):
                 if db.execute("SELECT 1 FROM ai_checks WHERE sid=? AND job=?", (sid, job["id"])).fetchone():
                     error = "no_ai_replacement"
                     if not summary.get("ai"):
@@ -320,6 +325,12 @@ def run_once(store, build=None):
                         from measurements import record
                         record(store, db, dict(job, pid=spec["id"]), pending["sample"])
                     db.executemany("INSERT OR REPLACE INTO control_meta VALUES(?,?)", pending.get("caches", {}).items())
+                previous = one(db, "SELECT summary FROM bindings WHERE sid=?", sid)[0]
+                history = {r["name"]: r for r in json.loads(previous or "{}").get("sources", [])}
+                for row in summary.get("sources", []):
+                    prior = history.get(row["name"], {})
+                    if row["state"] == "missing":
+                        row["missing_runs"] = 1 + (prior.get("missing_runs", 1) if prior.get("state") == "missing" else 0)
                 store.replace(db, sid, body, json.dumps(summary))
             if sid:
                 admissions.published(store, db, job, sid, spec, body, summary)

@@ -37,7 +37,7 @@ export function completeSteps(items){
 }
 
 const titles={'server.upgrade':'升级服务端','subscription.verify':'验证订阅下载',
-  'source.add':'追加机场','source.cleanup':'清理失效来源','subscription.refresh':'刷新订阅'}
+  'source.add':'追加机场','source.cleanup':'清理失效来源','subscription.autoname':'按机场命名','subscription.refresh':'刷新订阅'}
 const stateNames={completed:'全部完成',completed_with_skips:'已结束，含条件跳过',partial:'部分完成，仍有未完成步骤',
   stopped:'已停止',waiting:'等待用户操作',running:'处理中',continuing:'仍需继续',unverified:'结果待核实'}
 export function progressFor(items,status){

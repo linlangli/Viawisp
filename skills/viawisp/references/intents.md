@@ -40,6 +40,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `device` | `id? string, subscription_name? string, context_id? string` |
 | `emergency.status` | `{}` |
 | `history` | `id? string, subscription_name? string, context_id? string` |
+| `interaction.check` | `test? boolean` |
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
 | `network` | `id? string, subscription_name? string, router_id? string, context_id? string` |
@@ -72,6 +73,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `device` | `id? string, subscription_name? string, context_id? string` |
 | `emergency.status` | `{}` |
 | `history` | `id? string, subscription_name? string, context_id? string` |
+| `interaction.check` | `test? boolean` |
 | `job` | `id string` |
 | `monitor` | `id? string, subscription_name? string, context_id? string` |
 | `network` | `id? string, subscription_name? string, router_id? string, context_id? string` |
@@ -153,7 +155,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `subscription.setup` | `domain? string, source_id? string, source_name? string, handle? string, profile_id? string, forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `subscription.unbind` | `id? string, subscription_name? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `workflow.resume` | `task_id string` |
-| `workflow.run` | `id? string, subscription_name? string, steps [server.upgrade / subscription.verify / source.cleanup / source.add / subscription.refresh 或 {step server.upgrade / subscription.verify / source.cleanup / source.add / subscription.refresh, when success / failure / needed}], ssh? {host string, user? string, port? integer, sudo? boolean}, source_id? string, addition? new 或 {source_id string}, source_name? string, handle? string, anchor? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
+| `workflow.run` | `id? string, subscription_name? string, steps [server.upgrade / subscription.verify / source.cleanup / source.add / subscription.autoname / subscription.refresh 或 {step server.upgrade / subscription.verify / source.cleanup / source.add / subscription.autoname / subscription.refresh, when success / failure / needed}], ssh? {host string, user? string, port? integer, sudo? boolean}, source_id? string, addition? new 或 {source_id string}, source_name? string, handle? string, anchor? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 
 ## viawisp_recover
 

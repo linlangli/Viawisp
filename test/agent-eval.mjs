@@ -103,7 +103,7 @@ export function sandbox(key,home,writes,authorize=async()=>false,audit={},fixtur
         audit.preview=structuredClone(data.body)
         const preview={id:data.body.id,action:data.body.action,after:data.body.values,compilation}
         if(['source.add','source.detach'].includes(data.body.action)){
-          if(data.body.action==='source.add')Object.assign(preview,{preflight:true,refresh:true})
+          Object.assign(preview,{preflight:true,refresh:true})
           const {source_id}=data.body.values
           const sources=data.body.action==='source.add'?[...members,source_id]:members.filter(id=>id!==source_id)
           Object.assign(preview,{source_id,source_name:source_id==='extra'?'可追加':'原来源',before:{id:'profile',sources:members},after:{sources}})

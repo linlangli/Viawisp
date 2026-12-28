@@ -59,7 +59,7 @@ def stage(db, job, sid, pid, source, target_pid):
 
 
 def active(db, sid):
-    return db.execute("""SELECT id FROM jobs WHERE sid=? AND kind='source_add'
+    return db.execute("""SELECT id FROM jobs WHERE sid=? AND kind IN ('source_add','source_detach')
                          AND state IN ('queued','running')""", (sid,)).fetchone()
 
 
@@ -86,6 +86,11 @@ def candidate(db, job, spec):
     row = db.execute("SELECT * FROM source_admissions WHERE job=?", (job["id"],)).fetchone()
     if not row or row["guard"] != guard(db, job["sid"], job["pid"], row["source"], row["target_pid"]):
         raise BuildFailure(diagnostic("inputs_changed"))
+    if job["kind"] == "source_detach":
+        remaining = [key for key in spec["sources"] if key != row["source"]]
+        if not remaining or len(remaining) != len(spec["sources"]) - 1:
+            raise BuildFailure(diagnostic("inputs_changed"))
+        return dict(spec, id=row["target_pid"], sources=remaining)
     return dict(spec, id=row["target_pid"], sources=[*spec["sources"], row["source"]])
 
 
@@ -104,8 +109,9 @@ def check_contribution(sources, summary):
                 and info["candidates"] == info["excluded"] + info["duplicates"] + info["unique"]
                 and info["unique"] == info["isolated"] + info["tested"]
                 and info["tested"] == info["unreachable"] + info["filtered"] + info["passed"]
-                and all(s.get("state") in ("online", "cache") and "passed" in source_stats(s) for s in rows)
-                and sum(s["passed"] for s in rows) == summary.get("passed")):
+                and all((s.get("state") in ("online", "cache") and "passed" in source_stats(s))
+                        or (s.get("state") == "missing" and s.get("passed", 0) == 0) for s in rows)
+                and sum(s.get("passed", 0) for s in rows) == summary.get("passed")):
             return
         reason = "source_unverified"
     elif info.get("candidates") == 0:
@@ -145,7 +151,7 @@ def published(store, db, job, sid, spec, body, summary):
         raise BuildFailure(diagnostic("publish_failed"))
     current = revision(db, sid)
     db.execute("INSERT OR REPLACE INTO publication_proofs VALUES(?,?,?)", (sid, job["id"], current))
-    if job["kind"] != "source_add":
+    if job["kind"] not in ("source_add", "source_detach"):
         return
     from changes import digest, projection
     db.execute("UPDATE source_admissions SET accepted=? WHERE job=?", (current, job["id"]))

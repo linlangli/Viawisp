@@ -186,6 +186,7 @@ def prepare(store, db, change, imports, now, *, preview_only=False):
                     check(fields.keys() == {"source_id"} and source_id in members, "unknown_source")
                     check(len(members) > 1, "last_source")
                     members.remove(source_id)
+                    view["preflight"] = True
                 else:
                     check(source_id not in members, "already_attached")
                     if "handle" in fields:
@@ -237,8 +238,8 @@ def prepare(store, db, change, imports, now, *, preview_only=False):
             def perform(api):
                 if addition:
                     api["source"](addition.id, addition)
-                if action == "source.add":
-                    queued = enqueue(db, "source_add", pid, sid)
+                if action in ("source.add", "source.detach"):
+                    queued = enqueue(db, action.replace(".", "_"), pid, sid)
                     admissions.stage(db, queued["job"], sid, pid, source_id, profile.id)
                     return queued
                 next_due = due if old and old["interval_hours"] == profile.interval_hours else now + profile.interval_hours * 3600
@@ -324,15 +325,13 @@ def verify(db, change, view, after, result):
         valid = target not in sources
     elif action == "profile.remove":
         valid = target not in profiles
-    elif action == "source.add":
+    elif action in ("source.add", "source.detach"):
         pid = view["before"]["id"]
         staged = one(db, "SELECT source,target_pid FROM source_admissions WHERE job=?", result["job"])
         valid = (staged["source"] == view["source_id"] and staged["source"] in sources
                  and staged["target_pid"] == view["after"]["id"] and subs[target]["pid"] == pid
                  and visible(profiles[pid]) == view["before"])
-    elif action in ("policy.apply", "profile.create", "profile.patch", "monitor.patch", "source.detach"):
-        if action == "source.detach":
-            check(view["source_id"] in sources, "unverified")
+    elif action in ("policy.apply", "profile.create", "profile.patch", "monitor.patch"):
         pid = view["after"]["id"]
         valid = visible(profiles[pid]) == view["after"] and (
             action == "profile.create" or subs[target]["pid"] == pid)
@@ -430,7 +429,7 @@ def install(app, base, private, store, api):
             if inverse is not None:
                 record = dict(action=data.change.action, id=data.change.id, affected=view["affected"], guard=digest(after))
                 record.update(inverse)
-                if data.change.action == "source.add":
+                if data.change.action in ("source.add", "source.detach"):
                     record["guard"] = None  # Enabled only by successful publication.
                 inverse = store.cipher.encrypt(json.dumps(record).encode())
             job = result.get("job")
@@ -460,6 +459,8 @@ def install(app, base, private, store, api):
                           can_undo=bool(r["undo"]) and r["created"] + 86400 > time.time())
             if result["can_undo"]:
                 saved = json.loads(store.cipher.decrypt(r["undo"]))
+                if r["action"] == "subscription.edit":
+                    result["subscription"] = saved["id"]
                 result["can_undo"] = saved["guard"] == digest(projection(db))
             if r["job"]:
                 job = one(db, "SELECT sid,state,result FROM jobs WHERE id=?", r["job"])

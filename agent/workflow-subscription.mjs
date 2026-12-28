@@ -43,7 +43,8 @@ export async function setupSubscription(ctx,input){
       next:{tool:'viawisp_plan',arguments:{intent,input:{domain,onboard:true}}}}
   }
   const sources=await call('source list')
-  const {source_id,source_name,handle,profile_id}=input
+  const {source_id,source_name,profile_id}=input
+  let {handle}=input
   const existing=profile_id&&(await call('profile list')).find(p=>p.id===profile_id)
   if(profile_id&&!existing)return block('missing_profile','未找到指定策略，请先核对。')
   if(existing&&(handle||existing.sources.length!==1))
@@ -56,6 +57,10 @@ export async function setupSubscription(ctx,input){
       return block('source_conflict','来源编号或名称已存在，请核对。此流程不替换机场。')
     if(profile_id)return block('source_mismatch','复用策略时请指定该策略已有的机场。')
     if(!source_name)return ask('source_name','请提供机场简称，不要发送原始地址。')
+    if(!handle&&ctx.privateInput){
+      handle=await ctx.privateInput()
+      if(typeof handle!=='string')return handle
+    }
     if(!handle)return ask('handle','请本人执行 viawisp import-source 私密输入机场地址，仅提供一次性编号。')
     const target=source_id??'src-'+digest(source_name).slice(0,16)
     if(sources.some(s=>s.id===target))return block('source_conflict','请指定未使用的来源编号。')

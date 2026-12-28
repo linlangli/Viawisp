@@ -48,6 +48,7 @@ export function checkActions(text,candidates){
     else if(intent==='monitor.patch')covered.add('monitor')
     else covered.add(intent)
   }
+  if(covered.has('subscription.autoname'))covered.add('subscription.rename')
   if(covered.has('source.cleanup'))covered.add('source.detach')
   const missing=required.filter(action=>!covered.has(action))
   if(missing.length||candidates.length!==1)return failure(required,missing)

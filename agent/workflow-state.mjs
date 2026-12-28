@@ -44,7 +44,7 @@ const record=z.strictObject({
   workflow_id:key, intent:z.string().regex(/^[a-z_.0-9]{1,64}$/),
   status:z.enum(['running','recoverable','succeeded','failed','blocked']),
   origin:hash, at:z.number().int(), receipt:key.optional(), backup:snapshot.optional(),
-  step:z.enum(['source.import','profile.create','subscription.create','policy.apply','source.add','source.detach','subscription.refresh']).optional(),
+  step:z.enum(['source.import','profile.create','subscription.create','policy.apply','source.add','source.detach','subscription.edit','subscription.refresh']).optional(),
   ledger:ledger.optional(),subject:resource.optional(),admitted:hash.optional(),report:reportSchema.optional(),
   acceptance:z.strictObject({passed:z.int().positive(),isolated:z.int().nonnegative(),
     source:z.strictObject({passed:z.int().positive(),isolated:z.int().nonnegative(),tested:z.int().nonnegative()}),

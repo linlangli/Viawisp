@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { accessSync, constants } from 'node:fs'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -50,6 +51,20 @@ async function desktopDialog(message, signal) {
         process.platform === 'linux' && [1, 5].includes(error.code)) return false
   }
   throw Error('approval_unavailable')
+}
+
+export function interactionStatus(client) {
+  const cap = client?.getClientCapabilities()?.elicitation
+  let desktop = null
+  try {
+    const mac = process.platform === 'darwin'
+    if (mac || process.platform === 'linux' && (process.env.DISPLAY || process.env.WAYLAND_DISPLAY)) {
+      accessSync(mac ? '/usr/bin/osascript' : '/usr/bin/zenity', constants.X_OK)
+      desktop = mac ? 'macOS' : 'zenity'
+    }
+  } catch { /* No desktop helper */ }
+  return {client_form: !!(cap && (cap.form || !Object.keys(cap).length)), desktop,
+    private_input: !!desktop, display_verified: false}
 }
 
 export function interactiveApproval(client, fallback = desktopDialog) {

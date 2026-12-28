@@ -78,7 +78,9 @@ export function groupRequest(text){
   return {target,preset,...(group&&{group})}
 }
 
+export const autoName=/(?:按机场名(?:称)?(?:用短横线|用-)?(?:自动)?(?:改名|命名|重命名)|自动按机场名命名|订阅名称按机场名称用短横线连接)/g
 const verbs=[
+  ['subscription.autoname',autoName],
   ['server.upgrade',/(?:升级|更新)(?:一下)?(?:服务器|服务端|云端)|(?:服务器|服务端|云端)升级/g],
   ['subscription.verify',/(?:核验|验证|校验|检查)(?:一下)?[^，]{0,24}?(?:订阅|下载)|下载验证|检查下载/g],
   ['source.cleanup',/(?:清理|移除|去掉|解绑|删除)[^，]{0,12}?(?:失效|无效|不可用|过期)[^，]{0,8}?(?:机场|来源)/g],
@@ -105,6 +107,7 @@ export function checkCoverage(text,task,excluded){
     return unsupported
   if(/(?:软路由|采集器|路由器|openclash)/.test(text)&&/订阅|机场|来源/.test(text)&&
     /，|再|之后|完成后|并/.test(text))return incomplete
+  if(sequence.includes('subscription.autoname'))text=text.replace(autoName,'')
   const extras=[/备份/,/重启/,/改个?名|重命名/,/回滚|还原/,/部署/,/设置|调整|配置|修改/]
   const extra=extras.filter(re=>re.test(text))
   if(extra.length&&(/(?:刷新|升级|更新|清理|追加|添加|验证下载|验证.{0,8}订阅)/.test(text)||extra.length>1)&&
@@ -154,6 +157,6 @@ export function tasksInOrder(text){
   if(!steps.length)return
   if(steps.length>5||sequenceError({steps}))return unsupported
   if(needed&&steps.length===1)return {upgrade:true}
-  if(steps.includes('source.cleanup')||steps.length>1&&(/订阅|下载/.test(text)||steps.includes('source.add')))return {steps}
+  if(steps.includes('subscription.autoname')||steps.includes('source.cleanup')||steps.length>1&&(/订阅|下载/.test(text)||steps.includes('source.add')))return {steps}
   if(gated&&!stop.test(text))return unsupported
 }

@@ -2,13 +2,13 @@
 import {checkActions,groupBundle} from './workflow-coverage.mjs'
 import {targets,maskLabels} from './workflow-targets.mjs'
 import {impact} from './management.mjs'
-import {checkCoverage,compileRequest,enforceGuidance,groupRequest,restrictions,tasksInOrder} from './workflow-language.mjs'
+import {autoName,checkCoverage,compileRequest,enforceGuidance,groupRequest,restrictions,tasksInOrder} from './workflow-language.mjs'
 import {normalizeRequest,regionRequest} from './workflow-phrases.mjs'
 import {stepName} from './workflow-rules.mjs'
 import {declined,inquiry,progressQuestion,querySubject,scheduleQuestion} from './workflow-intake.mjs'
 
 const labels={
-  'subscription.schedule':'查询订阅刷新周期','workflow.resume':'恢复向导草稿',
+  'interaction.check':'检查确认弹窗','subscription.schedule':'查询订阅刷新周期','workflow.resume':'恢复向导草稿',
   'server.emergency_gateway':'检查并修复应急网关',
   'server.emergency':'配置服务器应急节点','emergency.status':'查看应急节点',
   'policy.batch':'批量编辑分组','policy.batch.compile':'批量编译分组',
@@ -125,10 +125,12 @@ export function recommend(request,env,lookup,repair){
     add('subscription.schedule',resolve(querySubject(selected)))
   }else if(/^(?:请|帮我|我想)*(?:查看|查询|列出|显示)(?:当前)?(?:全部|所有)(?:的)?订阅(?:列表|清单)?(?:，有摘要时展开原查询详情)?$/.test(selected)){
     add('subscription')
+  }else if(/^(?:请|帮我)?(?:测试|检查)\s*(?:viawisp\s*)?(?:确认|授权)?弹窗$/.test(joined)){
+    add('interaction.check',{test:joined.includes('测试')})
   }else if(prior){
     add('workflow.latest',{scope,...(/升级/.test(joined)&&{upgrade:true})})
   }else if(task?.steps){
-    const target=resolve(selected)
+    const target=resolve(selected.replace(autoName,''))
     add('workflow.run',target&&{...target,steps:task.steps,
       ...(task.steps.includes('source.add')&&/(?:新的|全新|新机场)/.test(selected)&&{addition:'new'})})
   }else if(task?.upgrade){

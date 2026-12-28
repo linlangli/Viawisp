@@ -44,8 +44,8 @@ function expand(q,{choice,answer}){
 }
 
 export function simpleWizard(questions,plans,handle,block,clock){
-  return async(input,signal,notify,{control,thread,follow})=>{
-    const meta={short:true,control,thread}
+  return async(input,signal,notify,{control,thread,follow,previewOnly,askFirst})=>{
+    const meta={short:true,control,thread,previewOnly,askFirst}
     const invoke=(tool,params)=>handle(tool,params,signal,notify,meta)
     let result
     if(follow){
@@ -67,7 +67,8 @@ export function simpleWizard(questions,plans,handle,block,clock){
         meta.advice=true
         return invoke('discover',parsed.data)
       }
-      const guide=await invoke('discover',parsed.data)
+      const request=previewOnly?parsed.data.request.replace(/[，,]\s*(?:只|仅|先)(?:看|做)?预览[。！!]?$/u,''):parsed.data.request
+      const guide=await invoke('discover',{request})
       if(guide.status==='succeeded'){
         const choices=guide.data.candidates
         if(choices.some(c=>c.needs_target))

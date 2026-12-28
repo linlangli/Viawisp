@@ -154,7 +154,12 @@ export function conversation({questions,plans,wizard,handle,clock,block}){
       }
       const prior=questions.get(value.session_id)
       const previous=prior?.snapshot&&structuredClone({...prior.snapshot,origin:prior.origin,seed:prior.seed,expires:prior.expires})
-      const result=await wizard(value,signal,notify,{control,thread,follow})
+      const previewOnly=!!(start&&/(?:只|仅|先)(?:看|做)?预览|(?:不要|暂不|先不|禁止)执行/.test(maskLabels(message.data).text))||
+        !!(slot?.previewOnly&&(value.session_id===id||control))
+      const askFirst=!!(start&&/等我确认|先问我|经我同意/.test(maskLabels(message.data).text))||
+        !!(slot?.askFirst&&(value.session_id===id||control))
+      const result=await wizard(value,signal,notify,{control,thread,follow,previewOnly,askFirst})
+      if(result.preview_only){slots.delete(thread);return result}
       if(action==='cancel'&&result.reason==='cancelled')slots.delete(thread)
       if(waitFor.includes(result.status)&&result.workflow_id||result.status==='running'||result.status==='succeeded'&&(result.more||result.next)){
         let history=[]
@@ -163,6 +168,8 @@ export function conversation({questions,plans,wizard,handle,clock,block}){
         else if(previous&&!value.action&&previous.intent!=='workflow.resume')
           history=[...(value.session_id===id?slot.history:[]),previous].slice(-8)
         remember(thread,result,history)
+        if(askFirst&&slots.has(thread))slots.get(thread).askFirst=true
+        if(previewOnly&&slots.has(thread))slots.get(thread).previewOnly=true
       }else if(slot&&id&&!questions.has(id)&&!plans.has(id)&&view.status!=='running')slots.delete(thread)
       if(plain&&result.session_id)return {...result,next:{tool:'viawisp_plan',arguments:{}},
         summary:{...result.summary,next_step:result.form.answer==='choice'?'请用户按本页编号选择，下一轮 input 只传用户答复。':

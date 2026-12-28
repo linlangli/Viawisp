@@ -74,7 +74,7 @@ class Migration(unittest.TestCase):
         def build(spec, sources):
             self.assertEqual(sources[0]["url"], self.source["url"])
             summary = {"passed": count}
-            if len(sources) > 1:
+            if len(sources) > 1 or job.get("action") == "source.detach":
                 summary["sources"] = [self.stats(s["name"], count - len(sources) + 1 if i == 0 else 1)
                                       for i, s in enumerate(sources)]
             return "proxies: [E,F,G,H]\n", summary
@@ -453,6 +453,20 @@ class Migration(unittest.TestCase):
         self.assertEqual(self.call("GET", "/profiles/personal")["sources"], ["nice"])
         self.assertEqual(self.download(), self.original)
 
+    def test_missing_streak_requires_consecutive_publications(self):
+        self.call("PUT", "/sources/extra", dict(id="extra", name="Extra", url="https://example.org/extra"))
+        self.call("PUT", "/profiles/personal", dict(self.spec, sources=["nice", "extra"]))
+        for state, expected in [("missing", 1), ("missing", 2), ("cache", 0), ("missing", 1)]:
+            _, approval = self.task_plan("subscription.refresh", self.id)
+            job = self.call("POST", "/tasks/execute", approval)
+            def build(spec, sources):
+                rows = [self.stats(sources[0]["name"], 4), dict(name="Extra", state=state, candidates=0)]
+                return "proxies: [E,F,G,H]\n", dict(passed=4, sources=rows)
+            self.assertTrue(run_once(self.store, build))
+            self.assertEqual(self.call("GET", "/jobs/" + job["job"])["state"], "done")
+            row = self.call("GET", "/subscriptions")[0]["summary"]["sources"][1]
+            self.assertEqual(row.get("missing_runs", 0), expected)
+
     def test_detach_keeps_library_and_rolls_back_on_conflict(self):
         extra = dict(id="extra",name="Extra",url="https://example.org/extra")
         self.call("PUT","/sources/extra",extra)
@@ -462,6 +476,12 @@ class Migration(unittest.TestCase):
         self.call("PUT","/sources/extra",dict(extra,name="renamed"))
         self.call("POST","/tasks/execute",detach,409)
         self.assertEqual(self.call("GET","/profiles/personal")["sources"],["nice","extra"])
+        _, detach = self.task_plan("source.detach",self.id,dict(source_id="extra"))
+        original = self.download()
+        failed = self.call("POST","/tasks/execute",detach)
+        self.run_job(failed, count=0, state="failed")
+        self.assertEqual(self.download(), original)
+        self.assertEqual(self.call("GET","/profiles/personal")["sources"], ["nice","extra"])
         _, detach = self.task_plan("source.detach",self.id,dict(source_id="extra"))
         self.run_job(self.call("POST","/tasks/execute",detach))
         self.assertEqual(self.call("GET","/profiles/personal")["sources"],["nice"])

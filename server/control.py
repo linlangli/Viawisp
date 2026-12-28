@@ -451,7 +451,7 @@ def create_app(store=None, admin=None, operator=None):
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
         return {"api": 2, "emergency": int(bool(store.gateway.host)), "task_protocol": 1, "source_workflows": 1, "policy_templates": 1, "remote_clients": 1, "server_version": metadata.get("version"), "pending": pending, "server_digest": digest, "device_metrics": 1, "extension_catalog": 1,
                 "router_diagnostics": 1, "router_metrics": 1, "router_collection": 1, "router_download": 1, "video_network": 1, "router_history": 1, "router_snapshot_names": 1,
-                "router_scenes": 1, "router_observe": 1, "source_preflight": 1,
+                "router_scenes": 1, "router_observe": 1, "source_preflight": 1, "detach_preflight": 1,
                 "home_priority": 1, "scene_priority": 1, "scene_layout": 1, "video_cost": 1}
 
     @app.get(base + "/routers/{rid}/priority", dependencies=private)
@@ -660,7 +660,7 @@ def create_app(store=None, admin=None, operator=None):
             # Scheduled refreshes have no management receipt. Only surface the
             # last attempt for the current binding, separately from live stats.
             pending = {r["sid"]: r["state"] for r in db.execute(
-                "SELECT sid,state FROM jobs WHERE kind='source_add' AND state IN ('queued','running')")}
+                "SELECT sid,state FROM jobs WHERE kind IN ('source_add','source_detach') AND state IN ('queued','running')")}
             failures = {}
             for job in db.execute("""SELECT sid,created,result FROM jobs WHERE state='failed' AND rowid IN (
                     SELECT MAX(j.rowid) FROM jobs j JOIN bindings b ON b.sid=j.sid AND b.pid=j.pid

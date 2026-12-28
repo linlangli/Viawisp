@@ -676,7 +676,7 @@ def check(folder):
             db.execute("INSERT INTO sources VALUES(?,?,?)", ("missing","missing",store.cipher.encrypt(b"https://example.test/missing")))
             db.execute("INSERT INTO sources VALUES(?,?,?)", ("extra","extra",store.cipher.encrypt(b"https://example.test/extra")))
             summary["sources"] = [dict(name="demo", state="online", candidates=2),
-                                  dict(name="missing", state="missing", candidates=0)]
+                                  dict(name="missing", state="missing", candidates=0, missing_runs=2)]
         db.execute("INSERT INTO bindings(sid,pid) VALUES(?,?)", (sid, "test"))
         store.replace(db, sid, source.replace("private-node", "current-node"), json.dumps(summary))
     with socket.socket() as sock:
