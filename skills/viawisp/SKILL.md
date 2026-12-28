@@ -35,6 +35,10 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 | 采集、观察与软路由 | help.router |
 | 恢复与验收 | help.recovery |
 
+## 机场套餐
+
+查询余量和到期时间用 `subscription.quota`，注明采集时间和缓存状态，未知值不要按零处理。修改首节点标签用 `profile.patch` 的 `values.quota_label`，见[套餐显示](references/management.md#套餐显示)。标签对订阅持有人可见，预警仅显示在名称中。
+
 ## Google 登录和 Gmail
 
 用户明确要求优化 Google 分流与 DNS 时，通过 `profile.patch` 只对目标订阅设置 `values.google_access=true`，关闭传 false。说明 DNS 提供商、代理分组、发布影响并单独授权。不要替换现有 overrides，保留 YouTube 分组。按原任务验收发布，再用 `subscription.verify` 核对 `data.google_access`。更新客户端后才实测，勿读取登录信息。见[管理指南](references/management.md#google-登录和-gmail)。

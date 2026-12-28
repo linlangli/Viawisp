@@ -125,7 +125,7 @@ const operation={intent:intent.optional(),input,workflow_id:key.optional()}
 const tools={
   discover:[{intent:intent.optional(),local_only:z.boolean().optional(),request:z.string().trim().min(1).max(300).optional()},
     'request 只推荐入口，保留条件，去除链接或凭证。空参数发现环境。intent 查单项格式，help 查说明目录，help.policy 查分组向导。'],
-  status:[operation,'只读查询。subscription.verify 验证下载，policy.compile 编译单组，policy.batch.compile 编译多组。按 workflow_id 查任务，空参数列任务与草稿。详情按 more。'],
+  status:[operation,'只读查询。subscription.quota 查询各机场余量和到期时间，subscription.verify 验证下载，policy.compile 编译单组，policy.batch.compile 编译多组。按 workflow_id 查任务，空参数列任务与草稿。详情按 more。'],
   diagnose:[operation,'只读诊断。network 按 input.subscription_name 查询已有采集，不启动探测。同名按 workflow_id 和编号继续。'],
   plan:[{...operation,input:z.union([z.string(),z.record(z.string(),z.unknown())]).optional()
     .describe('一句话向导用字符串。兼容对象 {request}、{session_id,choice}、{session_id,answer} 和 action=change_target。高级模式按 intent 填对象。')},

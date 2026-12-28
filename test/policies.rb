@@ -574,3 +574,51 @@ class ExtensionCatalogTest < Minitest::Test
     assert_raises(ArgumentError) { ExtensionCatalog.new(data) }
   end
 end
+
+class QuotaLabelTest < Minitest::Test
+  include PilotProfile
+
+  def test_first_survivors_and_references
+    names = ['JP【纯净度 90/100】', 'HK', 'US', 'backup']
+    nodes = names.map { |n| {'name' => n} }
+    nodes.last['dialer-proxy'] = names.first
+    config = {'proxies' => nodes, 'proxy-groups' => [{'name' => 'Auto', 'proxies' => names.reverse}]}
+    metadata = {'JP' => {'source' => 'A'}, 'HK' => {'source' => 'A'}, 'US' => {'source' => 'B'}}
+    sources = [{'name' => 'A', 'quota' => {'expires_at' => 86400 * 4, 'remaining_bytes' => 2**30}},
+               {'name' => 'B', 'state' => 'cache', 'quota_hint' => {'remaining_bytes' => 2**29}}]
+    QuotaLabel.apply(config, sources, metadata, {'JP' => names.first}, {}, 0)
+    final = nodes.map { |n| n['name'] }
+    assert_equal ['JP【纯净度 90/100】【套餐 剩余 4天 · 1.0GB】', 'HK', 'US【套餐 缓存 剩余 512.0MB】', 'backup'], final
+    assert_equal final.reverse, config['proxy-groups'].first['proxies']
+    assert_equal final.first, nodes.last['dialer-proxy']
+    assert_equal 'JP', plain_node(final.first)
+  end
+
+  def test_prefix_and_collision
+    config = {'proxies' => [{'name' => 'JP'}], 'proxy-groups' => [{'name' => '【套餐 剩余 4天】JP'}]}
+    QuotaLabel.apply(config, [{'name' => 'A', 'quota' => {'expires_at' => 345600}}],
+                     {'JP' => {'source' => 'A'}}, {}, {'position' => 'prefix'}, 0)
+    name = config['proxies'][0]['name']
+    assert_equal '【套餐 剩余 4天 · 2】JP', name
+    assert_equal 'JP', plain_node(name)
+  end
+
+  def test_information_nodes_and_reset
+    nodes = ['剩余流量：1.5 GB', '套餐到期：2030-01-01', '距离下次重置剩余：12天', 'JP'].map { |n| {'name' => n} }
+    hint = QuotaLabel.extract(nodes)
+    assert_equal 1.5 * 2**30, hint['remaining_bytes']
+    assert_equal Time.new(2030, 1, 1, 23, 59, 59, '+08:00').to_i, hint['expires_at']
+    assert_equal [{'name' => 'JP'}], nodes
+    assert_empty QuotaLabel.extract(['剩余流量:1GB', '剩余流量:2GB', '套餐到期:2025-02-30', '下次重置:1天'].map { |n| {'name' => n} })
+  end
+
+  def test_modes_thresholds_and_precedence
+    src = {'quota_hint' => {'remaining_bytes' => 1}, 'quota' => {'expires_at' => 36000, 'remaining_bytes' => 2**30, 'remaining_percent' => 10}}
+    assert_nil QuotaLabel.label({}, {}, 0)
+    assert_nil QuotaLabel.label(src, {'mode' => 'off'}, 0)
+    assert_equal '【套餐 ⚠️ 剩余 10小时】', QuotaLabel.label(src, {'mode' => 'days'}, 0)
+    assert_equal '【套餐 ⚠️ 剩余 1.0GB】', QuotaLabel.label(src, {'mode' => 'traffic'}, 0)
+    assert_equal '【套餐 剩余 1.0GB】', QuotaLabel.label(src, {'mode' => 'traffic', 'warn_percent' => 5}, 0)
+    assert_equal '【套餐 🔴 已过期】', QuotaLabel.label(src, {'mode' => 'days'}, 36000)
+  end
+end

@@ -19,6 +19,7 @@ const labels={
   'server.pair':'配对主机','server.site':'配置站点','auth.migrate':'迁移本机凭证',
   'router.upgrade':'升级软路由采集器','router.setup':'接入软路由','router.discover':'检查设备登记与本机关联',
   'router.status':'查看软路由状态','router.collection':'调整软路由采集设置','router.diagnose':'诊断软路由',
+  'subscription.quota':'查看机场套餐',
   'subscription.setup':'引导创建订阅','subscription.verify':'验证订阅下载','subscription.refresh':'刷新订阅',
   'subscription.create':'发布新订阅','subscription.edit':'修改订阅','subscription.rollback':'回退订阅',
   subscription:'查看订阅',source:'查看机场来源','source.import':'导入机场','source.add':'追加机场',
@@ -53,7 +54,7 @@ const routerWords=/软路由|路由器|采集器|openclash|纯观察|被动观�
 const negative=/不能|不允许|不许|不得|不要|不需要|暂不|不用|无需|禁止|先不|^不(?:保存|写入|执行|提交|落盘)|保持不变|(?:别|不)(?:再)?(?:暂停|恢复|启用|停用|部署)|^保留(?:其他|其它)(?:订阅|分组|来源|机场)$|(?:别|不)(?:碰|影响|调整|操作|动|升级|更新|改|执行|清理|移除|去掉|解绑|删除|刷新|重发|重新发布|验证|配置)/
 const readOnly=/只读|仅查|只查|只是?看|仅看|光看|只想知道|不做(?:任何)?修改|只(?:做)?检查|仅检查|(?:不|别)(?:要)?(?:动|改|修改)配置|仅查看|只查看|(?:^|[，,。\s])(?:不修改|不改动|不执行任何操作|禁止写入)(?=$|[，,。\s])/
 const changeQuestion=/是否|有没有|需要吗|要不要|能不能|检查|看看|查一下|[吗？?]/
-const targetIntents=new Set(['workflow.run','policy.wizard','subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
+const targetIntents=new Set(['subscription.quota','workflow.run','policy.wizard','subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
   'subscription.rollback','profile.patch','monitor.patch','monitor','network','history','policy.batch','policy.batch.compile','policy.compile','policy.apply','subscription'])
 
 export function recommend(request,env,lookup,repair){
@@ -121,7 +122,18 @@ export function recommend(request,env,lookup,repair){
     return {reason:'incomplete_request',message:'批量分组和其他操作需要分别核对目标与先后条件，尚未发起操作。',candidates:[]}
   const uncovered=!prior&&!readonly&&checkCoverage(joined,task,excluded)
   if(uncovered)return {...uncovered,candidates:[]}
-  if(readonly&&scheduleQuestion(selected)){
+  const quotaEdit=/^(?:请|帮我|给|为)*(?:(「[^」]+」)(?:订阅)?的?)?((?:把)?套餐信息放到节点名称(?:前面|后面)|开启套餐显示|关闭套餐显示|关闭节点上的套餐余额显示|只显示剩余流量|只显示剩余天数|到期前\s*\d+\s*天提醒|剩余流量低于\s*\d+%提醒)$/.exec(selected)
+  if(quotaEdit&&!readonly){
+    const [,subject,option]=quotaEdit
+    const n=Number(option.match(/\d+/)?.[0])
+    const quota_label=option.includes('放到')?{position:option.endsWith('前面')?'prefix':'suffix'}:
+      option.startsWith('到期前')?{warn_days:n}:option.startsWith('剩余流量')?{warn_percent:n}:
+      {mode:option.startsWith('关闭')?'off':option.includes('流量')?'traffic':option.includes('天数')?'days':'both'}
+    const target=resolve(subject??'')
+    add('profile.patch',target&&{...target,values:{quota_label}})
+  }else if(/^(?:请|帮我)*(?:查询|查看|看看|检查)(?:「[^」]+」(?:订阅)?的?)?(?:所有|全部)?(?:机场的?)?(?:套餐余额|流量余额|剩余流量|剩余天数)$/.test(selected)){
+    add('subscription.quota',resolve(selected.match(/「[^」]+」/)?.[0]??''))
+  }else if(readonly&&scheduleQuestion(selected)){
     add('subscription.schedule',resolve(querySubject(selected)))
   }else if(/^(?:请|帮我|我想)*(?:查看|查询|列出|显示)(?:当前)?(?:全部|所有)(?:的)?订阅(?:列表|清单)?(?:，有摘要时展开原查询详情)?$/.test(selected)){
     add('subscription')

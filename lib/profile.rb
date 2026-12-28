@@ -2,6 +2,7 @@
 
 require_relative 'core/extensions'
 require_relative 'google_access'
+require_relative 'quota_label'
 
 module PilotProfile
   # The registry selects an existing list. Its order belongs to the ranker.
@@ -42,7 +43,7 @@ module PilotProfile
   end
 
   def plain_node(name)
-    name.sub(/【纯净度 (?:\d+(?:\.\d+)?\/100|未知)】\z/, '')
+    name.sub(QuotaLabel::DECORATION, '').sub(/【纯净度 (?:\d+(?:\.\d+)?\/100|未知)】\z/, '')
   end
 
   def default_groups

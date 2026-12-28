@@ -61,6 +61,7 @@ export const queries = z.discriminatedUnion('action',[
   ...['source','subscription','profile','monitor','device','history'].map(k=>operation(k,
     k==='source'||k==='profile'?{id:id.optional()}:bySubscription)),
   operation('policy.compile',{...bySubscription,groups:templateGroups}),
+  operation('subscription.quota',{...bySubscription}),
   operation('subscription.verify',{...bySubscription}),
   operation('network',{...bySubscription,router_id:z.string().regex(/^[a-f0-9]{32}$/).optional()}),
   operation('receipt',{id:handle}),operation('job',{id}),operation('client',{}),
@@ -159,8 +160,8 @@ function placement(entry,routers) {
   return {mode:candidates.length?'home':'basic',local_background_required:false,
     latency_source:candidates.length?'router':'client',routers:candidates}
 }
-const safeProfile = ({id,name,sources,groups,interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access})=>
-  ({id,name,sources,groups:groups?.map(g=>g.name),interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access})
+const safeProfile = ({id,name,sources,groups,interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access,quota_label})=>
+  ({id,name,sources,groups:groups?.map(g=>g.name),interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access,quota_label})
 
 export function management({run,services,mode='full',clock=Date.now,versions=fingerprints,dependencies=()=>scheduler().capabilities()}) {
   const loaded = versions()
@@ -376,6 +377,17 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         if(!executing) {task.id=entry.id; delete task.subscription_name}
         if(['source.add','subscription.refresh'].includes(action)&&['queued','running'].includes(entry.source_admission))
           return stop('job_pending','已有机场预检任务，请先查询原回执，不重复导入或刷新。')
+        if(action==='subscription.quota'){
+          if(!entry.pid)return stop('binding_required','订阅未绑定策略。')
+          const metrics=await invoke('profile metrics '+entry.pid)
+          const sources=metrics.sources.map(({name,state,fetched_at,quota={},quota_hint={}})=>{
+            const expires_at=quota.expires_at??quota_hint.expires_at
+            return {name,state,fetched_at,expires_at,remaining_bytes:quota.remaining_bytes??quota_hint.remaining_bytes,
+              remaining_percent:quota.remaining_percent,
+              seconds_to_expiry:expires_at==null?undefined:expires_at-Math.floor(clock()/1000)}
+          })
+          return done({id:entry.id,sources},'最近一次采集，缓存可能滞后。缺失字段表示未知。')
+        }
         if(action==='subscription.verify'){
           if(entry.paused)return stop('paused','订阅已暂停，跳过下载。')
           const report=await verifyDownload(run,auth.url,entry.id,signal,mode==='workflow')

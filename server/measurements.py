@@ -24,6 +24,7 @@ def node_id(proxy):
 
     config = {k: v for k, v in proxy.items() if k != "name"}
     if isinstance(config.get("dialer-proxy"), str):
+        config["dialer-proxy"] = re.sub(r"^【套餐 [^【】]{1,96}】|【套餐 [^【】]{1,96}】$", "", config["dialer-proxy"], count=1)
         config["dialer-proxy"] = re.sub(r"【纯净度 (?:未知|[0-9.]+/100)】$", "", config["dialer-proxy"])
     data = json.dumps(canonical(config), ensure_ascii=False, separators=(",", ":"))
     return "v1_" + hashlib.sha256(data.encode()).hexdigest()

@@ -4,6 +4,7 @@ require_relative 'capabilities/exit'
 require_relative 'core/probe_pipeline'
 require_relative 'core/candidate_validation'
 require_relative 'core/source_report'
+require_relative 'quota_label'
 include SourceReport
 require_relative 'auto_ranking'
 include CapabilityRuntime
@@ -111,10 +112,14 @@ def synced_nodes(items)
                        subscription_proxies(uri, 'clash.meta')
       raise '订阅未返回 YAML proxies 数组（已尝试两种客户端标识）' unless proxies
       received = proxies.length
-      nodes = proxies.select { |x| x.is_a?(Hash) && x['name'].is_a?(String) && x['type'] }
+      named = proxies.select { |x| x.is_a?(Hash) && x['name'].is_a?(String) }
+      information = named.length
+      hints = QuotaLabel.extract(named)
+      information -= named.length
+      nodes = named.select { |x| x['type'] }
       raise '订阅没有有效节点' if nodes.empty? && !proxies.empty?
       fetched_at = Time.now.to_i
-      write_private(cache, JSON.generate({'time' => fetched_at, 'nodes' => nodes, 'quota' => quota}))
+      write_private(cache, JSON.generate({'time' => fetched_at, 'nodes' => nodes, 'quota' => quota, 'quota_hint' => hints}))
       source = '在线'
     rescue => e
       fetch_error = source_failure_code(e)
@@ -124,6 +129,7 @@ def synced_nodes(items)
         quota = cached.fetch('quota', {})
         nodes = cached.fetch('nodes')
         raise '缓存格式错误' unless nodes.is_a?(Array) && nodes.all? { |n| n.is_a?(Hash) && n['name'].is_a?(String) && n['type'] }
+        hints = cached.fetch('quota_hint') { QuotaLabel.extract(nodes) }
         source = "缓存（#{Time.at(cached.fetch('time')).strftime('%m-%d %H:%M')}）"
       rescue
         @missing_source ||= [source_failure_code(e), index + 1] if @build_diagnostic
@@ -143,6 +149,7 @@ def synced_nodes(items)
         next
       end
     end
+    observation['quota_hint'] = hints unless hints.empty?
     observation.merge!('state' => source == '在线' ? 'online' : 'cache',
                        'fetched_at' => fetched_at, 'quota' => quota, 'candidates' => nodes.length)
     run = @menu_run || @cli_run
@@ -151,16 +158,18 @@ def synced_nodes(items)
                                   'candidates' => nodes.length}
       if @build_diagnostic
         row = run['sources'].last
-        row['excluded'] = 0
+        row['excluded'] = source == '在线' ? information : 0
+        row['candidates'] += row['excluded']
         if fetch_error
           row['fetch_error'] = fetch_error
         else
-          row.merge!('received' => received, 'malformed' => received - nodes.length)
+          row.merge!('received' => received, 'malformed' => received - row['candidates'])
         end
       end
     end
     if @menu_run
-      rows << [sub['name'], source, nodes.length]
+      label = QuotaLabel.label(observation, (@policy || {}).fetch('quota_label', {}), Time.now.to_i)
+      rows << [sub['name'], [source, label].compact.join(' '), nodes.length]
     else
       puts "#{sub['name']}：#{source}，#{nodes.length} 个候选节点"
     end

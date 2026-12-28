@@ -688,7 +688,7 @@ class Migration(unittest.TestCase):
         proxy = {"type": "example", "name": "旧名", "options": {"b": [1.5, "线路"], "a": True},
                  "dialer-proxy": "中转", "port": 443, "password": "fixture"}
         published = dict(proxy, name="新名", options={"a": True, "b": [1.5, "线路"]})
-        published["dialer-proxy"] += "【纯净度 89.2/100】"
+        published["dialer-proxy"] += "【纯净度 89.2/100】【套餐 缓存 ⚠️ 剩余 2天 · 512.0MB】"
         result = subprocess.check_output(["ruby", "-r./lib/core/node_identity", "-e",
             "puts JSON.parse(STDIN.read).map { |row| NodeIdentity.id(row) }"],
             input=json.dumps([proxy, published]), text=True, cwd=ROOT)
@@ -1050,6 +1050,8 @@ end.enable
         current = yaml.safe_load(self.download())
         self.assertEqual(len(current["proxies"]), 1)
         self.assertIn("JP Tokyo", current["proxies"][0]["name"])
+        self.assertIn("【套餐 🔴 已过期 · 流量已耗尽】", current["proxies"][0]["name"])
+        self.assertTrue(any(current["proxies"][0]["name"] in g["proxies"] for g in current["proxy-groups"]))
         import hashlib
         target = self.link + "/devices/laptop/home"
         self.call("PUT", target, dict(digest=hashlib.sha256(self.download().encode()).hexdigest(),
@@ -1098,13 +1100,17 @@ end.enable
         self.assertNotIn("private-", published + json.dumps([receipt, measured, result]))
 
         # Publish the preset through the same worker and Mihomo validator.
-        self.call("PUT", "/profiles/personal", dict(spec, groups="basic", ai_monitor=True))
+        self.call("PUT", "/profiles/personal", dict(spec, groups="basic", ai_monitor=True, quota_label=dict(mode="off")))
         job = self.call("POST", self.link + "/refresh")
         with patch("worker.subprocess.Popen", local_probe):
             self.assertTrue(run_once(self.store))
         result = self.call("GET", "/jobs/" + job["job"])
         self.assertEqual(result["state"], "done", result)
         current = yaml.safe_load(self.download())
+        self.assertNotIn("【套餐", current["proxies"][0]["name"])
+        preview, _ = self.task_plan("profile.patch", self.id, dict(quota_label=dict(warn_days=7)))
+        self.assertEqual(preview["after"]["quota_label"]["mode"], "off")
+        self.assertEqual(preview["after"]["quota_label"]["warn_days"], 7)
         manual, auto, ai, final = current["proxy-groups"]
         self.assertEqual(manual["proxies"], ["自动切换", current["proxies"][0]["name"]])
         self.assertEqual(auto["proxies"], manual["proxies"][1:])

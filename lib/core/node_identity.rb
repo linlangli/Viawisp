@@ -1,4 +1,5 @@
 # frozen_string_literal: true
+require_relative '../quota_label'
 require 'json'
 require 'digest'
 
@@ -14,7 +15,7 @@ module NodeIdentity
   def id(node)
     config = node.reject { |key, _| key == 'name' }
     if config['dialer-proxy'].is_a?(String)
-      config['dialer-proxy'] = config['dialer-proxy'].sub(/【纯净度 (?:未知|[0-9.]+\/100)】\z/, '')
+      config['dialer-proxy'] = config['dialer-proxy'].sub(QuotaLabel::DECORATION, '').sub(/【纯净度 (?:未知|[0-9.]+\/100)】\z/, '')
     end
     'v1_' + Digest::SHA256.hexdigest(JSON.generate(canonical(config)))
   end

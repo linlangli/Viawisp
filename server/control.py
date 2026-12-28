@@ -152,7 +152,15 @@ class Override(Model):
     value: Name
 
 
+class QuotaLabel(Model):
+    position: Literal["prefix", "suffix"] = "suffix"
+    mode: Literal["both", "traffic", "days", "off"] = "both"
+    warn_days: int = Field(3, ge=0, le=365)
+    warn_percent: int = Field(10, ge=0, le=100)
+
+
 class Profile(Model):
+    quota_label: QuotaLabel | None = None
     id: Id
     name: Name
     sources: list[Id] = Field(min_length=1)

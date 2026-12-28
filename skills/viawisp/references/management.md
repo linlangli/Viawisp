@@ -176,3 +176,9 @@
 - 当 ready 为真而 verified 为假时，通过 `viawisp_plan({"intent":"server.emergency_gateway"})` 检查已绑定实例的 Nginx。只为专用 HTTPS 站点补缺失的转发。旧域名解析失败时可改用同一实例已核实的管理别名，须说明域名变化、容器重建和短暂中断。重载前备份站点，本机握手失败自动回滚。公网未核实时复查 emergency.status，禁止重放。站点备份与数据库快照分开，不能用 server.restore 恢复站点。
 - 入口通过后核实 subscription.verify，再按需单独预览 device.probe，传 mode=network 及实际应急节点名。确认后只在本机检测，按 sample.network 的有效样本报告结果。
 - 建议提前刷新客户端，保持「自动切换」，手动固定线路时可直接选「🆘 Viawisp 应急节点」。独立文件含凭据，仅由管理员在本机终端导出。局域网策略回退仍用 viawisp recover。
+
+## 套餐显示
+
+- 只读查询用 `viawisp_status({"intent":"subscription.quota","input":{"subscription_name":"日常"}})`。返回该订阅各来源最近采集的 `state`、`fetched_at`、`remaining_bytes`、`remaining_percent`、`expires_at` 和 `seconds_to_expiry`。时间戳单位为秒，流量按 1024 换算。缺失表示未知，不要将流量重置日期当作到期日期。
+- 修改用 `viawisp_plan({"intent":"profile.patch","input":{"subscription_name":"日常","values":{"quota_label":{"mode":"both","position":"suffix","warn_days":3,"warn_percent":10}}}})`。示例为默认值，只传变化字段。模式支持 both、traffic、days、off，位置支持 prefix、suffix。预警天数为 0–365 的整数，百分比为 0–100 的整数。
+- 每个来源仅标注最终节点列表中的首个有效节点。调整并重新生成订阅后，提醒用户刷新客户端。按名称记忆的手动选择可能因标签变化而丢失。

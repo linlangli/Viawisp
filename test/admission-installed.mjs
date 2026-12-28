@@ -17,6 +17,14 @@ client.setRequestHandler(ElicitRequestSchema,async()=>{
 await client.connect(new StdioClientTransport({command:resolve('bin/viawisp'),args:['mcp'],env:process.env,stderr:'ignore'}))
 try{
   const call=async(name,args)=>(await client.callTool({name:'viawisp_'+name,arguments:args})).structuredContent.result
+  const quota=await call('status',{intent:'subscription.quota',input:{id}})
+  assert.equal(quota.status,'succeeded',quota.reason)
+  assert.equal(quota.data.sources[0].remaining_bytes,0)
+  assert.ok(quota.data.sources[0].seconds_to_expiry<0)
+  assert.ok(!quota.data.nodes)
+  const label=await call('plan',{intent:'profile.patch',input:{id,values:{quota_label:{mode:'days'}}}})
+  assert.equal(label.risk,'standard',label.reason)
+  assert.equal(label.data.preview.after.quota_label.mode,'days')
   const plan=await call('plan',{intent:'source.add',input:{id,values:{source_id:'mixed'}}})
   assert.equal(plan.status,'needs_confirmation',plan.reason)
   assert.equal(plan.data.preview.preflight,true)

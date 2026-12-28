@@ -248,6 +248,8 @@ def run_pipeline(command, output, dry, backup_digest = nil)
   ai_names = ai_names.map { |name| display_names.fetch(name, name) }
   puts "Ai 首选 #{ai_names.first}，备用 #{ai_names.size - 1} 个节点" unless ai_names.empty?
   config = build_config(nodes, ai_names, auto_names.map { |name| display_names.fetch(name, name) })
+  QuotaLabel.apply(config, @observations['sources'], @node_metadata, display_names,
+                   (@policy || {}).fetch('quota_label', {}))
   if @sync_client && command == 'sync'
     client_config = profile_yaml(File.read(@sync_client.fetch(:source))).merge(@sync_client.fetch(:overrides))
     %w[proxies proxy-groups rules rule-providers].each { |key| client_config[key] = config[key] if config.key?(key) }

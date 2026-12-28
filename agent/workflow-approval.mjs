@@ -22,7 +22,7 @@ export function requiresApproval(action, preview, input) {
       return preview?.remaining_online !== true || !Array.isArray(preview?.after?.sources) || preview.after.sources.length === 0
     case 'profile.patch': {
       const fields = [...Object.keys(input.values ?? {}), ...(preview?.changed ?? [])]
-      return !fields.length || fields.some(field => !['interval_hours', 'name'].includes(field))
+      return !fields.length || fields.some(field => !['interval_hours', 'name', 'quota_label'].includes(field))
     }
     default:
       return !routine.has(action)

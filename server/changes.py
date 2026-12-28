@@ -65,7 +65,7 @@ def visible(spec):
     # Named providers and checks can contain URLs. Never return those values here.
     result = {k: v for k, v in spec.items() if k in (
         "id", "name", "sources", "interval_hours", "ranking", "minimum_purity", "allowed_countries",
-        "ai_monitor", "auto_monitor", "auto_monitor_ms", "min_retained_percent", "exclude_keywords", "google_access")}
+        "ai_monitor", "auto_monitor", "auto_monitor_ms", "min_retained_percent", "exclude_keywords", "google_access", "quota_label")}
     result["groups"] = [{k: g[k] for k in ("name", "type", "source", "strategy") if k in g}
                         for g in spec.get("groups") or []]
     return result
@@ -207,6 +207,8 @@ def prepare(store, db, change, imports, now, *, preview_only=False):
                             importing=bool(addition))
                 fields = dict(sources=members)
             spec = {**(old or {}), **fields, "id": pid}
+            if old and isinstance(fields.get("quota_label"), dict):
+                spec["quota_label"] = {**old.get("quota_label", {}), **fields["quota_label"]}
             if old and isinstance(fields.get("ranking"), dict):
                 spec["ranking"] = {**old.get("ranking", {}), **fields["ranking"]}
                 if isinstance(fields["ranking"].get("weights"), dict):

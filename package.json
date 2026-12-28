@@ -10,6 +10,7 @@
   "files": [
     "bin/viawisp.rb",
     "lib/engine.rb",
+    "lib/quota_label.rb",
     "lib/capabilities/builtins.rb",
     "lib/capabilities/exit.rb",
     "lib/core/extensions.rb",
