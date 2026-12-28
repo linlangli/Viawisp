@@ -1,6 +1,6 @@
 {
   "name": "viawisp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "通过 Codex 或 Claude Code 管理自托管的 Mihomo 订阅，自动检测节点、按策略分组并定时更新固定订阅链接。",
   "homepage": "https://github.com/linlangli/Viawisp#readme",
   "bugs": "https://github.com/linlangli/Viawisp/issues",
