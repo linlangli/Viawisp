@@ -16,7 +16,7 @@ function setup(t){
   t.after(()=>rmSync(home,{recursive:true,force:true}))
   const sources=[{id:'ok',name:'保留'},{id:'offline',name:'失效'},{id:'cache',name:'可用缓存'}]
   const profile={id:'p',name:'私有策略',sources:sources.map(s=>s.id),groups:[{name:'自动切换',type:'url-test',source:'all'}]}
-  const samples=sources.map(({name},i)=>({name,state:['online','missing','cache'][i],candidates:i===1?0:2}))
+  const samples=sources.map(({name},i)=>({name,state:['online','missing','cache'][i],candidates:i===1?0:2,passed:i===0?2:0}))
   const item={id:'daily',name:'日常',pid:'p',summary:{sources:samples}}
   const s={home,sources,profile,profiles:[profile],samples,item,now:Date.now(),subscriptions:[item,{id:'spare',name:'备用',pid:'q'}],
     auth:{url:'https://example.test',admin:true},writes:[],approvals:[],receipts:new Map(),routerCalls:[],compiled:[],previews:[]}
@@ -101,7 +101,7 @@ function setup(t){
   return s
 }
 
-test('recommend a bounded sequence in request order, keep exclusions and confirm each write',async t=>{
+test('recommend a bounded sequence in request order, keep exclusions and check each write',async t=>{
   const s=setup(t)
   const r=await s.guide('升级服务端，然后验证日常订阅下载，软路由暂时不要升级')
   assert.deepEqual(r.next.arguments,{intent:'workflow.run',input:{id:'daily',steps:['server.upgrade','subscription.verify']}})
@@ -121,7 +121,7 @@ test('recommend a bounded sequence in request order, keep exclusions and confirm
   assert.equal(done.diff.phase,'verified')
   assert.equal(done.diff.verification.passed,8)
   assert.equal(done.diff.recovery.intent,'undo')
-  assert.match(s.approvals[0],/可能是临时故障/)
+  assert.match(p.message,/可能是临时故障/)
   assert.equal(done.next.arguments.input.id,'daily')
   assert.deepEqual(done.next.arguments.input.steps,['subscription.verify'])
   s.start()
@@ -130,7 +130,7 @@ test('recommend a bounded sequence in request order, keep exclusions and confirm
   assert.equal(polled.diff.abbreviated,true)
   assert.equal((await s.next(polled)).data.verified,true)
   assert.deepEqual(s.writes.map(x=>x.action),['source.detach'])
-  assert.equal(s.approvals.length,1)
+  assert.equal(s.approvals.length,0)
 })
 
 test('cleanup only chooses an unambiguous missing source and protects the last online source',async t=>{
@@ -331,7 +331,7 @@ test('if verification fails then refresh is conditional, stops on unknowns and r
   const refresh=await s.next(guide)
   assert.equal(refresh.status,'needs_confirmation')
   assert.equal(refresh.data.action,'subscription.refresh')
-  assert.equal(refresh.transition.state,'awaiting_approval')
+  assert.equal(refresh.transition.state,'ready_to_execute')
   assert.match(refresh.message,/验证未通过/)
   s.bad=false
   assert.equal((await s.next(guide)).transition.state,'completed')
@@ -379,7 +379,7 @@ test('normalization extracts template, subscription and group independently and 
   const guide=await s.guide('更新日常订阅，成功后再验证下载')
   assert.deepEqual(guide.next.arguments.input.steps,['subscription.refresh',{step:'subscription.verify',when:'success'}])
   const preview=await s.next(guide)
-  assert.equal(preview.transition.state,'awaiting_approval')
+  assert.equal(preview.transition.state,'ready_to_execute')
   assert.equal(preview.transition.allowed_tool,'viawisp_execute')
   const done=await s.next(preview)
   assert.equal(done.transition.state,'continuing')
@@ -707,22 +707,20 @@ test('a draft cannot silently narrow duplicate names or switch to a different fa
   assert.equal(s.writes.length,0)
 })
 
-test('terminal approval is cancelled when a draft is resumed in a different process',async t=>{
+test('restoring a routine draft creates a fresh preview without terminal approval',async t=>{
   const s=setup(t)
   const store=journal(s.home,()=>s.now)
   s.terminal=true
   s.start()
   const plan=await s.plan('subscription.refresh',{id:'daily'})
-  assert.ok(plan.approval.command)
-  const request=store.request(plan.workflow_id)
-  store.accept(plan.workflow_id,request)
+  assert.equal(plan.approval,undefined)
   s.start()
   const restored=await s.plan('workflow.resume',{task_id:plan.workflow_id})
   assert.notEqual(restored.workflow_id,plan.workflow_id)
   assert.equal(store.request(plan.workflow_id),undefined)
-  assert.equal(store.approved(plan.workflow_id,request.binding),false)
-  assert.equal((await s.next(restored)).status,'needs_confirmation')
+  assert.equal(restored.risk,'standard')
   assert.equal(s.writes.length,0)
+  assert.equal((await s.next(restored)).status,'succeeded')
 })
 
 test('discover asks for the exact duplicate immediately, then resumes the original operation with its restrictions',async t=>{
@@ -993,7 +991,7 @@ test('add, publish and verify folds both checks into one guarded admission acros
   assert.deepEqual(poll.progress,done.progress)
   assert.deepEqual(poll.progress.steps.map(v=>v.state),['completed','merged','merged'])
   assert.deepEqual(s.writes,[{action:'source.add',id:'daily',values:{source_id:'extra'}}])
-  assert.equal(s.approvals.length,1)
+  assert.equal(s.approvals.length,0)
   assert.equal(s.downloads,1)
 })
 
@@ -1071,7 +1069,7 @@ test('admission refuses legacy endpoints and incomplete, wrong or stale publicat
     }
     assert.doesNotMatch(JSON.stringify(response),/9{64}/)
     assert.equal(s.writes.length,1)
-    assert.equal(s.approvals.length,1)
+    assert.equal(s.approvals.length,0)
   }
 })
 
@@ -1098,11 +1096,11 @@ test('task history follows checked anchors and cannot be supplied or edited by t
   s.start()
   const p=await s.next(q)
   assert.deepEqual(p.progress.steps.map(i=>i.state),['completed','needs_confirmation','pending'])
-  s.deny=true
-  const stop=await s.next(p)
-  assert.equal(stop.progress.state,'partial')
-  assert.equal(stop.next,undefined)
-  assert.equal(s.writes.length,0)
+  const refreshed=await s.next(p)
+  assert.equal(refreshed.progress.state,'continuing')
+  assert.equal((await s.next(refreshed)).progress.state,'completed')
+  assert.equal(s.writes.length,1)
+  assert.equal(s.approvals.length,0)
 })
 
 test('54 combinations of a download check, failure condition and refresh skip a healthy link',async t=>{
@@ -1346,4 +1344,21 @@ test('multi-group wording selects the right path and never drops a second operat
   const mixed=await s.guide('批量编辑日常分组，然后升级服务端')
   assert.equal(mixed.reason,'incomplete_request')
   assert.equal(mixed.next,undefined)
+})
+
+test('detach rechecks remaining online nodes and asks before risking loss of service',async t=>{
+  const s=setup(t)
+  s.deny=true
+  const plan=()=>s.plan('source.detach',{id:'daily',values:{source_id:'offline'}})
+  const preview=await plan()
+  assert.equal(preview.risk,'standard')
+  s.samples[0].passed=0
+  assert.equal((await s.next(preview)).reason,'context_changed')
+  const risky=await plan()
+  assert.equal(risky.risk,'high')
+  assert.equal((await s.next(risky)).reason,'declined')
+  assert.equal(s.writes.length,0)
+  s.samples[0].passed=1
+  assert.equal((await s.next(await plan())).status,'succeeded')
+  assert.equal(s.approvals.length,1)
 })

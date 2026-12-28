@@ -117,7 +117,7 @@ try {
   assert.equal(r?.status,'needs_confirmation',r?.reason)
   assert.equal(r.data.sequence.condition,'failure')
   assert.equal(r.data.action,'subscription.refresh')
-  assert.equal(r.transition.state,'awaiting_approval')
+  assert.equal(r.transition.state,'ready_to_execute')
   assert.ok(!JSON.stringify(r).includes('private-'))
 } finally {await client.close()}
 """
@@ -361,7 +361,8 @@ try {
       assert.equal(executed.diff.phase,'verified')
       assert.equal(executed.diff.recovery.intent,'undo')
       assert.deepEqual(executed.diff.changes,preview.diff.changes)
-      assert.ok(approvals.at(-1).includes(name))
+      assert.equal(approvals.length,0)
+      assert.equal(preview.approval,undefined)
       assert.equal(preview.risk,'standard')
       assert.equal((await invoke('status',{workflow_id:executed.workflow_id})).status,'succeeded')
       assert.equal((await invoke('status',{intent:'receipts'})).data.receipts[0].receipt,executed.receipt)

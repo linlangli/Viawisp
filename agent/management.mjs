@@ -279,7 +279,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         const expires=Math.min(clock()+300000,context.deadline??Infinity)
         plans.set(revision,{origin:auth.url,task,expires,...context})
         return {status:'ready',outcome:'ready',data:{service:auth.url,action,preview,expires:Math.floor(expires/1000)},
-          next:{kind:'confirm',message:effect+' 请核对目标及影响，明确同意后执行。',tool:'viawisp_execute',arguments:{goal:'manage',revision}}}
+          next:{kind:'confirm',message:mode==='workflow'?effect:effect+' 请核对目标及影响，明确同意后执行。',tool:'viawisp_execute',arguments:{goal:'manage',revision}}}
       }
       if(area==='server' && task.ssh && task.domain) {
         const {domain,ssh,proxy,backup}=task
@@ -462,6 +462,8 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
       }
       if(health.task_protocol!==1) return stop('upgrade_required','服务端不支持带版本保护的任务，请先预览升级。')
       if(executing) {
+        if(saved.remaining && !await remainingOnline(saved.remaining))
+          return stop('context_changed','其他在线来源状态已变化，未解绑。请重新预览。')
         const receipt=saved.ticket.split('.')[1]
         try {
           const r=await invoke('server task_execute',{origin:auth.url,body:{change:task,ticket:saved.ticket,confirm:true}})
@@ -471,6 +473,17 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
           return stop(/^[a-z_]{1,48}$/.test(e.message)?e.message:'unverified','执行结果未确认。先查回执或当前配置，不自动重试。',{receipt})
         }
       }
+      async function remainingOnline(ids){
+        const rows=entry.summary?.sources
+        if(!Array.isArray(ids)||!ids.length||!Array.isArray(rows))return false
+        const sources=await invoke('source list')
+        return sources.some(({id,name})=>{
+          if(!name||!ids.includes(id)||sources.filter(s=>s.name===name).length!==1)return false
+          const matches=rows.filter(r=>r.name===name)
+          const row=matches[0]
+          return matches.length===1&&row.state==='online'&&Number.isSafeInteger(row.passed)&&row.passed>0
+        })
+      }
       const plan=await invoke('server task_plan',{origin:auth.url,body:task})
       if(plan.preview?.action!==action || plan.preview?.id!==task.id ||
         action==='source.add'&&(plan.preview.preflight!==true||plan.preview.source_id!==task.values.source_id||plan.preview.refresh!==true)||
@@ -478,12 +491,22 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         !/^[0-9]{10}\.[a-f0-9]{32}\.[a-f0-9]{64}$/.test(plan.ticket) ||
         !Number.isSafeInteger(plan.expires) || Number(plan.ticket.split('.')[0])!==plan.expires)
         return stop('invalid_preview','服务端预览与目标不匹配，未执行。')
+      let remaining
+      if(mode==='workflow'&&action==='source.detach'){
+        const {source_id,before,after}=plan.preview
+        if(source_id!==task.values.source_id||!Array.isArray(before?.sources)||!before.sources.includes(source_id)||
+          JSON.stringify(before.sources.filter(id=>id!==source_id))!==JSON.stringify(after?.sources))
+          return stop('invalid_preview','解绑来源与预览不匹配，未执行。')
+        plan.preview.remaining_online=await remainingOnline(after.sources)
+        if(plan.preview.remaining_online)remaining=after.sources
+      }
       const warnings=plan.preview.compilation?.warnings??[]
       let effect=impact[action]
+      if(plan.preview.remaining_online===false)effect+=' 无法核实其他在线来源有通过检测的节点，解绑可能导致订阅不可用。'
       if(warnings.includes('shared_ai_regions'))effect+=' 允许地区会影响本策略的全部 AI 来源组，不按地区顺序排序。'
       if(warnings.includes('removed_url_test_tolerance'))effect+=' 故障切换组将移除自动测速容差。'
       return request(plan.preview,effect+(plan.preview.clone?' 共享策略将复制并仅重绑当前订阅，关联设备历史可能重置。':''),
-        {ticket:plan.ticket,deadline:plan.expires*1000})
+        {remaining,ticket:plan.ticket,deadline:plan.expires*1000})
     } catch(e) {
       if(args.task?.action?.startsWith('policy.')&&Object.hasOwn(templateErrors,e.message))
         return stop(e.message,templateErrors[e.message])

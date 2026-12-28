@@ -173,6 +173,6 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 
 ## viawisp_execute
 
-只执行已授权计划。服务维护提交到后台，running 时按 next 查询原任务。超时用 status 查原编号，禁止重发。
+按原预览执行。standard 可直接调用，high 将请求交互确认。服务维护提交到后台，running 时按 next 查询原任务。超时用 status 查原编号，禁止重发。
 
 参数 `workflow_id string, confirm true`

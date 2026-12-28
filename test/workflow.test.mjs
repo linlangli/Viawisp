@@ -1,3 +1,4 @@
+import {interactiveApproval,requiresApproval} from '../agent/workflow-approval.mjs'
 import test from 'node:test'
 import {issued} from './admission-fixture.mjs'
 import assert from 'node:assert/strict'
@@ -220,17 +221,40 @@ test('no redeploy, no router writes, pinned identity, explicit trust and expiry'
   assert.equal((await preview()).status,'succeeded')
   assert.ok(!s.reads.includes('subscription router'))
 })
-test('terminal fallback requires matching one-time approval, not confirm=true alone',async t=>{
+test('high risk cannot run without an interactive authorizer',async t=>{
   const s=fixture(t)
   s.flow=s.start(true)
   const plan=await s.flow('plan',{intent:'server.upgrade'})
-  assert.match(plan.approval.command,/viawisp approve/)
-  assert.equal((await s.execute(plan)).status,'needs_confirmation')
+  assert.equal(plan.approval.command,undefined)
+  assert.equal((await s.execute(plan)).reason,'client_required')
   assert.equal(s.writes.length,0)
-  const req=s.store.request(plan.workflow_id)
-  s.store.accept(plan.workflow_id,req)
-  assert.equal((await s.execute(plan)).status,'succeeded')
-  assert.equal(s.store.consume(plan.workflow_id,req.binding),false)
+  assert.equal(s.store.request(plan.workflow_id),undefined)
+})
+test('interactive approval falls back only for missing or broken client support',async()=>{
+  const client={getClientCapabilities:()=>({elicitation:{form:{}}})}
+  let dialogs=0
+  const ask=interactiveApproval(client,async()=>{dialogs++;return true})
+  for(const action of ['decline','cancel','accept']){
+    client.elicitInput=async()=>({action,content:{approve:false}})
+    assert.equal(await ask('test'),false)
+  }
+  client.elicitInput=async()=>{throw new DOMException('cancelled','AbortError')}
+  assert.equal(await ask('test'),false)
+  assert.equal(dialogs,0)
+  client.elicitInput=async()=>{throw Error('unavailable')}
+  assert.equal(await ask('test'),true)
+  client.getClientCapabilities=()=>({})
+  assert.equal(await ask('test'),true)
+  assert.equal(await ask('test',AbortSignal.abort()),false)
+  assert.equal(dialogs,2)
+  await assert.rejects(interactiveApproval(client,async()=>{throw Error('approval_unavailable')})('test'),/approval_unavailable/)
+})
+test('network risks and unknown changes require confirmation',()=>{
+  for(const action of ['policy.apply','router.connectivity','server.upgrade','unknown'])
+    assert.equal(requiresApproval(action,{},{}),true)
+  assert.equal(requiresApproval('source.detach',{after:{sources:[]}},{}),true)
+  assert.equal(requiresApproval('source.add',{preflight:false},{}),true)
+  assert.equal(requiresApproval('profile.patch',{changed:['google_access']},{}),true)
 })
 test('setup prepares dependencies separately, detects changed host, never guesses deployment',async t=>{
   const s=fixture(t)
@@ -342,20 +366,17 @@ test('publication failure offers a recovery preview without issuing another job'
   assert.equal(s.writes.length,1)
 })
 
-test('resume a terminal-approved upgrade after restart, poll independently and recover a failed download',async t=>{
+test('resume a high-risk upgrade after restart, poll independently and recover a failed download',async t=>{
   const s=fixture(t)
   const jobs=[]
-  const restart=()=>s.start(true,async id=>jobs.push(id))
+  const restart=()=>s.start(false,async id=>jobs.push(id))
   s.subscriptions[1].paused=1
   s.badDownload='one'
   const plan=await restart()('plan',{intent:'server.upgrade'})
   const id=plan.workflow_id, query={workflow_id:id}
   assert.equal((await restart()('status',{})).data.pending[0].workflow_id,id)
-  assert.equal((await restart()('status',query)).approval.command,plan.approval.command)
-  assert.equal((await restart()('execute',plan.next.arguments)).status,'needs_confirmation')
-  s.store.accept(id,s.store.request(id))
+  assert.equal((await restart()('status',query)).risk,'high')
   s.now+=2000
-  assert.equal((await restart()('status',query)).authorized,true)
   assert.equal((await restart()('plan',{intent:'server.upgrade'})).workflow_id,id)
   const queued=await restart()('execute',plan.next.arguments)
   assert.equal(queued.status,'running',JSON.stringify(queued))
@@ -549,15 +570,14 @@ test('router '+goal+' survives process changes only for the approved revision, t
     return {status:'ready',data:{...input,router_id:'f'.repeat(32),free_kib:free},
       next:{message:goal,arguments:{...input,goal,revision}}}
   }
-  const call=(tool,args)=>s.start(true,undefined,router)(tool,args)
+  const call=(tool,args)=>s.start(false,undefined,router)(tool,args)
   const preview=()=>call(goal==='restore_connectivity'?'recover':'plan',{intent:'router.'+goal,input})
   const p=await preview(), id=p.workflow_id
   assert.equal(p.status,'needs_confirmation')
-  assert.equal((await call('execute',p.next.arguments)).status,'needs_confirmation')
+  assert.equal(p.risk,'high')
   assert.equal((await call('status',{})).data.pending[0].workflow_id,id)
-  s.store.accept(id,s.store.request(id))
   free-=100
-  assert.equal((await call('status',{workflow_id:id})).authorized,true)
+  assert.equal((await call('status',{workflow_id:id})).risk,'high')
   assert.equal((await preview()).workflow_id,id)
   revision='c'.repeat(24)
   assert.equal((await call('execute',p.next.arguments)).reason,'plan_changed')
@@ -567,41 +587,30 @@ test('router '+goal+' survives process changes only for the approved revision, t
   await call('execute',p.next.arguments)
   assert.equal(writes,1)
   const expired=await preview()
-  s.store.accept(expired.workflow_id,s.store.request(expired.workflow_id))
   s.now+=301000
   assert.equal((await call('execute',expired.next.arguments)).reason,'expired')
   assert.equal(writes,1)
 })
 
-test('ordinary writes require a scoped human decision, denial is final and terminal approval cannot be reused',async t=>{
-  const s=fixture(t)
-  const args={intent:'subscription.edit',input:{id:'one',values:{name:'新日常'}}}
-  s.approve=false
-  const p=await s.flow('plan',args)
-  assert.equal(p.risk,'standard')
-  assert.ok(p.approval)
-  assert.equal((await s.execute(p)).reason,'declined')
-  s.approve=true
-  assert.equal((await s.execute(p)).reason,'expired')
-  s.flow=s.start(true)
-  const preview=()=>s.flow('plan',args)
-  const first=await preview()
-  const id=first.workflow_id
-  assert.equal((await s.execute(first)).status,'needs_confirmation')
-  const req=s.store.request(id)
-  assert.match(req.prompt,/新日常/)
-  s.store.cancel(id)
-  assert.equal((await s.execute(first)).reason,'expired')
-  const retry=await preview()
-  assert.notEqual(retry.workflow_id,id)
-  assert.equal(s.writes.length,0)
-  const key=retry.workflow_id
-  s.store.accept(key,s.store.request(key))
-  assert.equal((await s.flow('status',{workflow_id:key})).authorized,true)
-  assert.equal((await s.execute(retry)).status,'succeeded')
-  assert.equal(s.store.request(key),undefined)
-  assert.equal((await s.execute(retry)).status,'succeeded')
-  assert.equal(s.writes.length,1)
+test('rename executes once without a prompt, pausing still requires approval',async t=>{
+  for(const headless of [false,true]){
+    const s=fixture(t)
+    s.approve=false
+    s.flow=s.start(headless)
+    const p=await s.flow('plan',{intent:'subscription.edit',input:{id:'one',values:{name:'新日常'}}})
+    assert.equal(p.risk,'standard')
+    assert.equal(p.transition.state,'ready_to_execute')
+    assert.equal(p.approval,undefined)
+    assert.equal(s.writes.length,0)
+    assert.equal((await s.execute(p)).status,'succeeded')
+    await s.execute(p)
+    assert.equal(s.writes.length,1)
+    const pause=await s.flow('plan',{intent:'subscription.edit',input:{id:'one',values:{paused:true}}})
+    assert.equal(pause.risk,'high')
+    assert.equal((await s.execute(pause)).reason,headless?'client_required':'declined')
+    if(!headless)assert.equal((await s.execute(pause)).reason,'expired')
+    assert.equal(s.writes.length,1)
+  }
 })
 
 test('a combined upgrade survives restart and releases only the pinned verification step after acceptance',async t=>{

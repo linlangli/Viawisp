@@ -15,9 +15,9 @@ description: 通过 Viawisp MCP 接入 OpenClash 软路由、管理路由器常�
 
 1. 优先复用服务。viawisp_plan 支持字符串 input 时，首选 `viawisp_plan({"input":"用户原话"})`。每轮只传当前用户的实际请求或答复，保留条件和排除项。先去除链接、凭证、私密编号。新机场只用本人运行 `viawisp import-source` 取得的一次性编号。不要重复启动。
 2. 读 summary 和 message，核对目标、补全项、条件和 progress.steps。遇到选择题，按原顺序展示本页编号、ID、策略和更新时间。等用户答复后继续传字符串，如“选第 2 项”“下一页”“返回上一步”“取消”。target_required 即使只有一项也不能代选。多组核对 data.groups，遗漏或限制冲突即停。遇 correction 按 expected 纠错，详情按 more 查。
-3. needs_confirmation 先说明目标、整批差异、备份、中断、数据损失及证书协议。每次写入须本人批准。客户端按 next 调 execute 触发本人弹窗，终端模式由本人执行 approval.command，保持进程并沿用原编号。confirm=true 不能代批。拒绝即停。服务端和软路由分别授权。
+3. needs_confirmation 表示计划已生成。用户只要求预览或要求等确认时，在预览处停止。用户明确要求执行、目标唯一且所有限制均满足时，risk=standard 且 transition.state=ready_to_execute 按原 next 直接执行，不重复询问。risk=high 先说明目标、差异、可能中断、备份及数据损失，再按 next 调用 execute 请求本人通过客户端或系统弹窗确认。拒绝、取消或无法显示时停止，不要求用户执行批准命令。涉及证书时说明订户协议。服务端和软路由分别确认。
 4. 选错目标时传“选错了”，失效的预览禁用。重启后可传“恢复上次的多分组草稿”，多份让用户选择。文字不能批准或执行。仅支持对象的旧版传 input.request，按 next 保留 session_id 并补 choice 或 answer。见[向导与纠错](references/guides.md#向导与纠错)。
-5. running、超时或重启先用 viawisp_status 查原 workflow_id，编号遗失查空参数。失败先读 recovery，不重放。仅 succeeded 表示当前步骤成功。区分跳过、保存、发布、下载验收和终端刷新。有后续按 next 继续，逐步授权。诊断只查现有证据，缺测不能判失败。
+5. running、超时或重启先用 viawisp_status 查原 workflow_id，编号遗失查空参数。失败先读 recovery，不重放。仅 succeeded 表示当前步骤成功。区分跳过、保存、发布、下载验收和终端刷新。有后续按 next 继续，逐步核对风险。诊断只查现有证据，缺测不能判失败。
 6. 构建失败先查原回执的 diagnostic，定时任务查指定订阅的 last_build_failure。按阶段、原因码和建议说明，来源序号只对应当次构建。追加现有订阅用 source.add，不能拆成导入和修改策略。旧任务没有阶段信息时不要推断机场失效。
 7. 验收刷新时区分 isolated（本轮配置校验未通过，未测速）与 passed（通过检测）。追加机场看 data.admission。pending 只查原任务，not_activated 说明未切换，可从机场库重新选择。published 且 download_verified=true 才能报告验收通过，按 source.passed 说明贡献，提醒客户端刷新。旧回执缺字段时保留未知。
 

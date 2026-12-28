@@ -251,7 +251,7 @@ export function recommend(request,env,lookup,repair){
 const states={needs_input:'需要补充信息',needs_selection:'需要选择目标',needs_confirmation:'等待确认',
   running:'处理中',succeeded:'本步骤已完成',failed:'操作失败',blocked:'无法继续',recoverable:'结果待核实'}
 const actions={needs_input:'按提示补充缺少的字段。',needs_selection:'请从候选项中选择，不自动猜测。',
-  needs_confirmation:'核对预览的目标、影响和风险，获得本人同意后执行。',running:'用原任务编号查询进度，勿重复提交。',
+  needs_confirmation:'说明目标和风险，按 next 调用 execute 触发交互确认。',running:'用原任务编号查询进度，勿重复提交。',
   failed:'核对失败原因和可用备份。',blocked:'检查权限、目标和提示信息。',recoverable:'按原编号核对结果，勿重复执行。'}
 const count=n=>Number.isSafeInteger(n)&&n>=0
 export function summarize(result,tool,intent){
@@ -317,7 +317,10 @@ export function summarize(result,tool,intent){
   if(status==='needs_selection'&&result.choices?.length)outcome+='，共 '+result.choices.length+' 项'
   if(result.form?.answer==='choice')step='核对选项后，只在 next.arguments.input 填 choice，编号从 1 开始。'
   if(status==='needs_confirmation'&&result.authorized)step='已获本人单次授权，按原计划执行。'
-  if(status==='needs_confirmation'&&result.approval?.command)step='请本人在终端核对并批准本次计划。'
+  if(status==='needs_confirmation'&&result.risk==='standard'){
+    outcome='预览已就绪'
+    step='用户已要求执行时按 next 直接继续。仅要求预览时到此停止。'
+  }
   if(status==='blocked'&&result.reason==='paused')outcome='订阅已暂停，跳过下载'
   if(status==='blocked'&&result.reason==='download_unverified')outcome='订阅下载或解析未通过'
   if(key==='server.emergency'&&count(data.subscriptions))

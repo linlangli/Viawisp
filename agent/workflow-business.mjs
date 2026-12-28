@@ -328,6 +328,6 @@ export async function businessFlow(ctx,input){
   }
   if(merged)result.message+=' 来源变更会自动重发，已合并随后的刷新。'
   if(includedDownload)result.message+=' 已合并原链接下载验收。'
-  if(result.apply)result.message+=' 本次仅授权当前步骤。'
+  if(result.apply)result.message+=' 本次仅执行当前步骤。'
   return result
 }

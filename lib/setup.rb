@@ -200,7 +200,7 @@ module PilotSetup
     puts style('  下一步 · 用 Agent 管理 Viawisp', '1')
     puts '  重启已接入的 Codex 或 Claude Code，打开新会话。'
     puts '  默认使用六个工作流工具。让 Agent 先检查环境、预览影响，再按提示授权。'
-    puts '  高风险操作请本人核对客户端弹窗，或按提示在本机运行 viawisp approve 编号。'
+    puts '  日常变更可直接执行，涉及网络中断等风险时请核对客户端或系统弹窗。'
     puts '  中途断开可说「查 Viawisp 最近任务和回执，不要重新执行」。'
     case action
     when :router

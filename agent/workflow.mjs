@@ -1,6 +1,7 @@
 // Protocol 2 is a small front door to the same typed managers as protocol 1.
 // Resolve one intent at a time. Never execute arguments supplied at confirmation.
 import {z} from 'zod'
+import {requiresApproval,interactiveApproval} from './workflow-approval.mjs'
 import {changes,queries,recoveries,management} from './management.mjs'
 import {taskManager,routerSchemas,routerQueries} from './tasks.mjs'
 import {journal,nonce,key,digest} from './workflow-state.mjs'
@@ -127,7 +128,7 @@ const tools={
     .describe('一句话向导用字符串。兼容对象 {request}、{session_id,choice}、{session_id,answer} 和 action=change_target。高级模式按 intent 填对象。')},
     '简易向导首选 {"input":"用户原话"}。逐轮只传一句话、编号或回答，保留条件，不传链接或凭证。支持继续、返回上一步、选错了、取消、恢复草稿。只查或预览，不能执行。'],
   recover:[operation,'预览恢复。undo 用回执，subscription.rollback 用版本，server.restore 用快照。'],
-  execute:[{workflow_id:key,confirm:z.literal(true)},'只执行已授权计划。服务维护提交到后台，running 时按 next 查询原任务。超时用 status 查原编号，禁止重发。']
+  execute:[{workflow_id:key,confirm:z.literal(true)},'按原预览执行。standard 可直接调用，high 将请求交互确认。服务维护提交到后台，running 时按 next 查询原任务。超时用 status 查原编号，禁止重发。']
 }
 const outputSchema=z.object({result:z.object({
   protocol:z.literal(2),status:z.enum(['needs_input','needs_selection','needs_confirmation','running',
@@ -208,11 +209,8 @@ function summary(intent,input,result){
   return [intent,...details,result.message].join(' · ').replace(/[\p{Cc}\p{Cf}]/gu,' ').replace(/https?:\/\/[^\s/]+\/\S+/gi,'[地址已隐藏]')
     .replace(/\b[a-f0-9]{32,}\b/gi,'[长编号已隐藏]')
 }
-function highRisk(intent,preview,input){
-  return /^(policy\.|auth\.|server\.|client\.|router\.|.*\.remove$|subscription\.(rollback|unbind|bind)$|undo$)/.test(intent) ||
-    Boolean(preview?.clears_device_history||preview?.replaces||intent==='device.enable'||intent==='subscription.edit'&&input.values.paused!==undefined)
-}
 const errors={
+  approval_unavailable:'无法显示确认对话框，已停止执行。请在支持交互确认的客户端或桌面环境中重新预览。',
   host_key_changed:'主机密钥已变化，请先核对身份。禁止自动配对。',
   instance_mismatch:'无法核实 SSH 与 HTTPS 是同一实例，未确认变更。',
   binding_mismatch:'本机部署关联已变化，请先核对目标。',
@@ -401,8 +399,8 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       }
       env.data.protocol=2
       env.data.intents=Object.fromEntries(['status','diagnose','plan','recover'].map(k=>[k,list(k)]))
-      env.data.confirmation=authorize?'client':'terminal'
-      env.data.approval_scope='all_writes'
+      env.data.confirmation='interactive'
+      env.data.approval_scope='high_risk'
       const current=await call('auth status')
       if(current.url!==env.data.service)return block('context_changed','当前实例已变化，请重新查询。')
       return views.present(env,'discover',digestAuth(current))
@@ -549,14 +547,14 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       if(active.has(id))return running({workflow_id:id,intent:plan.intent})
       active.add(id)
       try{
-        // confirm is a request to consume one approval, never proof of consent.
-        if(plan.terminal){
-          if(!store.consume(id,plan.binding))return plan.public
-        }else if(!authorize)return block('client_required','请使用支持本人确认的客户端继续原计划。')
+        // An unapproved legacy plan must also offer interactive confirmation.
+        const approved=plan.terminal&&store.consume(id,plan.binding)
+        const ask=plan.public.risk==='high'&&!approved
+        if(ask&&!authorize)return block('client_required','请使用支持本人确认的客户端继续原计划。')
         plans.delete(id)
         if(plan.draft&&!store.takeDraft(id))return block('expired','草稿已被处理，请查询原任务。')
         if(plan.persistent&&!store.take(id))return block('expired','该计划已被处理。')
-        if(!plan.terminal&&await authorize(plan.prompt,signal)!==true)
+        if(ask&&await authorize(plan.prompt,signal)!==true)
           return {...block('declined','未获批准，计划已取消。'),ledger:plan.ledger}
         const current=await manager('discover',{environment:true,local_only:true},signal)
         if(current.status!=='done'||current.data.restart_required||plan.expires<=clock()||signal?.aborted||
@@ -885,8 +883,8 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     }
     const workflow_id=resume?.id??nonce()
     const report=reportPlan(intent,result.data)
-    const risk=highRisk(report.manifest.action,result.data.preview,input)?'high':'standard'
-    const terminal=resume?.terminal??!authorize
+    const terminal=resume?.terminal??false
+    const risk=terminal||requiresApproval(report.manifest.action,result.data.preview,input)?'high':'standard'
     const expires=resume?.expires??Math.min(clock()+300000,(result.data.expires??Infinity)*1000)
     let prompt=(risk==='high'?'高风险操作':'常规变更')+' · '+summary(intent,result.confirmInput??input,result)
     const binding=persistent?serverBinding(workflow_id,scope,result,expires,terminal,installed):
@@ -902,10 +900,10 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     if(batchMode(intent)&&prompt.length>1596)
       return block('approval_too_long','变更内容超出授权界面的显示限制。请减少分组或域名后重新预览，未执行。')
     if(details&&prompt.length+details.length<1596)prompt+=' · '+details
-    if(!terminal)view.approval={message:'执行时由客户端向本人确认此计划。'}
-    else{
-      if(!resume)store.challenge(workflow_id,{prompt,binding,expires})
-      view.approval={command:'viawisp approve '+workflow_id,message:'请本人在本机终端核对本次计划。Agent 不得代为批准。'}
+    if(risk==='high'){
+      view.approval={message:'执行时通过客户端或系统对话框确认本次变更。'}
+    }else{
+      view.message=result.message+' 用户已明确要求执行时，按 next 继续。'
     }
     const kind=contextKind(intent,entry.schema,input)
     const target={id:result.data.preview?.id??input.id,router_id:result.data.resolved?.router_id??input.router_id,
@@ -987,12 +985,7 @@ export function registerWorkflows(server,run,services){
       annotations:{readOnlyHint:name!=='execute',destructiveHint:name==='execute'}},
     async(args,{signal,_meta,sendNotification})=>{
       if(!dispatch){
-        const cap=server.server.getClientCapabilities()?.elicitation
-        const authorize=cap&&(cap.form||!Object.keys(cap).length)?async(message,signal)=>{
-          const reply=await server.server.elicitInput({message,requestedSchema:{type:'object',
-            properties:{approve:{type:'boolean',title:'同意此计划',default:false}},required:['approve']}},{signal})
-          return reply.action==='accept'&&reply.content?.approve===true
-        }:undefined
+        const authorize=interactiveApproval(server.server)
         dispatch=workflows({run,services,authorize,launch:launchJob})
       }
       let progress=0

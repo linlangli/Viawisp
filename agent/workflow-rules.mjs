@@ -92,6 +92,8 @@ export function transition(result){
       (status!=='running'||(workflow_id?args.workflow_id===workflow_id:['job','receipt'].includes(args.intent)))&&
       (status!=='blocked'||next.tool!=='viawisp_plan'||['server.connect','router.link'].includes(args.intent))&&
       (args.intent!=='workflow.run'||next.tool!=='viawisp_plan'||status==='succeeded')
+    if(valid&&status==='needs_confirmation'&&result.risk==='standard')
+      return {state:'ready_to_execute',terminal:false,allowed_tool:next.tool}
     if(valid)return {state,terminal:false,allowed_tool:next.tool,...(field&&{field})}
     delete result.next
     return {state:'stopped',terminal:true}

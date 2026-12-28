@@ -10,7 +10,7 @@
 
 1. 调用 `viawisp_plan({"input":{"request":"给日常加个机场，然后重新发布并验证下载"}})`。传完整目标和限制，最多 300 字，不含链接、主机凭证或私密编号。只需推荐入口时用 discover。
 2. 有 session_id 时，展示本轮 choices，按用户回答调用 `viawisp_plan({"input":{"session_id":"本轮编号","choice":2}})`。非选择题只补 answer，如 `{"input":{"session_id":"本轮编号","answer":"日本和新加坡"}}`。回答只适用于当前进程和原实例的该问题，五分钟内有效。切勿用旧编号回答新问题。没有 session_id 时按原 next 补字段。
-3. 新来源先提供简称，再由本人执行 `viawisp import-source`，将一次性编号填入本轮 answer。向导按单一来源预览追加并发布。等待本人批准后按原 next 执行。只有 viawisp_execute 可以提交。拒绝后停止。
+3. 新来源先提供简称，再由本人执行 `viawisp import-source`，将一次性编号填入本轮 answer。向导按单一来源预览追加并发布。核对 preflight 后按风险等级继续。只有 viawisp_execute 可以提交。拒绝后停止。
 4. workflow.run 按 progress.steps 核对整项任务。included 表示计划合并，merged 表示合并操作已完成。invalid_content 表示下载检查已确认失败并进入条件分支。finished 统计已处理步骤，skipped 单列。继续按 next 核对下载。partial、unverified、stopped 都不能宣告全部完成。遇到 incomplete_request、unsupported_condition 或目标不清时，请用户澄清，勿自行删减条件。
 
 如果指定名称没有准确匹配，target_required 要求先核对目标。提供 choices 时，即使只有一条订阅，也要由用户明确选定。超过 8 项按 pagination 和本页编号翻页，每次换用最新 session_id。没有候选时请用「」标明完整名称并保留全部条件。暂停或恢复订阅可直接说明方向，改名问题只填新名称。多分组进入 review 时核对 data.groups 与原话的每一项，一致后按编号继续整批处理。详见[分组与编译](guides.md#分组与编译)。
@@ -32,7 +32,7 @@
 - level=summary 表示省略了一部分查询数据。长清单先列 8 条，data.totals 给出总数。完整信息按 more 原样调用 workflow.detail，最多保留 5 分钟，仅限当前实例及 MCP 进程。缓存淘汰后重新做只读查询。more 不能替代 next。授权、风险和变更预览不截断。
 - 同一台管理电脑上用 `viawisp_status({})` 的 data.resumable 找到未提交的问答、预览或后续步骤。核对 intent、id、steps 和 forbid 后按对应 resume 调用 `viawisp_plan({"intent":"workflow.resume","input":{"task_id":"原草稿编号"}})`。仅恢复仍可核实的目标，普通草稿不继承授权，恢复后用新编号。绑定变化时停止。原已提交的任务按 workflows 和回执查询。
 - 本机草稿最长保留 24 小时。支持 workflow.run、已有分组的 policy.wizard、刷新订阅、暂停或恢复订阅以及已有来源和策略的选择等。只保存允许的标识、步骤、限制和校验摘要。policy.batch 还可保存编辑页、已有分组和引用的校验摘要、模板和地区代码。自定义名称、新域名、私密导入编号、SSH 参数和用户原话不随草稿落盘。没有 resumable 标记的普通问答或预览需重新发起。
-- 默认本机协议 2 对 standard 和 high 风险的写操作都要求本人单次批准。客户端模式的 execute 会请求本人确认。终端模式须由本人执行 approval.command，拒绝、过期或目标变化后不可执行原预览。普通配置的预览依赖原 MCP 进程。不可把风险等级或模型传入的 confirm 当成授权。
+- 默认本机协议 2 中，needs_confirmation 表示计划已生成。用户只要求预览或要求等确认时，在预览处停止。用户明确要求执行、目标唯一且所有限制均满足时，risk=standard 且 transition.state=ready_to_execute 按原 next 直接执行，不重复询问。risk=high 先说明目标、差异、可能中断、备份及数据损失，再按 next 调用 execute 请求本人通过客户端或系统弹窗确认。拒绝、取消或无法显示时停止，不要求用户执行批准命令。过期、切换实例或目标变化后重新预览。普通配置的预览依赖原 MCP 进程。
 - recovery.read_only 表示仅对故障做只读检查。evidence 记录核对结果，incomplete=true 表示检查未完成。下载未通过时核对暂停、绑定和来源，再查历史。回执丢失时按原编号复查，不能把只读检查本身当成执行成功。实例身份异常时停止变更。即使建议恢复，也要单独预览并获得本人批准。
 
 | 目的 | 工具与参数 |
@@ -50,21 +50,21 @@
 | 检查订阅构建失败 | viawisp_status `{"intent":"subscription","input":{"subscription_name":"日常"}}`，区分 last_build_failure 与当前发布的 summary。指定任务查 job 或 receipt，按 diagnostic 报告原因，不复述未知错误文本 |
 | 预览撤销配置 | viawisp_recover `{"intent":"undo","input":{"id":"回执编号"}}` |
 
-多步任务每一步独立预览。首次配对使用 server.pair，只有用户可运行配对命令。只在确认是全新主机时安装依赖，外部反代新增独立站点使用 server.site。涉及签发证书先说明并确认订户协议。连接失败不触发部署。原订阅和其他订阅共用策略时，修改可能引起复制及重绑，说明软路由登记和测量历史会被清除。source.add 在一次授权内分阶段执行。新机场先加密入库并排队。仅在预检和现有筛选通过后，服务端才同时提交绑定和发布内容。MCP 自动下载验收。旧服务不支持时先单独预览升级。不要拆成兼容写操作。
+多步任务每一步独立预览。首次配对使用 server.pair，只有用户可运行配对命令。只在确认是全新主机时安装依赖，外部反代新增独立站点使用 server.site。涉及签发证书先说明并确认订户协议。连接失败不触发部署。原订阅和其他订阅共用策略时，修改可能引起复制及重绑，说明软路由登记和测量历史会被清除。source.add 按原计划分阶段执行。新机场先加密入库并排队。仅在预检和现有筛选通过后，服务端才同时提交绑定和发布内容。MCP 自动下载验收。旧服务不支持时先单独预览升级。不要拆成兼容写操作。
 
 ### 自动补全与新建订阅
 
 - 只省略用户没有指定的字段。唯一订阅可省略 id，subscription 空参数仍列出全部。subscription.create 省略 id 时只复用唯一策略。server.connect 可复用当前域名。软路由按操作分别识别云端登记 router_id 和本机关联 connection_id，云端在线不能替代管理关联。router.collection 只传修改项，省略的 mode 和 seconds 从当前配置读取。授权前核对 data.preview 或 data.resolved。多项、重名或目标不匹配时停止并确认。
 - 用 subscription.setup 从现有环境开始。未连接时按 next 检查部署或接入已有实例。已有实例可直接用 server.connect 并传 onboard=true。单独部署或接入时省略该字段。安装依赖、部署、接入依次确认。接入后再提供来源，不跨实例转交导入编号。
 - 首次使用按 field 提供 source_name 和本人执行 `viawisp import-source` 获得的 handle。也可传 source_id 选择已有机场，或指定已有的单来源策略 profile_id。未指定时复用唯一机场，创建新机场需显式提供新简称。新建向导不替换已有机场。给现有订阅追加机场始终用 source.add。
-- 新来源、基础策略、新订阅分别预览和授权。沿用服务默认分组和计划。向导发现该策略已有一条订阅时直接引导验证，多个链接请用户指定。确需同一策略再发布独立链接时单独用 subscription.create。发布排队时查询原 workflow_id，成功后按 next 执行 subscription.verify，下载通过才可报告验证完成。私密导入编号不写入工作流记录。
+- 新来源、基础策略、新订阅分别预览并按风险等级执行。沿用服务默认分组和计划。向导发现该策略已有一条订阅时直接引导验证，多个链接请用户指定。确需同一策略再发布独立链接时单独用 subscription.create。发布排队时查询原 workflow_id，成功后按 next 执行 subscription.verify，下载通过才可报告验证完成。私密导入编号不写入工作流记录。
 
 ## 服务任务与验收
 
 软路由升级（router.upgrade）可在同一台管理电脑重启 MCP 后按原 workflow_id 查回，缺失编号用空参数 status 查看 pending。只在原有效期内复用授权。重新预检时核对设备、程序、旧观察标记与配置，变化时停止。过期编号不能批准，其他软路由操作不继承这项能力。
 
 - 预览后保留 workflow_id。部署、迁移、依赖安装、升级、备份、修复和快照恢复通过本机独立进程执行。客户端断开后可以在同一台电脑上继续查询，执行期间需保持电脑运行和网络可达。不同设备不能消费此授权。
-- MCP 重启后先查 `viawisp_status({"workflow_id":"原编号"})`。编号丢失时查 `viawisp_status({})` 的 pending 和 workflows。授权仅限原来的目标、构建和预览，过期或状态变化需要重新预览。用户已在终端授权且 authorized=true 时直接按 next 继续原计划。
+- MCP 重启后先查 `viawisp_status({"workflow_id":"原编号"})`。编号丢失时查 `viawisp_status({})` 的 pending 和 workflows。授权仅限原来的目标、构建和预览，过期或状态变化需要重新预览。高风险操作通过交互弹窗确认。
 - running 每隔 5 至 10 秒按 next 查询，说明 stage、backup 和验收进度。超时也只查询原编号。execution_state 为 not_started 表示未执行，running 表示处理中，partial 表示部分步骤已验证，unknown 表示结果仍待核实，failed 表示失败，verified 表示当前步骤已核验。不要把已入队当成升级成功。
 - recoverable 时先按原编号只读复查，核对 reason、backup 和 data.verification。服务已切换但下载失败时先排查发布或下载，不能重复升级。验收可复查时，status 会重新核验实例、构建、绑定和下载。缺少原始完成证据时保留未确认状态。恢复备份须单独授权。
 - 只检查下载用 `viawisp_status({"intent":"subscription.verify","input":{"subscription_name":"日常"}})`。返回节点、分组、规则数量。跳过暂停的订阅。此检查不验证节点连通性或完整内核兼容性。新部署或迁移完成后仍需按 next 预览管理员接入。
@@ -159,7 +159,7 @@
 - failure 仅可紧随 subscription.verify 触发 subscription.refresh。明确返回 404、410 或已下载内容无法通过 YAML 配置检查时才预览。验证通过则跳过该分支及后续步骤。写入前再次核对，条件变化时停止。超时、认证错误、未知回执、发布失败和拒绝授权均不能触发此分支。
 - 写操作可在 input.forbid 中列出禁止的副作用。restart 禁止重启或短暂中断，publish 禁止重发或替换内容，router 保护软路由及其登记和家庭排序，server 禁止修改服务端部署，write 禁止写入。other_subscriptions 会拦截预览中明确影响其他订阅的变更。约束仅适用于当前请求及其流程，不会成为全局设置。预览显示移除登记等间接影响时也会检查。
 - 例如 `viawisp_plan({"intent":"workflow.run","input":{"id":"daily","steps":["subscription.verify",{"step":"subscription.refresh","when":"failure"}],"forbid":["router"]}})`。以 data.sequence.condition、skipped 和 message 为准，向用户说明已跳过的操作。
-- transition 描述当前状态。awaiting_input 和 awaiting_selection 按提示澄清，awaiting_approval 必须按当前授权方式确认。polling 只查原编号，continuing 按 next 进入下一步，review 仅进行指示的核对或独立恢复预览。completed 表示该流程完成，stopped 表示停止。terminal=true 时不要继续该流程。
+- transition 描述当前状态。awaiting_input 和 awaiting_selection 按提示澄清，ready_to_execute 在用户已要求执行时直接按 next 继续，awaiting_approval 需触发交互确认。polling 只查原编号，continuing 按 next 进入下一步，review 仅进行指示的核对或独立恢复预览。completed 表示该流程完成，stopped 表示停止。terminal=true 时不要继续该流程。
 - 续接步骤须照抄 next.arguments，保留 anchor、订阅、条件、限制和顺序。只读步骤产生的续接引用在当前进程保留五分钟。写步骤的后续入口仅在原任务核验成功后开放，有效期随本机任务记录。transition_used 时查询原任务，禁止重建写操作。恢复或重试仍须遵守原要求并单独授权。
 
 ## Google 登录和 Gmail

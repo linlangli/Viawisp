@@ -17,7 +17,6 @@ const help = `Viawisp · Agent 订阅管理插件
   viawisp uninstall   解除本安装的 Agent 集成，保留订阅与凭证
   viawisp mcp         启动六个意图工作流工具（默认）
   viawisp mcp --full    兼容旧版分项工具，供开发调试
-  viawisp approve 编号  仅在客户端不支持交互确认时核对高风险计划
   viawisp mcp --tasks   仅提供六个统一管理工具（含管理员操作）
   viawisp mcp --guided  仅提供六个软路由任务工具
 

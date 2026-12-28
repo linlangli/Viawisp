@@ -202,26 +202,22 @@ test('changed policy, unsafe draft data and compile-only mode fail closed',async
   }
 })
 
-test('changing a target or restoring a preview retires its original terminal approval',async t=>{
+test('changing a target or restoring a preview retires its original preview',async t=>{
   for(const [request,restore] of [['暂停日常订阅',false],[batch,true]]){
     const s=setup(t,{terminal:true})
     let q=await s.ask(request)
     if(restore)q=await s.pick(q,'finish')
     const id=q.workflow_id
-    const challenge=s.store.request(id)
-    assert.ok(challenge)
-    s.store.accept(id,challenge)
-    assert.equal(s.store.approved(id,challenge.binding),true)
+    assert.equal(q.risk,'high')
     const fresh=restore?await s.resume(q):await s.reply(q,{action:'change_target'})
     assert.equal(fresh.status,'needs_selection')
     assert.equal(s.store.request(id),undefined)
-    assert.equal(s.store.approved(id,challenge.binding),false)
     assert.equal((await s.call('execute',q.next.arguments)).reason,'expired')
     const changed=await s.reply(fresh,{choice:1})
     assert.equal(changed.status,'needs_confirmation')
     assert.notEqual(changed.workflow_id,id)
     assert.equal(changed.authorized,undefined)
-    assert.ok(changed.approval.command)
+    assert.equal(changed.approval.command,undefined)
   }
 })
 
