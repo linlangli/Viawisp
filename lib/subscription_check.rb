@@ -46,6 +46,12 @@ module SubscriptionCheck
     raise '分组无效' unless groups.is_a?(Array) && groups.all? { |g| g.is_a?(Hash) && g['name'].is_a?(String) && g['type'].is_a?(String) }
     raise '规则无效' unless rules.is_a?(Array) && rules.all? { |r| r.is_a?(String) && !r.empty? }
     result = {'verified' => true, 'nodes' => nodes.size, 'groups' => groups.size, 'rules' => rules.size}
+    # Mirror server/emergency.py is_emergency. Count delivered entries only.
+    emergency = nodes.count do |node|
+      node['type'] == 'vless' && node['name'].start_with?('🆘 Viawisp 应急节点') &&
+        node['ws-opts'].is_a?(Hash) && node['ws-opts']['path'] == '/viawisp-emergency'
+    end
+    result['emergency_nodes'] = emergency if emergency.positive?
     result['google_access'] = true if GoogleAccess.verified?(config)
     result
   rescue StandardError

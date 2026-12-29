@@ -433,6 +433,12 @@ begin
         data = execute_pipeline('publish', {})
       ensure
         if @observations
+          # Only copy the existing diagnostic code, including failed builds.
+          # Do not change the probe input, node observations or selection.
+          Array(@observations['sources']).zip(Array(@cli_run['sources'])).each do |sample, row|
+            next unless row && row['name'] == sample['name'] && row['state'] == sample['state']
+            sample['fetch_error'] = row['fetch_error'] if row['fetch_error']
+          end
           write_private(File.join(STATE, 'measurements.json'), JSON.generate(@observations))
         end
       end

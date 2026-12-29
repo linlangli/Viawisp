@@ -32,7 +32,7 @@ export function enforceGuidance(candidates,forbid){
     if(denied)return denied
     // Carry restrictions through subsequent previews, including effects
     // that only become known when the server reports shared bindings.
-    const dynamic=intent==='workflow.run'?input?.steps.some(s=>stepName(s).startsWith('source.'))||forbid.includes('other_subscriptions'):
+    const dynamic=intent==='workflow.run'||
       /^(source|policy|profile|subscription|monitor)\.|^undo$/.test(intent)
     if(input&&dynamic&&forbid.length)input.forbid=forbid
   }

@@ -4,11 +4,13 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import { spawnSync } from 'node:child_process'
 import { z } from 'zod'
 import { execute } from './ssh.mjs'
+import { localSync } from './subscription-sync.mjs'
 import { openClashWorkflow } from './openclash-setup.mjs'
 import { hash, connectionKey } from './openclash-history.mjs'
 
 const script=readFileSync(new URL('./openclash-sync.rb',import.meta.url),'utf8')
 const reasons={
+  download_failed:'已核对地址，软路由本次下载未通过。',
   path:'仅支持安全的标准 OpenClash 配置文件路径。',
   pending:'OpenClash 有未提交的设置或更新正在进行。请先核实当前操作。',
   changed:'来源或路由器设置已变化，请复查。',
@@ -30,7 +32,7 @@ const reasons={
 const digest=z.string().regex(/^[a-f0-9]{64}$/)
 const state=z.object({
   alignment_backup:connectionKey.nullish(),same_sections:z.object({group_changes:z.array(z.enum(['structure','settings','members','other','自动切换','YouTube','PS5','家庭测速'])),modes:z.array(z.enum(['fake-ip','redir-host','absent','other'])).length(2),dns_keys:z.array(z.enum(['nameserver','proxy-server-nameserver','nameserver-policy','enhanced-mode','enable','listen','fallback','default-nameserver'])),custom_dns:z.boolean(),proxies:z.boolean(),'proxy-groups':z.boolean(),rules:z.boolean(),dns:z.boolean(),other:z.boolean()}).nullish(),
-  download_digest:digest.optional(),reason:z.enum(Object.keys(reasons)).nullable(),
+  utc_offset:z.int().min(-50400).max(50400).optional(),download_digest:digest.optional(),reason:z.enum(Object.keys(reasons)).nullable(),
   enabled:z.boolean(),minutes:z.int().nonnegative().nullable(),others:z.int().nonnegative(),
   same_address:z.int().nonnegative(),blank:z.int().nonnegative(),retain_rules:z.boolean(),
   scoped:z.boolean(),minute:z.int().min(0).max(59).nullable(),global:z.boolean(),
@@ -81,10 +83,19 @@ export async function managedRepairBinding({service,ssh,subscription_id},report,
 
 export async function syncSubscription({run,inspect,home,local,exchange=nativeSync,wait=sleep},
   {goal,connection_id,revision,confirm},signal,notify) {
-  let evidence, mismatch
-  const verify=openClashWorkflow({run,inspect,home,identities:false,allowHistory:true,onMismatch:v=>{ mismatch=v },onVerified:v=>{ evidence=v }})
+  let evidence, mismatch, runtimeMismatch
+  const verify=openClashWorkflow({run,inspect,home,identities:false,allowHistory:true,
+    onMismatch:v=>{ mismatch=v },onVerified:v=>{ evidence=v },onRuntimeMismatch:v=>{runtimeMismatch=v}})
+  const diagnosis=fields=>localSync({now:Math.floor(Date.now()/1000),publishedAt:evidence?.publishedAt,...fields})
   const check=()=>verify('plan',{connection_id},signal)
   const association=await check()
+  if(goal==='verify_download'&&association.reason==='runtime_unverified'&&runtimeMismatch){
+    const {report,current,publishedAt}=runtimeMismatch
+    const unloaded=current&&report.source_modified>report.runtime_modified&&
+      (report.runtime.aligned_nodes!==report.source_nodes||report.runtime.nodes!==report.source_nodes)
+    const sync=diagnosis({publishedAt,matchesSource:current,runtime:unloaded?'not_loaded':'mismatch'})
+    return blocked(association.reason,sync.label+'。'+sync.advice,{sync})
+  }
   if (association.reason==='version_mismatch' && mismatch && ['verify_download','refresh'].includes(goal)) evidence=mismatch
   else if (association.status!=='verified' || !evidence) return blocked(association.reason??'unverified',association.next.message)
   const {facts,report}=evidence
@@ -110,7 +121,10 @@ export async function syncSubscription({run,inspect,home,local,exchange=nativeSy
     if (mismatch && !proof)
       return blocked('unverified_profile','定时任务与原订阅地址未通过核对。')
     const checked=await exchange(ssh,['verify_download',digest.parse(report.source_digest),expected],signal)
-    if (checked.reason || !checked.download_digest) return blocked('unverified','软路由未能校验已绑定的订阅下载，未刷新文件。')
+    if (checked.reason || !checked.download_digest) {
+      const sync=diagnosis({downloadFailed:checked.reason==='download_failed',transformed:checked.reason==='transformed'})
+      return blocked('unverified','软路由未能校验已绑定的订阅下载，未刷新文件。'+sync.advice,{sync})
+    }
     const current=await run(['subscription','probe'],{data:{id:subscription_id,mode:'list'}},signal)
     const publication=current.structuredContent?.result
     if (current.isError || !Array.isArray(publication?.nodes) || !publication.nodes.length ||
@@ -141,8 +155,14 @@ export async function syncSubscription({run,inspect,home,local,exchange=nativeSy
         evidence.facts.subscription_id!==subscription_id||evidence.facts.service!==service)return blocked('unverified',reasons.unverified,info)
       return done('synced','源文件已与本次云端原件逐字节匹配，运行节点和单文件定时任务已复核。',info)
     }
-    return done('verified','软路由已下载订阅，内容与当前发布一致。未执行刷新或重载。',{
-      connection_id,subscription_id,verified:true,nodes:publication.nodes.length,
+    const matchesSource=checked.download_digest===report.source_digest
+    const f=checked.same_sections
+    const transformed=!!(mismatch&&f?.proxies&&f['proxy-groups']&&f.rules&&f.other&&!f.custom_dns&&
+      f.dns_keys?.join(',')==='enhanced-mode'&&f.modes?.join(',')==='absent,redir-host')
+    const sync=diagnosis({checked,matchesSource,runtime:mismatch?'unknown':'aligned',transformed,
+      publishedAt:matchesSource||facts.source_version?evidence.publishedAt:undefined})
+    return done('verified','本次下载与云端一致。'+sync.label+'。'+sync.advice+'未刷新文件或重载。',{
+      connection_id,subscription_id,sync,verified:true,nodes:publication.nodes.length,
       same_sections:checked.same_sections,refresh_stage:checked.refresh_stage,timer_result:checked.timer_result,matches_source:checked.download_digest===report.source_digest,enabled:checked.enabled,
       minute:checked.minute,minutes:checked.minutes})
   }

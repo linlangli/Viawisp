@@ -228,6 +228,8 @@ test('colloquial requests retain exclusions, distinguish a version question and 
     ['软路由是否需要升级？','status','versions',{scope:'router'}],
     ['帮我看看上次升级到底完成没有','status','workflow.latest',{scope:'all',upgrade:true}],
     ['软路由心跳离线，检查一下能否连接服务端','diagnose','router.diagnose',{check_service:true}],
+    ['验证软路由的订阅下载和加载状态','diagnose','router.diagnose',{verify_subscription:true}],
+    ['验证这台软路由的订阅下载和加载状态','status','router.discover'],
     ['帮我看看日常的延迟','diagnose','network',{id:'sub'}],
     ['验证「日常」的订阅下载','status','subscription.verify',{id:'sub'}],
     ['验证「不存在」的订阅下载','status','subscription'],
@@ -294,6 +296,23 @@ test('download failure runs only a bounded read and returns safe evidence and a 
   assert.equal(s.writes.length,0)
 })
 
+test('a review starting with verification has no executable follow-up and a changed preview cannot run',async t=>{
+  const s=fixture(t)
+  s.subscriptions.push({id:'sub',name:'日常',pid:'p',paused:0})
+  const preview=await s.flow('plan',plan('workflow.run',{id:'sub',preview_only:true,
+    steps:['subscription.verify','subscription.refresh']}))
+  assert.equal(preview.status,'succeeded',preview.message)
+  assert.equal(preview.preview_only,true)
+  assert.equal(preview.next,undefined)
+  assert.equal(preview.transition.terminal,true)
+  const request=await s.flow('plan',plan('subscription.refresh',{id:'sub',forbid:['other_subscriptions']}))
+  assert.equal(request.status,'needs_confirmation',request.message)
+  request.data.preview.affected=['sub','other']
+  const decision=await s.next(request)
+  assert.equal(decision.reason,'constraint_conflict')
+  assert.deepEqual(s.writes,[])
+})
+
 test('router service diagnosis uses only a unique trusted local association on explicit follow-up',async t=>{
   const s=fixture(t)
   const connections=[{connection_id:'a'.repeat(24)}],calls=[]
@@ -305,7 +324,13 @@ test('router service diagnosis uses only a unique trusted local association on e
   assert.equal(calls.length,0)
   assert.equal((await s.next(suggestion)).data.reachable,true)
   assert.deepEqual(calls,[['discover',{local_only:true}],['diagnose',{connection_id:'a'.repeat(24),check_service:true}]])
+  const device=await s.flow('discover',{request:'检查软路由的订阅文件和运行节点'})
+  assert.equal((await s.next(device)).data.reachable,true)
+  assert.deepEqual(calls.at(-1),['diagnose',{connection_id:'a'.repeat(24),verify_subscription:true}])
   connections.push({connection_id:'b'.repeat(24)})
+  const select=await s.next(device)
+  assert.equal(select.status,'needs_selection')
+  assert.equal(select.next.arguments.input.verify_subscription,true)
   const q=await s.next(suggestion)
   assert.equal(q.status,'needs_selection')
   assert.equal(q.field,'connection_id')
@@ -316,5 +341,8 @@ test('router service diagnosis uses only a unique trusted local association on e
   connections.length=0
   const missing=await s.next(suggestion)
   assert.equal(missing.next.tool,'viawisp_status')
-  assert.equal(calls.filter(([k])=>k==='diagnose').length,1)
+  assert.deepEqual(calls.filter(([k])=>k==='diagnose').map(([,v])=>v),[
+    {connection_id:'a'.repeat(24),check_service:true},
+    {connection_id:'a'.repeat(24),verify_subscription:true}
+  ])
 })

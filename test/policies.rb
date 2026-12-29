@@ -125,6 +125,14 @@ class CandidateValidationTest < Minitest::Test
     end
   end
 
+  def test_download_counts_only_identifiable_emergency_nodes
+    nodes = [{'name' => '🆘 Viawisp 应急节点', 'type' => 'vless', 'ws-opts' => {'path' => '/viawisp-emergency'}}]
+    nodes << nodes.first.merge('ws-opts' => {'path' => '/other'})
+    nodes << nodes.first.merge('type' => 'http')
+    result = SubscriptionCheck.validate(Struct.new(:body).new({'proxies' => nodes}.to_yaml))
+    assert_equal [3, 1], result.values_at('nodes', 'emergency_nodes')
+  end
+
   def test_same_counts_cannot_certify_a_stale_download
     body = "proxies: [{name: current, type: direct}]\n"
     stale = body.sub('current', 'old')

@@ -89,6 +89,40 @@ class Migration(unittest.TestCase):
         self.assertNotIn("private-key", json.dumps(plan))
         return plan["preview"], dict(change=change, ticket=plan["ticket"], confirm=True)
 
+    def test_subscription_health_is_scoped_read_only_and_measures_fetch_and_pass_rates_separately(self):
+        import time
+        now = int(time.time())
+        path = self.link + "/health"
+        self.call("GET", path, status=403, headers=self.operator)
+        before = self.call("GET", path)
+        self.assertIsNone(before["sources"][0]["consecutive_failures"])
+        self.assertIsNone(before["sources"][0]["success_pct_24h"])
+        self.assertIsNone(before["sources"][0]["last_success_at"])
+        with self.store.transaction() as db:
+            for age, state, reason in [(90000, "online", None), (70000, "online", None),
+                                       (40000, "cache", "source_timeout"), (500, "cache", "source_access")]:
+                sample = dict(measured_at=now-age, nodes=[dict(raw="private-node")],
+                              sources=[dict(name="nice", state=state, fetched_at=now-max(70000, age),
+                                            fetch_error=reason, url="private-url")])
+                db.execute("INSERT INTO measurements VALUES(?,?,?)",
+                           ("personal", now-age, self.store.cipher.encrypt(json.dumps(sample).encode())))
+            for passed in [4, 3]:
+                summary = dict(passed=passed, sources=[self.stats("nice", passed, tested=4)])
+                self.store.replace(db, self.id, self.original, json.dumps(summary))
+            count = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
+        result = self.call("GET", path)
+        self.assertNotIn("private-", json.dumps(result))
+        row, = result["sources"]
+        self.assertEqual((row["attempts_24h"], row["successes_24h"], row["success_pct_24h"]), (3, 1, 33.33))
+        self.assertEqual((row["consecutive_failures"], row["last_success_at"]), (2, now-70000))
+        self.assertEqual(row["fetch_error"], "source_access")
+        self.assertEqual(row["same_error_failures"], 1)
+        self.assertEqual(row["cache_fetched_at"], now-70000)
+        self.assertEqual((row["pass_pct"], row["previous_pass_pct"], row["pass_delta_pp"]), (75, 100, -25))
+        self.assertEqual(self.download(), self.original)
+        with self.store.transaction(False) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], count)
+
     def test_management_revision_and_receipt(self):
         preview, approval = self.task_plan("subscription.edit", self.id, {"name": "renamed"})
         self.assertEqual(preview["before"]["name"], "existing")

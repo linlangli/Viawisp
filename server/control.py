@@ -459,7 +459,7 @@ def create_app(store=None, admin=None, operator=None):
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
         return {"api": 2, "emergency": int(bool(store.gateway.host)), "task_protocol": 1, "source_workflows": 1, "policy_templates": 1, "remote_clients": 1, "server_version": metadata.get("version"), "pending": pending, "server_digest": digest, "device_metrics": 1, "extension_catalog": 1,
                 "router_diagnostics": 1, "router_metrics": 1, "router_collection": 1, "router_download": 1, "video_network": 1, "router_history": 1, "router_snapshot_names": 1,
-                "router_scenes": 1, "router_observe": 1, "source_preflight": 1, "detach_preflight": 1,
+                "router_scenes": 1, "router_observe": 1, "source_preflight": 1, "detach_preflight": 1, "subscription_health": 1,
                 "home_priority": 1, "scene_priority": 1, "scene_layout": 1, "video_cost": 1}
 
     @app.get(base + "/routers/{rid}/priority", dependencies=private)
@@ -699,6 +699,16 @@ def create_app(store=None, admin=None, operator=None):
                      "ai_monitor": checks.get(r["id"]), "auto_monitor": auto.get(r["id"])} for r in db.execute(
                 """SELECT id,name,paused,updated_at,pid,summary FROM subscriptions
                    LEFT JOIN bindings ON id=sid ORDER BY name""")]
+
+    @app.get(links + "/{id}/health", dependencies=private)
+    def subscription_health(id: Id):
+        from subscription_health import report
+        with store.transaction(False) as db:
+            db.execute("BEGIN")
+            row = one(db, """SELECT s.id,s.updated_at,b.pid,b.summary,p.spec,p.due FROM subscriptions s
+                          LEFT JOIN bindings b ON s.id=b.sid LEFT JOIN profiles p ON b.pid=p.id
+                          WHERE s.id=?""", id)
+            return report(store, db, row, int(time.time()))
 
     @app.get(links + "/{id}")
     def get(id: Id):

@@ -3,6 +3,7 @@ import {z} from 'zod'
 import {digest} from './workflow-state.mjs'
 
 const download=z.object({verified:z.literal(true),id:z.string(),nodes:z.int().positive(),
+  emergency_nodes:z.int().positive().optional(),
   groups:z.int().nonnegative(),rules:z.int().nonnegative(),google_access:z.literal(true).optional()})
 export async function verifyDownload(run,origin,id,signal,reportFailure=false,expectedEdition){
   try{

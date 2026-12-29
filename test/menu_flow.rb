@@ -433,6 +433,10 @@ Dir.mktmpdir('pilot-flow-') do |dir|
     File.write(cache, JSON.generate(cached))
     original_cache = File.binread(cache)
     File.write(File.join(dir, 'offline'), '')
+    Open3.capture2e(env, *args, stdin_data: '{}')
+    observation = JSON.parse(File.read(File.join(worker_state, 'measurements.json'))).fetch('sources').first
+    raise '缓存拉取原因未保留' unless observation.values_at('state', 'fetch_error') == %w[cache source_http]
+    raise '来源观察不应包含原始地址' if observation.to_s.include?(url)
     cli.call(['sync', '--core', core])
     raise '失效订阅被更新' unless original_cache == File.binread(cache)
     loaded = YAML.load_file(target_path)

@@ -83,7 +83,7 @@ const issues = {
 }
 
 // Recompute the plan on save. No session cache, private URLs or model-generated configuration.
-export function openClashWorkflow({ run, inspect = inspectOpenClash, home = homedir(), onVerified, onMismatch, identities = true,
+export function openClashWorkflow({ run, inspect = inspectOpenClash, home = homedir(), onVerified, onMismatch, onRuntimeMismatch, identities = true,
   allowHistory = !onVerified }) {
   return async function workflow(action, args, signal) {
     const showNames = action === 'selection' && args.include_names !== false
@@ -173,12 +173,15 @@ export function openClashWorkflow({ run, inspect = inspectOpenClash, home = home
       }
     }
     if (publication.digest !== report.source_digest && saved && action==='plan')
-      onMismatch?.({report,publication,facts:{service:auth.url,ssh:router,subscription_id:sub.id}})
+      onMismatch?.({report,publication,publishedAt:sub.updated_at,facts:{service:auth.url,ssh:router,subscription_id:sub.id}})
     if (publication.digest !== report.source_digest) return blocked('version_mismatch', '源文件与当前发布内容不一致。请核对订阅和更新方式，未覆盖配置。')
     const live = report.runtime
     if (report.flags.enable !== true || report.mode !== 'rule' || live.providers || live.chained ||
         !live.nodes || report.source_nodes !== (publication.count ?? publication.nodes.length) || live.nodes !== report.source_nodes ||
         live.active_nodes !== live.nodes || live.aligned_nodes !== live.nodes) {
+      if(saved&&action==='plan'&&report.mode==='rule'&&report.flags.enable===true&&
+          !live.providers&&!live.chained&&live.nodes&&live.active_nodes!=null)
+        onRuntimeMismatch?.({report,publishedAt:sub.updated_at,current:!publication.edition&&!publication.version})
       return blocked('runtime_unverified', '暂未验证此运行模式或节点映射。请通过 openclash_inspect 检查内核、节点提供者、链式代理及覆写。')
     }
     const finalAuth = await read('auth status')
@@ -221,7 +224,7 @@ export function openClashWorkflow({ run, inspect = inspectOpenClash, home = home
     }
     if (action === 'save' && args.revision !== revision) return blocked('plan_changed', '目标或版本已变化。未保存，请重新预检。')
     if (saved) {
-      onVerified?.({ report, publication, revision, facts, pin:health.router_history === 1 })
+      onVerified?.({ report, publication, revision, facts, publishedAt:sub.updated_at, pin:health.router_history === 1 })
       return done('verified', notice + '已复核本机关联及当前源文件。没有写入路由器或启动自动选路。', { connection_id, facts })
     }
     if (action === 'plan') {

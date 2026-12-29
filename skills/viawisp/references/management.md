@@ -6,7 +6,7 @@
 
 ### 对象参数兼容方式
 
-默认本机协议 2 的 viawisp_plan 说明含「简易向导」时，可以省略 intent。示例中的编号要换成本轮实际返回的值。
+本机向导的 viawisp_plan 说明含「简易向导」且 input 只支持对象时，省略 intent，用下面的格式。示例编号换成本轮实际返回值。
 
 1. 调用 `viawisp_plan({"input":{"request":"给日常加个机场，然后重新发布并验证下载"}})`。传完整目标和限制，最多 300 字，不含链接、主机凭证或私密编号。只需推荐入口时用 discover。
 2. 有 session_id 时，展示本轮 choices，按用户回答调用 `viawisp_plan({"input":{"session_id":"本轮编号","choice":2}})`。非选择题只补 answer，如 `{"input":{"session_id":"本轮编号","answer":"日本和新加坡"}}`。回答只适用于当前进程和原实例的该问题，五分钟内有效。切勿用旧编号回答新问题。没有 session_id 时按原 next 补字段。
@@ -19,7 +19,7 @@
 
 ## 意图工作流
 
-默认本机协议为 2。六个工具按单步意图工作。不要传旧版 goal、task、revision。需要查格式时用 discover 指定 intent，避免把所有工具定义加载进上下文。示例均使用虚构目标。
+本机 `viawisp mcp` 返回 `protocol=2`，表示 Viawisp 工作流第 2 版。该字段独立于 MCP 标准版本、npm 包版本及服务端 API 版本。默认六个工具按单步意图工作，不传旧版 goal、task、revision。用 discover 指定 intent 查询单项格式。示例均使用虚构目标。
 
 支持 request 时，先把用户目标简化为不含地址、凭证、私密编号的短句。例如 `viawisp_discover({"request":"升级服务端，软路由不用升级"})`。插件按关键词、权限和已知服务能力筛出最多三项 candidates。只有一个匹配时，核对原话、范围和自动识别的目标后按 next 查询或预览。needs_target 时先查询订阅列表并核实目标，禁止猜测。request 和 intent 分开传。local_only 跳过云端检查，不能据此判定云端功能缺失。多项或没有匹配时按原需求核对，不擅自扩大操作范围。
 
@@ -32,7 +32,7 @@
 - level=summary 表示省略了一部分查询数据。长清单先列 8 条，data.totals 给出总数。完整信息按 more 原样调用 workflow.detail，最多保留 5 分钟，仅限当前实例及 MCP 进程。缓存淘汰后重新做只读查询。more 不能替代 next。授权、风险和变更预览不截断。
 - 同一台管理电脑上用 `viawisp_status({})` 的 data.resumable 找到未提交的问答、预览或后续步骤。核对 intent、id、steps 和 forbid 后按对应 resume 调用 `viawisp_plan({"intent":"workflow.resume","input":{"task_id":"原草稿编号"}})`。仅恢复仍可核实的目标，普通草稿不继承授权，恢复后用新编号。绑定变化时停止。原已提交的任务按 workflows 和回执查询。
 - 本机草稿最长保留 24 小时。支持 workflow.run、已有分组的 policy.wizard、刷新订阅、暂停或恢复订阅以及已有来源和策略的选择等。只保存允许的标识、步骤、限制和校验摘要。policy.batch 还可保存编辑页、已有分组和引用的校验摘要、模板和地区代码。自定义名称、新域名、私密导入编号、SSH 参数和用户原话不随草稿落盘。没有 resumable 标记的普通问答或预览需重新发起。
-- 默认本机协议 2 中，needs_confirmation 表示计划已生成。用户只要求预览或要求等确认时，在预览处停止。用户明确要求执行、目标唯一且所有限制均满足时，risk=standard 且 transition.state=ready_to_execute 按原 next 直接执行，不重复询问。risk=high 先说明目标、差异、可能中断、备份及数据损失，再按 next 调用 execute 请求本人通过客户端或系统弹窗确认。拒绝、取消或无法显示时停止，不要求用户执行批准命令。过期、切换实例或目标变化后重新预览。普通配置的预览依赖原 MCP 进程。
+- needs_confirmation 表示计划已生成。按[服务部署与授权](guides.md#服务部署与授权)核对用户意图、风险等级与执行条件。仅预览时停止。普通配置的预览依赖原 MCP 进程。过期、切换实例或目标变化后重新预览。
 - recovery.read_only 表示仅对故障做只读检查。evidence 记录核对结果，incomplete=true 表示检查未完成。下载未通过时核对暂停、绑定和来源，再查历史。回执丢失时按原编号复查，不能把只读检查本身当成执行成功。实例身份异常时停止变更。即使建议恢复，也要单独预览并获得本人批准。
 
 | 目的 | 工具与参数 |
@@ -43,7 +43,8 @@
 | 预览已有实例升级 | viawisp_plan `{"intent":"server.upgrade"}` |
 | 检查软路由本机关联 | viawisp_status `{"intent":"router.discover","input":{"local_only":true}}` |
 | 预览关联及后续安装 | viawisp_plan `{"intent":"router.setup","input":{"ssh":{"host":"my-router"},"subscription_name":"日常"}}` |
-| 导入并追加 | viawisp_plan `{"intent":"source.add","input":{"subscription_name":"日常","values":{"source_id":"extra","name":"副线路","handle":"替换为私密导入编号"}}}` |
+| 私密窗口追加新机场 | 用 [workflow.run 的 source.add 步骤](guides.md#订阅与机场)，由向导生成来源 ID 并收集链接 |
+| 已取得导入编号 | viawisp_plan `{"intent":"source.add","input":{"subscription_name":"日常","values":{"source_id":"extra","name":"副线路","handle":"替换为私密导入编号"}}}` |
 | 追加库中已有来源 | 同上，values 只传 source_id。source.detach 只解绑该来源，source.remove 只删除库中未引用来源 |
 | 修改策略 | viawisp_plan `{"intent":"profile.patch","input":{"subscription_name":"日常","values":{"ranking":{"countries":["JP"]}}}}` |
 | 检查最近配置任务 | viawisp_status `{"intent":"receipts"}`，按 receipt 字段用 `{"intent":"receipt","input":{"id":"回执编号"}}` 回读 |
@@ -85,6 +86,12 @@
 
 诊断从 data.diagnosis 读取 evidence、findings、unconfirmed 和 actions。evidence.recent 为 false 时勿把历史失败当成当前故障。router.diagnose 保留原有 diagnosis 状态码，详情读取 network_diagnosis。追加探测需要另行授权。
 
+### 订阅健康检查
+
+`viawisp_status({"intent":"subscription.health","input":{"subscription_name":"日常"}})` 只读检查原链接、计划和最近记录。先报告 level、download.state、publication.passed、publication.cache_share_pct 与 schedule。应急节点另计。sources 的 state 属于当前发布，latest_state 属于最近拉取。success_pct_24h 看拉取，pass_delta_pp 对比两次发布的实测通过率。null 表示证据不足。history_limited 为真时提醒可能截断。时间戳按秒转换为用户时区。suspected_invalid 仅供用户排查，不授权清理。旧服务缺历史时不擅自升级。
+
+routers[].sync.last_match_at 为最近匹配记录，next_refresh_at 仅在设备端核对时可得。lag_seconds 表示发现旧版时距离发布过去的秒数，不代表故障持续时间。current 只证明相应证据范围，云端无法确认运行节点。旧的上报只作历史参考。详见[采集与软路由](guides.md#采集与软路由)。
+
 ## 兼容任务协议 1
 
 仅限本机完整 MCP 和 `viawisp mcp --tasks`。先检查 viawisp_discover 的 schema 是否有 environment，viawisp_plan 是否有 task。若本地 Skill 已更新但工具仍未出现，先重启 Agent 并核对安装来源。远程入口按 [远程任务协议](tasks.md) 操作，guided 保持原软路由范围。
@@ -96,7 +103,7 @@
 3. 查询使用 `viawisp_status({"task":{"action":"subscription"}})`。只读检查用 viawisp_diagnose 的相同 task。支持 source、profile、subscription、history、monitor、device、server、client、job、receipt。查询 history、monitor、device 使用订阅 ID 或唯一 subscription_name。job 和 receipt 用各自 id。server 可另传 domain 和 ssh 检查受信主机。只读检查不测速。
 4. 普通修改用 viawisp_plan 传 goal=manage 和 task。一次预览一项，说明目标、当前与拟改值、受影响订阅、是否重新发布、是否可撤销，以及 next.message 的其他影响。涉及重绑时必须说明设备样本、软路由登记、上报历史和家庭排序会被清除，需重新接入。不得自行切换为修改共用策略。
 5. 只有 status=ready 且用户同意本次具体计划，才复制 next.arguments，仅增加 confirm=true 调用 viawisp_execute。不得拼装 revision。当前 MCP 进程中有效五分钟且只能用一次。环境、目标或配置变更后需重新预览。blocked 后不要自动改用分项工具或重试。
-6. outcome=pending 说明已入队，按 next.tool/arguments 稍后继续查询，不问用户重新授权，不重复发起。只在 done 且回读成功后报告完成。发布成功仍需终端刷新。失败先查 receipt，区分保存配置与发布内容。涉及部署遵循 Skill 主文档的配对、端口、备份、证书协议和单独授权要求。
+6. outcome=pending 说明已入队，按 next.tool/arguments 稍后继续查询，不问用户重新授权，不重复发起。只在 done 且回读成功后报告完成。发布成功仍需终端刷新。失败先查 receipt，区分保存配置与发布内容。涉及部署按[本机兼容指南](legacy.md)核对配对、端口、备份、证书协议和单独授权。
 
 ## 解读诊断
 
@@ -122,13 +129,13 @@
 
 ## 连续操作与分组向导
 
-默认本机协议可按需查询说明，`viawisp_discover({"intent":"help"})` 查目录，`help.policy` 只返回分组说明，`help.wizard` 解释纠错。不要在首次请求加载整份参数表。
+默认本机向导可按需查询说明，`viawisp_discover({"intent":"help"})` 查目录，`help.policy` 只返回分组说明，`help.wizard` 解释纠错。不要在首次请求加载整份参数表。
 
 - 多组只编译用 `viawisp_status({"intent":"policy.batch.compile","input":{"id":"daily"}})`，整批预览用 `viawisp_plan({"intent":"policy.batch","input":{"id":"daily"}})`。使用当前实例核对过的订阅替换示例 ID。简易向导可传“批量编辑日常的分组”。
-- 按 [分组与编译](guides.md#分组与编译) 和 question 的 choices、form、next 继续。展示已选内容和影响，编号从 1 开始。新增、保留、替换、清空必须符合用户意图。每个问题有效 5 分钟，批量草稿不写入磁盘，重启后需要重建。
+- 按 [分组与编译](guides.md#分组与编译) 和 question 的 choices、form、next 继续。展示已选内容和影响，编号从 1 开始。新增、保留、替换、清空必须符合用户意图。每个问题有效 5 分钟。标记 resumable 的草稿可在同机重启后从 `viawisp_status({})` 恢复，最长保留 24 小时。session_only 草稿仅在当前进程有效。
 - 输入错误时按 correction.field、expected 和 action 处理。用本轮 next 或 correction.retry 补一个答案，不替用户换目标或移除限制。遇到目标漂移、授权拒绝和结果未知时停止。详见[向导与纠错](guides.md#向导与纠错)。
 
-仅用于默认本机协议 2。用 discover 查意图是否可用。一次组合只针对当前实例的一条订阅。尊重用户顺序和排除项。
+仅用于默认本机向导。用 discover 查意图是否可用。一次组合只针对当前实例的一条订阅。尊重用户顺序和排除项。
 
 | 用户目标 | 首次调用 |
 |---|---|
@@ -147,7 +154,7 @@
 
 ## 条件、约束与状态
 
-仅适用于支持这些字段的本机协议 2。先用 discover 推荐，核对用户的对象、顺序、条件及禁止事项。出现多目标或未识别的业务名称时让用户选择，不把未知名称替换成唯一目标。分组向导会核对实际组名，不能未经许可创建分组。
+默认本机向导直接接收带条件的原话。仅需推荐或不确定意图时用 discover。核对用户的对象、顺序、条件及禁止事项。出现多目标或未识别的业务名称时让用户选择，不把未知名称替换成唯一目标。分组向导会核对实际组名，不能未经许可创建分组。
 
 | 条件 | workflow.run 的 input.steps |
 |---|---|
@@ -156,7 +163,7 @@
 | 按需升级，随后验证 | `[{"step":"server.upgrade","when":"needed"},"subscription.verify"]` |
 
 - 普通字符串步骤在前一步完成或无需变更时继续。success 要求前置操作成功，前一步被跳过时会跳过该分支及其后续步骤。needed 仅用于首步服务升级，未知构建时停止。构建不同只允许进入预检和预览。
-- failure 仅可紧随 subscription.verify 触发 subscription.refresh。明确返回 404、410 或已下载内容无法通过 YAML 配置检查时才预览。验证通过则跳过该分支及后续步骤。写入前再次核对，条件变化时停止。超时、认证错误、未知回执、发布失败和拒绝授权均不能触发此分支。
+- failure 仅可紧随 subscription.verify 触发 subscription.refresh。明确返回 404、410 或已下载内容无法通过 YAML 配置检查时才预览。两种情况都可能返回 invalid_content，若用户只允许其中一种且无法区分，停下澄清。验证通过则跳过该分支及后续步骤。写入前再次核对，条件变化时停止。超时、认证错误、未知回执、发布失败和拒绝授权均不能触发此分支。
 - 写操作可在 input.forbid 中列出禁止的副作用。restart 禁止重启或短暂中断，publish 禁止重发或替换内容，router 保护软路由及其登记和家庭排序，server 禁止修改服务端部署，write 禁止写入。other_subscriptions 会拦截预览中明确影响其他订阅的变更。约束仅适用于当前请求及其流程，不会成为全局设置。预览显示移除登记等间接影响时也会检查。
 - 例如 `viawisp_plan({"intent":"workflow.run","input":{"id":"daily","steps":["subscription.verify",{"step":"subscription.refresh","when":"failure"}],"forbid":["router"]}})`。以 data.sequence.condition、skipped 和 message 为准，向用户说明已跳过的操作。
 - transition 描述当前状态。awaiting_input 和 awaiting_selection 按提示澄清，ready_to_execute 在用户已要求执行时直接按 next 继续，awaiting_approval 需触发交互确认。polling 只查原编号，continuing 按 next 进入下一步，review 仅进行指示的核对或独立恢复预览。completed 表示该流程完成，stopped 表示停止。terminal=true 时不要继续该流程。
@@ -164,21 +171,24 @@
 
 ## Google 登录和 Gmail
 
+- 仅在用户明确要求时修改目标订阅。说明 DNS 提供商、代理分组和发布影响，单独授权。保留现有 overrides 和 YouTube 分组。关闭时只传 `values.google_access=false`。客户端更新后再实测，不读取登录信息。
 - 用 `viawisp_plan({"intent":"profile.patch","input":{"subscription_name":"日常","values":{"google_access":true}}})`。按实际订阅替换示例名称。仅更新此字段，开启时五条规则优先于已有规则，关闭时还原原规则次序。共享策略按预览核对副本、绑定与历史影响。旧服务需先核对版本并单独升级。
 - Google 登录、Gmail 主机及三类静态资源交给承担 proxy 角色的分组。Google 相关域名经该组使用 Google 和 Cloudflare 的 HTTPS 加密解析。其余域名和代理节点地址沿用系统解析，不更改系统 DNS、YouTube 分流或软路由设置。
 - 发布完成后核对 `subscription.verify` 返回的 `data.google_access=true`。这只说明下载内容包含相应规则和 DNS，不代表客户端已加载或帐号已登录。
 
 ## 服务器应急节点
 
+- 仅用支持应急功能的本机插件，先核对当前管理员实例。部署或接入时，可按用户要求给 server.setup 或 server.connect 传 emergency=true，完成后按 next 单独预览。启用会让所有当前及未来受管订阅消耗服务器流量，轮换或关闭会中断应急连接并使旧凭据失效。操作前说明范围并取得本人批准。
 - 查询 `viawisp_status({"intent":"emergency.status"})`。enabled 表示配置，ready 表示内部监听，verified 表示当前检查结果。只在 enabled、ready、verified 都为真时报告入口握手已核实，不据此推断实际出口质量。旧版本需单独预览 server.upgrade。
 - 开启 `viawisp_plan({"intent":"server.emergency","input":{"action":"enable"}})`。可在无订阅时使用。作用于当前实例的全部受管订阅，旧版未绑定订阅不变。每个链接凭据独立。轮换传 rotate，关闭传 disable。旧凭据失效后更新订阅，重新导出独立文件。只预览或未核实时不要重复执行。
 - 内置 Caddy 复用 443。既有外部站点需将 /viawisp-emergency 的 WebSocket 请求转到本机 8767，禁止向公网开放内部端口。核验失败先查状态和网关配置，不能绕过插件修改服务器。
-- 当 ready 为真而 verified 为假时，通过 `viawisp_plan({"intent":"server.emergency_gateway"})` 检查已绑定实例的 Nginx。只为专用 HTTPS 站点补缺失的转发。旧域名解析失败时可改用同一实例已核实的管理别名，须说明域名变化、容器重建和短暂中断。重载前备份站点，本机握手失败自动回滚。公网未核实时复查 emergency.status，禁止重放。站点备份与数据库快照分开，不能用 server.restore 恢复站点。
+- 当 ready 为真而 verified 为假时，通过 `viawisp_plan({"intent":"server.emergency_gateway"})` 检查已绑定实例的 Nginx。只为专用 HTTPS 站点补缺失的转发。旧域名解析失败时可改用同一实例已核实的管理别名。先说明域名变化、备份、重载、容器重建和中断风险，取得本人单独批准。重载前备份站点，本机握手失败自动回滚。公网未核实时复查 emergency.status，禁止重放。站点备份与数据库快照分开，不能用 server.restore 恢复站点。
 - 入口通过后核实 subscription.verify，再按需单独预览 device.probe，传 mode=network 及实际应急节点名。确认后只在本机检测，按 sample.network 的有效样本报告结果。
-- 建议提前刷新客户端，保持「自动切换」，手动固定线路时可直接选「🆘 Viawisp 应急节点」。独立文件含凭据，仅由管理员在本机终端导出。局域网策略回退仍用 viawisp recover。
+- 核验通过后提醒刷新客户端，保持「自动切换」，手动固定线路时可直接选「🆘 Viawisp 应急节点」。无机场时管理员可运行 `viawisp` 选择「导出独立应急节点」。文件含凭据，Agent 不得读取、粘贴或转发。局域网策略回退仍用 viawisp recover。
 
 ## 套餐显示
 
+- 查询时注明采集时间和缓存状态。标签对订阅持有人可见，预警仅显示在名称中。
 - 只读查询用 `viawisp_status({"intent":"subscription.quota","input":{"subscription_name":"日常"}})`。返回该订阅各来源最近采集的 `state`、`fetched_at`、`remaining_bytes`、`remaining_percent`、`expires_at` 和 `seconds_to_expiry`。时间戳单位为秒，流量按 1024 换算。缺失表示未知，不要将流量重置日期当作到期日期。
 - 修改用 `viawisp_plan({"intent":"profile.patch","input":{"subscription_name":"日常","values":{"quota_label":{"mode":"both","position":"suffix","warn_days":3,"warn_percent":10}}}})`。示例为默认值，只传变化字段。模式支持 both、traffic、days、off，位置支持 prefix、suffix。预警天数为 0–365 的整数，百分比为 0–100 的整数。
 - 每个来源仅标注最终节点列表中的首个有效节点。调整并重新生成订阅后，提醒用户刷新客户端。按名称记忆的手动选择可能因标签变化而丢失。

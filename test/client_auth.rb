@@ -468,8 +468,8 @@ class ClientAuthTest < Minitest::Test
       {id: 'daily', name: '日常·三机场', pid: 'default', paused: 0,
        updated_at: '2026-12-18T18:26:05+00:00',
        summary: {passed: 5, candidates: 8, sources: [
-                   {state: 'online', duplicates: 1, excluded: 2, tested: 5, unreachable: 1, filtered: 0},
-                   {state: 'cache', duplicates: 2, excluded: 0, tested: 3, unreachable: 1, filtered: 1}],
+                   {state: 'online', passed: 4, duplicates: 1, excluded: 2, tested: 5, unreachable: 1, filtered: 0},
+                   {state: 'cache', passed: 1, duplicates: 2, excluded: 0, tested: 3, unreachable: 1, filtered: 1}],
                  ai: 2, preferred: {name: '示例机场 | 🇯🇵JP08 / 4.0x🌟'},
                  expires_at: '排除到期字段', remaining_bytes: '排除流量字段'}}
     ]
@@ -490,6 +490,7 @@ class ClientAuthTest < Minitest::Test
       assert_includes detail.first, '实测 8 个 · 不可达 2 个 · 策略过滤 1 个'
       assert_includes detail.first, '去重 3 个 · 关键字排除 2 个'
       assert_includes detail.first, '订阅来源  共 2 个 · 在线 1 个 · 使用缓存 1 个'
+      assert_includes detail.first, '缓存贡献  1/5 个可用节点 · 20.0%'
       refute_match(/AI 首选|AI 节点|JP08/, list.first + detail.first)
       assert_includes detail.first, "服务地址  #{@origin}"
       refute_match(/排除到期字段|排除流量字段/, list.first + detail.first)

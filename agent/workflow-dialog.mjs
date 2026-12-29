@@ -4,7 +4,7 @@
 import {key} from './workflow-state.mjs'
 import {targetKey,resumeStep} from './workflow-drafts.mjs'
 import {maskLabels} from './workflow-targets.mjs'
-import {adviceOnly,helpTopic,noAction,wizardText} from './workflow-intake.mjs'
+import {adviceOnly,helpTopic,noAction,previewRequest,wizardText} from './workflow-intake.mjs'
 
 const refusal=/^(?:先|这次|本次|请|我|暂时)*(?:取消(?:整批(?:编辑)?|当前(?:步骤|操作|计划|预览|任务)|计划|预览|操作|任务)?|停止|算了|放弃|拒绝(?:执行|计划|授权)?|不同意|不确认|不批准|不改了|先不做|不做了|不要执行|别执行|不用了)(?:[，,]别生成预览)?$/
 const change=/^(?:我|请|帮我|这次)*(?:选错(?:了|订阅了?)?|换(?:一个|一条|个)?订阅|重选(?:订阅|目标)?|重新选择?(?:订阅|目标)|改选(?:另一条)?订阅)(?:[，,。]?(?:请|在原预览|改选另一条订阅|重新选择?订阅|保留原限制))*$/
@@ -154,7 +154,7 @@ export function conversation({questions,plans,wizard,handle,clock,block}){
       }
       const prior=questions.get(value.session_id)
       const previous=prior?.snapshot&&structuredClone({...prior.snapshot,origin:prior.origin,seed:prior.seed,expires:prior.expires})
-      const previewOnly=!!(start&&/(?:只|仅|先)(?:看|做)?预览|(?:不要|暂不|先不|禁止)执行/.test(maskLabels(message.data).text))||
+      const previewOnly=!!(start&&previewRequest(maskLabels(message.data).text))||
         !!(slot?.previewOnly&&(value.session_id===id||control))
       const askFirst=!!(start&&/等我确认|先问我|经我同意/.test(maskLabels(message.data).text))||
         !!(slot?.askFirst&&(value.session_id===id||control))

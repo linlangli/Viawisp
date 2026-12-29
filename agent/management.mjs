@@ -12,6 +12,8 @@ import { scheduler } from './openclash-scheduler.mjs'
 import { endpoint } from './onboarding.mjs'
 import { bundle } from './servers.mjs'
 import {templateErrors,templateGroups} from './templates.mjs'
+import {subscriptionHealth} from './subscription-health.mjs'
+import {cloudSync} from './subscription-sync.mjs'
 import {verifyDownload} from './workflow-checks.mjs'
 import {buildFailure,failedPublication} from './build-diagnostics.mjs'
 import {acceptSource} from './source-admission.mjs'
@@ -61,6 +63,7 @@ export const queries = z.discriminatedUnion('action',[
   ...['source','subscription','profile','monitor','device','history'].map(k=>operation(k,
     k==='source'||k==='profile'?{id:id.optional()}:bySubscription)),
   operation('policy.compile',{...bySubscription,groups:templateGroups}),
+  operation('subscription.health',{...bySubscription}),
   operation('subscription.quota',{...bySubscription}),
   operation('subscription.verify',{...bySubscription}),
   operation('network',{...bySubscription,router_id:z.string().regex(/^[a-f0-9]{32}$/).optional()}),
@@ -213,7 +216,7 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             const health=await invoke('doctor')
             data.server={version:health.server_version??null,api:health.api,task_protocol:health.task_protocol??null,
               policy_templates:health.policy_templates===1,source_workflows:health.source_workflows===1,
-              detach_preflight:health.detach_preflight===1,source_preflight:health.source_preflight===1,remote_clients:health.remote_clients===1,pending:health.pending,
+              subscription_health:health.subscription_health===1,detach_preflight:health.detach_preflight===1,source_preflight:health.source_preflight===1,remote_clients:health.remote_clients===1,pending:health.pending,
               digest:!health.server_digest?'unknown':health.server_digest===current.server?'matched':'different'}
             data.components.server={version:data.server.version,state:data.server.digest,
               running:health.server_digest?.slice(0,12),target:current.server.slice(0,12),
@@ -377,6 +380,21 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         if(!executing) {task.id=entry.id; delete task.subscription_name}
         if(['source.add','subscription.refresh'].includes(action)&&['queued','running'].includes(entry.source_admission))
           return stop('job_pending','已有机场预检任务，请先查询原回执，不重复导入或刷新。')
+        const rank=async router_id=>analysis.parse(await invoke('subscription router',
+          {action:'rank',service:auth.url,router_id,hours:24,limit:5}))
+        if(action==='subscription.health'){
+          const report=await subscriptionHealth({entry,subscription:summary(entry),invoke,run,origin:auth.url,
+            signal,health,clock,rank,inventory:async()=>placement(entry,await inventory(health,auth.url))})
+          const latest=report&&(await invoke('subscription list')).find(r=>r.id===entry.id)
+          const after=await invoke('auth status')
+          if(!latest||after.url!==auth.url||!after.admin||after.migration_pending||after.v1||
+            JSON.stringify(summary(latest))!==JSON.stringify(summary(entry))||
+            latest.source_admission!==entry.source_admission||
+            JSON.stringify(latest.last_build_failure)!==JSON.stringify(entry.last_build_failure)||
+            JSON.stringify(latest.summary)!==JSON.stringify(entry.summary))
+            return stop('context_changed','检查期间实例、订阅或绑定变化，请重新检查。')
+          return done(report.data,report.message)
+        }
         if(action==='subscription.quota'){
           if(!entry.pid)return stop('binding_required','订阅未绑定策略。')
           const metrics=await invoke('profile metrics '+entry.pid)
@@ -428,11 +446,10 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
             const router=task.router_id?routers.find(r=>r.router_id===task.router_id):routers.length===1?routers[0]:null
             if(!router) return {status:'input',outcome:'target_required',data,
               next:{kind:'ask',field:'router_id',choices:routers,message:'请指定本订阅下唯一有效的软路由。'}}
-            const {digest,activity,...measurement}=analysis.parse(
-              await invoke('subscription router',{action:'rank',service:auth.url,router_id:router.router_id,hours:24,limit:5}))
+            const {digest,activity,...measurement}=await rank(router.router_id)
             const row=inventoryRows.find(r=>r.router_id===router.router_id)
             return report({...data,router:{...router,queued:row.collection?.health?.queued},measurement,capabilities:measurements(row,health,measurement),
-              collector:collectorVersion(row,health,current.router),
+              sync:cloudSync(measurement,Math.floor(clock()/1000)),collector:collectorVersion(row,health,current.router),
               note:networkNotice(measurement)+'最近 24 小时云端记录。检查心跳、样本时间和版本。下载只代表该出口，YouTube 连通性不能证明播放流畅。未启动测速。'})
           }
           if(routers.length) return stop('router_registered','订阅已有软路由，请先查网络报告。如需比较当前电脑网络，可按需单次诊断。',data)

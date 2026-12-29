@@ -271,7 +271,7 @@ module OpenClash
       source == uci('config_path') && pid == active_pid(path) && modified == [File.mtime(source), File.mtime(path)]
     end
     result = {
-      'openclash' => package_version, 'source_digest' => digest, 'source_modified' => modified.first.to_i,
+      'openclash' => package_version, 'source_digest' => digest, 'source_modified' => modified.first.to_i, 'runtime_modified' => modified.last.to_i,
       'core' => version.to_s[/v?\d+(?:\.\d+)+/],
       'memory_kib' => memory[/^MemTotal:\s+(\d+)/, 1].to_i,
       'available_kib' => memory[/^MemAvailable:\s+(\d+)/, 1]&.to_i,

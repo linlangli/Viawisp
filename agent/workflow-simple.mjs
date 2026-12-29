@@ -6,7 +6,7 @@ import {correction,retryAnswer} from './workflow-correction.mjs'
 import {shortView} from './workflow-choice.mjs'
 import {regionList} from './workflow-phrases.mjs'
 import {maskLabels} from './workflow-targets.mjs'
-import {adviceOnly,helpTopic,wizardText} from './workflow-intake.mjs'
+import {adviceOnly,helpTopic,inquiry,wizardText} from './workflow-intake.mjs'
 
 const text=wizardText
 const start=z.strictObject({request:text})
@@ -60,6 +60,7 @@ export function simpleWizard(questions,plans,handle,block,clock){
       const parsed=start.safeParse(input)
       if(!parsed.success)return block('invalid_request','只传简短 request，保留条件和限制，不含地址或凭证。')
       const phrase=maskLabels(parsed.data.request).text
+      meta.readOnly=inquiry(phrase)
       const topic=helpTopic(phrase)
       if(topic)return invoke('discover',{intent:topic})
       if(adviceOnly(phrase)){

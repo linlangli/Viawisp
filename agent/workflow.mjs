@@ -12,6 +12,8 @@ import {emergencyStep,emergencyInput} from './workflow-emergency.mjs'
 import {serverInputs,serverStep} from './workflow-server.mjs'
 import {assessFailure} from './workflow-recovery.mjs'
 import {recommend,summarize} from './workflow-guide.mjs'
+import {previewRequest} from './workflow-intake.mjs'
+import {maskLabels} from './workflow-targets.mjs'
 import {createSubscription,setupInput,setupSubscription} from './workflow-subscription.mjs'
 import {bindings,contextKind,withContext} from './workflow-context.mjs'
 import {reportPlan,reportResult} from './workflow-diff.mjs'
@@ -125,10 +127,10 @@ const operation={intent:intent.optional(),input,workflow_id:key.optional()}
 const tools={
   discover:[{intent:intent.optional(),local_only:z.boolean().optional(),request:z.string().trim().min(1).max(300).optional()},
     'request 只推荐入口，保留条件，去除链接或凭证。空参数发现环境。intent 查单项格式，help 查说明目录，help.policy 查分组向导。'],
-  status:[operation,'只读查询。subscription.quota 查询各机场余量和到期时间，subscription.verify 验证下载，policy.compile 编译单组，policy.batch.compile 编译多组。按 workflow_id 查任务，空参数列任务与草稿。详情按 more。'],
+  status:[operation,'只读查询。subscription.health 综合检查订阅、机场缓存和软路由同步，subscription.quota 查询各机场余量和到期时间，subscription.verify 验证下载，policy.compile 编译单组，policy.batch.compile 编译多组。按 workflow_id 查任务，空参数列任务与草稿。详情按 more。'],
   diagnose:[operation,'只读诊断。network 按 input.subscription_name 查询已有采集，不启动探测。同名按 workflow_id 和编号继续。'],
   plan:[{...operation,input:z.union([z.string(),z.record(z.string(),z.unknown())]).optional()
-    .describe('一句话向导用字符串。兼容对象 {request}、{session_id,choice}、{session_id,answer} 和 action=change_target。高级模式按 intent 填对象。')},
+    .describe('一句话向导用字符串。兼容对象 {request}、{session_id,choice}、{session_id,answer} 和 action=change_target。高级模式按 intent 填对象，保留 next 中的 preview_only。')},
     '简易向导首选 {"input":"用户原话"}。逐轮只传一句话、编号或回答，保留条件，不传链接或凭证。支持继续、返回上一步、选错了、取消、恢复草稿。只查或预览，不能执行。'],
   recover:[operation,'预览恢复。undo 用回执，subscription.rollback 用版本，server.restore 用快照。'],
   execute:[{workflow_id:key,confirm:z.literal(true)},'按原预览执行。standard 可直接调用，high 将请求交互确认。服务维护提交到后台，running 时按 next 查询原任务。超时用 status 查原编号，禁止重发。']
@@ -327,6 +329,8 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     return plan
   }
   async function dispatch(tool,args,signal,notify,resume,meta){
+    if(meta?.readOnly&&['plan','recover','execute'].includes(tool))
+      return block('read_only','当前请求仅允许查询。需要变更时请明确说明操作。')
     const targets=context(meta?.thread)
     const call=async (command,requestSignal=signal)=>{
       const result=await run(command.split(' '),{},requestSignal)
@@ -548,6 +552,12 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         return block('expired','预览已失效或实例已变化，请重新预览。')
       }
       if(tool==='status')return pendingView(plan)
+      // Recheck the original typed scope, including sequence exclusions and
+      // effects resolved by the server. Nothing is supplied by execute.
+      const withinScope=()=>!plan.public.preview_only&&plan.public.intent===plan.intent&&
+        plan.guardDigest===digest([plan.data,plan.public.risk,plan.continuation])&&
+        !conflict(plan.intent,plan.limits)&&!conflict(plan.data.action??plan.intent,plan.limits,plan.data.preview)
+      if(!withinScope())return block('constraint_conflict','计划与原请求范围不一致，未执行。')
       if(active.has(id))return running({workflow_id:id,intent:plan.intent})
       active.add(id)
       try{
@@ -571,6 +581,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
         const current=await manager('discover',{environment:true,local_only:true},signal)
         if(current.status!=='done'||current.data.restart_required||plan.expires<=clock()||signal?.aborted||
           digestAuth(await call('auth status'))!==origin)return block('expired','授权、实例或插件已变化，请重新预览。')
+        if(!withinScope())return block('constraint_conflict','确认期间操作范围变化，未执行。')
         if(plan.anchor&&!store.advance(plan.anchor,id))
           return block('transition_used','此步骤已提交，请查询原任务。')
         const row={workflow_id:id,intent:plan.intent,origin,at:clock(),status:'running',receipt:plan.receipt,report:plan.report.manifest,ledger:plan.ledger}
@@ -805,7 +816,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
           next:poll(row.workflow_id)}
       },
       readRouter:async(name,data)=>{
-        if(name==='diagnose'&&(data.check_service||data.trace_service)&&!data.connection_id&&!data.ssh&&!data.router_id){
+        if(name==='diagnose'&&(data.check_service||data.trace_service||data.verify_subscription)&&!data.connection_id&&!data.ssh&&!data.router_id){
           const index=normalized(await router('discover',{local_only:true},signal,notify))
           if(index.status!=='succeeded')return index
           if(index.data.service!==auth.url)return block('context_changed','本机关联不属于当前服务。')
@@ -881,6 +892,12 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       if(result.field && tool==='diagnose')result.next=next('diagnose',{intent,input})
       if(result.field&&(tool!=='diagnose'||intent==='policy.compile'||intent==='policy.batch.compile'))return question(result)
       if(intent==='workflow.run'&&result.status==='succeeded'){
+        if(meta?.previewOnly){
+          delete result.next
+          result.preview_only=true
+          result.message+=' 仅预览，不继续后续变更。'
+          return result
+        }
         const child=input.anchor&&nonce()
         if(child&&!store.advance(input.anchor,child))
           return block('transition_used','此步骤已处理，请查询原任务。')
@@ -946,11 +963,13 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     const target={id:result.data.preview?.id??input.id,router_id:result.data.resolved?.router_id??input.router_id,
       connection_id:result.data.resolved?.connection_id??input.connection_id}
     const plan={...result,persistent,scope,origin,intent,terminal,prompt,binding,expires,public:view,report,kind,target,anchor:input.anchor}
+    plan.limits=structuredClone({id:target.id,forbid:input.forbid,steps:input.steps})
+    plan.guardDigest=digest([plan.data,risk,plan.continuation])
     if(resume&&!resume.reuse)return plan
     if(persistent&&!resume)store.savePlan(workflow_id,{origin,intent,input,expires,terminal,binding})
     const draftInput=intent==='workflow.run'&&result.data.action==='source.detach'?
       {...input,source_id:result.data.preview.source_id}:input
-    if(!persistent&&rememberDraft(store,workflow_id,origin,intent,draftInput,'preview',item,result.questionGuard??questionGuard,
+    if(!persistent&&!meta?.askFirst&&rememberDraft(store,workflow_id,origin,intent,draftInput,'preview',item,result.questionGuard??questionGuard,
       undefined,undefined,editing?.state)){
       plan.draft=true
       view.resumable=true
@@ -962,6 +981,14 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     const parsed=schemas[tool].safeParse(args)
     const pendingQuestion=questions.get(args?.workflow_id)
     if(pendingQuestion?.review)meta={...meta,...pendingQuestion.review}
+    if(parsed.success&&tool==='discover'&&parsed.data.request&&!meta?.short&&previewRequest(maskLabels(parsed.data.request).text))
+      meta={...meta,previewOnly:true}
+    // A one-way constraint on a typed step, stripped before manager validation.
+    if(parsed.success&&['plan','recover'].includes(tool)&&(parsed.data.intent||parsed.data.workflow_id)&&
+      parsed.data.input?.preview_only===true){
+      meta={...meta,previewOnly:true}
+      delete parsed.data.input.preview_only
+    }
     let result
     try{
       if(parsed.success&&tool==='plan'&&parsed.data.input!==undefined&&!parsed.data.intent&&!parsed.data.workflow_id){
@@ -971,8 +998,20 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
     }catch(error){result=errorResult(error)}
     const name=parsed.success&&catalog.has(parsed.data.intent)?parsed.data.intent:undefined
     if(tool!=='discover')result=await assessFailure(result,{manager,tool,signal})
-    if(questions.has(result.workflow_id)&&(meta?.previewOnly||meta?.askFirst))
-      questions.get(result.workflow_id).review={previewOnly:meta.previewOnly,askFirst:meta.askFirst}
+    if(meta?.previewOnly&&!meta.short&&['viawisp_plan','viawisp_recover'].includes(result.next?.tool)&&
+      result.next.arguments.intent)
+      result.next.arguments.input={...result.next.arguments.input,preview_only:true}
+    if(questions.has(result.workflow_id)&&(meta?.previewOnly||meta?.askFirst)){
+      const question=questions.get(result.workflow_id)
+      question.review={previewOnly:meta.previewOnly,askFirst:meta.askFirst}
+      // The portable draft schema does not encode review-only authority.
+      if(question.draft){
+        store.takeDraft(result.workflow_id)
+        question.draft=false
+        delete result.resumable
+        if(result.data?.draft)result.data.draft='session_only'
+      }
+    }
     const state=result.preview_only?{state:'review',terminal:true}:transition(result)
     const response=withCorrection(presentProgress({protocol:2,...result,transition:state,summary:summarize(result,tool,name),
       ...(result.workflow_id&&{execution_state:executionState(result)})}))

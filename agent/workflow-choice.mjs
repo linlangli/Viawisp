@@ -3,7 +3,7 @@
 import {subscriptionChoices} from './workflow-business.mjs'
 import {correction} from './workflow-correction.mjs'
 
-const adjustable=new Set(['subscription.edit','subscription.refresh','subscription.verify',
+const adjustable=new Set(['subscription.health','subscription.edit','subscription.refresh','subscription.verify',
   'workflow.run','policy.batch','policy.batch.compile','policy.wizard','policy.compile',
   'source.add','source.detach','network'])
 

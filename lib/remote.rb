@@ -673,6 +673,12 @@ class PilotRemote < PilotMenu
       missing = sources.size - online - cached
       status << " · 不可用 #{missing} 个" if missing.positive?
       lines << status
+      if cached.positive? && passed.is_a?(Integer) && passed.positive? &&
+         sources.all? { |s| %w[online cache missing].include?(s['state']) && s['passed'].is_a?(Integer) && s['passed'] >= 0 } &&
+         sources.sum { |s| s['passed'] } == passed
+        contribution = sources.select { |s| s['state'] == 'cache' }.sum { |s| s['passed'] }
+        lines << "缓存贡献  #{contribution}/#{passed} 个可用节点 · #{(100.0 * contribution / passed).round(1)}%"
+      end
       keys = %w[duplicates excluded tested unreachable filtered]
       if sources.all? { |s| keys.all? { |k| s[k].is_a?(Integer) && s[k] >= 0 } }
         dupes, excluded, tested, unreachable, filtered = keys.map { |key| sources.sum { |s| s[key] } }
@@ -1041,6 +1047,7 @@ class PilotRemote < PilotMenu
              when ['subscription', 'measurements'] then local_measurements(identifier(id))
              when ['profile', 'preview'] then v2('POST', "profiles/#{identifier(id)}/preview")
              when ['subscription', 'list'] then entries
+             when ['subscription', 'health'] then v2('GET', "subscriptions/#{identifier(id)}/health")
              when ['subscription', 'verify']
                origin = publishing_origin(access_settings.fetch('url'))
                raise '服务目标已变化' unless origin.to_s == data.fetch('origin')

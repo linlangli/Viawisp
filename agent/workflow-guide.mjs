@@ -5,7 +5,7 @@ import {impact} from './management.mjs'
 import {autoName,checkCoverage,compileRequest,enforceGuidance,groupRequest,restrictions,tasksInOrder} from './workflow-language.mjs'
 import {normalizeRequest,regionRequest} from './workflow-phrases.mjs'
 import {stepName} from './workflow-rules.mjs'
-import {declined,inquiry,progressQuestion,querySubject,scheduleQuestion} from './workflow-intake.mjs'
+import {declined,healthQuestion,healthSubject,inquiry,progressQuestion,querySubject,scheduleQuestion} from './workflow-intake.mjs'
 
 const labels={
   'interaction.check':'检查确认弹窗','subscription.schedule':'查询订阅刷新周期','workflow.resume':'恢复向导草稿',
@@ -19,7 +19,7 @@ const labels={
   'server.pair':'配对主机','server.site':'配置站点','auth.migrate':'迁移本机凭证',
   'router.upgrade':'升级软路由采集器','router.setup':'接入软路由','router.discover':'检查设备登记与本机关联',
   'router.status':'查看软路由状态','router.collection':'调整软路由采集设置','router.diagnose':'诊断软路由',
-  'subscription.quota':'查看机场套餐',
+  'subscription.health':'检查订阅健康','subscription.quota':'查看机场套餐',
   'subscription.setup':'引导创建订阅','subscription.verify':'验证订阅下载','subscription.refresh':'刷新订阅',
   'subscription.create':'发布新订阅','subscription.edit':'修改订阅','subscription.rollback':'回退订阅',
   subscription:'查看订阅',source:'查看机场来源','source.import':'导入机场','source.add':'追加机场',
@@ -52,9 +52,8 @@ const rules=[
 const serverWords=/服务端|服务器|云端|服务|部署|实例|主机|快照/
 const routerWords=/软路由|路由器|采集器|openclash|纯观察|被动观察|业务活动/
 const negative=/不能|不允许|不许|不得|不要|不需要|暂不|不用|无需|禁止|先不|^不(?:保存|写入|执行|提交|落盘)|保持不变|(?:别|不)(?:再)?(?:暂停|恢复|启用|停用|部署)|^保留(?:其他|其它)(?:订阅|分组|来源|机场)$|(?:别|不)(?:碰|影响|调整|操作|动|升级|更新|改|执行|清理|移除|去掉|解绑|删除|刷新|重发|重新发布|验证|配置)/
-const readOnly=/只读|仅查|只查|只是?看|仅看|光看|只想知道|不做(?:任何)?修改|只(?:做)?检查|仅检查|(?:不|别)(?:要)?(?:动|改|修改)配置|仅查看|只查看|(?:^|[，,。\s])(?:不修改|不改动|不执行任何操作|禁止写入)(?=$|[，,。\s])/
 const changeQuestion=/是否|有没有|需要吗|要不要|能不能|检查|看看|查一下|[吗？?]/
-const targetIntents=new Set(['subscription.quota','workflow.run','policy.wizard','subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
+const targetIntents=new Set(['subscription.health','subscription.quota','workflow.run','policy.wizard','subscription.verify','subscription.refresh','subscription.edit','source.add','source.detach',
   'subscription.rollback','profile.patch','monitor.patch','monitor','network','history','policy.batch','policy.batch.compile','policy.compile','policy.apply','subscription'])
 
 export function recommend(request,env,lookup,repair){
@@ -67,7 +66,7 @@ export function recommend(request,env,lookup,repair){
   }
   const masked=maskLabels(request)
   request=masked.text
-  const readonly=inquiry(request)||readOnly.test(request)||/(?:只|仅)(?:做|进行)?(?:离线)?编译|不(?:要)?(?:保存|写入|落盘)/.test(request)||
+  const readonly=inquiry(request)||/(?:只|仅)(?:做|进行)?(?:离线)?编译|不(?:要)?(?:保存|写入|落盘)/.test(request)||
     /订阅.*(?:要不要|是否需要|需不需要|是不是要|有必要吗)(?:更新|刷新)/.test(request)
   const add=(intent,input={})=>{
     const tool=intent==='network'?'diagnose':lookup(intent)
@@ -104,6 +103,7 @@ export function recommend(request,env,lookup,repair){
   const prior=progressQuestion(joined)||/(?:上次|上回|刚才|之前|最近).*(?:升级|任务|完成|结果|进度|执行)/.test(joined)
   const linkCheck=hasRouter&&/连通|连不|连上|连接|访问|可达|https|离线|上报失败/.test(joined)&&
     /服务|云端|https/.test(joined)&&!/升级|部署/.test(joined)
+  const deviceCheck=/^(?:请|帮我|只读)*(?:核对|验证|检查|诊断)(?:一下)?(?:这台|本机已关联的)?(?:软路由|路由器|openclash)的?订阅(?:下载|文件)(?:(?:和|与|及)(?:加载|运行)(?:状态|节点)?)?[?？]?$/.test(joined)
   const compile=/编译/.test(selected)
   const batch=/(?:多个|多组|批量|一批|几个|[两二三四五六七八九十0-9]+个).{0,16}(?:分组|策略组)|多(?:分组|策略组)|(?:分组|策略组).{0,8}批量/.test(selected)&&
     /编译|批量|向导|编辑|修改|配置|调整|设置|新增|添加|新建|创建/.test(selected)
@@ -123,7 +123,10 @@ export function recommend(request,env,lookup,repair){
   const uncovered=!prior&&!readonly&&checkCoverage(joined,task,excluded)
   if(uncovered)return {...uncovered,candidates:[]}
   const quotaEdit=/^(?:请|帮我|给|为)*(?:(「[^」]+」)(?:订阅)?的?)?((?:把)?套餐信息放到节点名称(?:前面|后面)|开启套餐显示|关闭套餐显示|关闭节点上的套餐余额显示|只显示剩余流量|只显示剩余天数|到期前\s*\d+\s*天提醒|剩余流量低于\s*\d+%提醒)$/.exec(selected)
-  if(quotaEdit&&!readonly){
+  if(readonly&&healthQuestion(request)){
+    // Keep explicit names intact, including unknown and ambiguous targets.
+    add('subscription.health',resolve(healthSubject(selected)))
+  }else if(quotaEdit&&!readonly){
     const [,subject,option]=quotaEdit
     const n=Number(option.match(/\d+/)?.[0])
     const quota_label=option.includes('放到')?{position:option.endsWith('前面')?'prefix':'suffix'}:
@@ -169,6 +172,8 @@ export function recommend(request,env,lookup,repair){
     else add('subscription.edit',target&&{...target,values:{paused:/暂停/.test(selected)}})
   }else if(rename&&env.subscriptions?.some(item=>item.name===(masked.labels.get(rename[1])??rename[1]))){
     add('subscription.edit',resolve(selected))
+  }else if(deviceCheck){
+    add('router.diagnose',{verify_subscription:true})
   }else if(linkCheck){
     add('router.diagnose',{check_service:true})
   }else for(const phrase of positive){
@@ -223,7 +228,7 @@ export function recommend(request,env,lookup,repair){
   // server.setup already checks and reuses the current service.
   if(picks.has('server.setup')&&/已有服务就复用|有就复用|优先复用已有服务|继续使用现有实例|复用现有实例/.test(selected))
     picks.delete('server.connect')
-  const incomplete=!prior&&checkActions(selected,[...picks.values()])
+  const incomplete=!prior&&!picks.has('subscription.health')&&checkActions(selected,[...picks.values()])
   if(incomplete)return {...incomplete,candidates:[]}
   if(!picks.size)return result('请说明目标和操作，或用空参数查看全部意图。')
   if(forbid.length){
@@ -285,6 +290,9 @@ export function summarize(result,tool,intent){
     if(tool==='discover'&&data.intent){
       outcome='已获取参数格式'
       step='按所列格式查询或预览，不自动执行。'
+    }else if(action==='subscription.health'){
+      outcome=result.message
+      step=data.actions?.[0]??'无需后续操作。'
     }else if(action==='versions'){
       if(data.scope==='server')outcome=({matched:'服务端与当前插件构建一致',different:'服务端与当前插件构建不同，版本先后待核实'})[data.server?.state]??'无法确认服务端构建'
       else outcome=data.collectors?'已核对 '+(data.totals?.collectors??data.collectors.length)+' 台采集器的版本信息':'采集器版本信息不完整'

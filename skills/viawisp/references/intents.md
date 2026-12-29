@@ -30,7 +30,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 
 ## viawisp_status
 
-只读查询。subscription.quota 查询各机场余量和到期时间，subscription.verify 验证下载，policy.compile 编译单组，policy.batch.compile 编译多组。按 workflow_id 查任务，空参数列任务与草稿。详情按 more。
+只读查询。subscription.health 综合检查订阅、机场缓存和软路由同步，subscription.quota 查询各机场余量和到期时间，subscription.verify 验证下载，policy.compile 编译单组，policy.batch.compile 编译多组。按 workflow_id 查任务，空参数列任务与草稿。详情按 more。
 
 参数 `intent? string, input? object, workflow_id? string`
 
@@ -55,6 +55,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, context_id? string` |
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string, context_id? string` |
+| `subscription.health` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.quota` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.schedule` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.verify` | `id? string, subscription_name? string, context_id? string` |
@@ -88,6 +89,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `server` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, context_id? string` |
 | `source` | `id? string` |
 | `subscription` | `id? string, subscription_name? string, context_id? string` |
+| `subscription.health` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.quota` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.schedule` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.verify` | `id? string, subscription_name? string, context_id? string` |

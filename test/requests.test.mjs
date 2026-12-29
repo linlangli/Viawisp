@@ -269,3 +269,54 @@ test('literal multi-group benchmark prompts and an attached scope restriction pr
     assert.equal(Boolean(audit.preview),key!=='batch_compile')
   }
 })
+
+test('health inquiries never expose a write path with or without terminal punctuation',async t=>{
+  const {run,ask,guide,audit}=fixture(t,'verify',{interval_hours:6})
+  for(const phrase of ['检查「日常」订阅刷新是否正常','查看「日常」订阅的定时刷新是否正常',
+    '看一下「日常」订阅刷新情况','检查一下当前订阅是否正常','帮我看下订阅健康状态',
+    '查看日常订阅机场的缓存状态','查看日常订阅有几个节点使用缓存','看看软路由和服务器的订阅同步了吗',
+    '帮我查一下日常订阅什么时候刷新','最近订阅刷新情况怎么样','上次刷新订阅是否成功',
+    '查询订阅同步状态','检查日常的机场有没有问题',
+    '「日常」这次哪些机场用的是缓存，缓存多久了','软路由在线，为什么还是旧订阅',
+    '为什么「日常」订阅更新后没有同步到软路由','「日常」机场拉取失败，哪些节点还能用']){
+    for(const suffix of ['','？','?','。']){
+      const request=phrase+suffix
+      const g=await guide(request)
+      assert.equal(g.next?.arguments?.intent,'subscription.health',request)
+      assert.equal(g.next.tool,'viawisp_status')
+      const r=suffix==='?'?await ask(request):await run('plan',{input:request})
+      assert.equal(r.status,'succeeded',request+' '+r.message)
+      assert.equal(r.intent,'subscription.health')
+      assert.equal(r.data.read_only,true)
+      assert.equal(r.next,undefined)
+      assert.equal(r.workflow_id,undefined)
+    }
+  }
+  assert.equal(audit.preview,undefined)
+})
+
+test('request scope distinguishes questions, previews and explicit actions',async t=>{
+  for(const input of ['是否能刷新「日常」订阅','请问刷新「日常」风险大不大','检查「日常」机场是否需要解绑',
+    '上次刷新「日常」订阅正常不正常','分析「日常」订阅刷新失败原因','如何刷新「日常」订阅',
+    '「日常」订阅刷新','检查一下「日常」订阅定时刷新','帮我看看「日常」订阅上次刷新成功了没有']){
+    const {run,audit}=fixture(t,'verify')
+    const r=await run('plan',{input})
+    assert.notEqual(r.next?.tool,'viawisp_execute',input)
+    assert.equal(audit.preview,undefined,input)
+  }
+  for(const input of ['预览刷新「日常」订阅','只预览刷新「日常」订阅','刷新「日常」订阅，先看预览']){
+    const {run,guide}=fixture(t,'verify')
+    const guided=await guide(input)
+    assert.equal(guided.next.arguments.input.preview_only,true,input)
+    const review=await run('plan',guided.next.arguments)
+    assert.equal(review.preview_only,true)
+    assert.equal(review.next,undefined)
+    const p=await run('plan',{input})
+    assert.equal(p.preview_only,true,input)
+    assert.equal(p.next,undefined)
+    assert.equal((await run('execute',{workflow_id:p.workflow_id,confirm:true})).status,'blocked')
+  }
+  const {run}=fixture(t,'verify')
+  const p=await run('plan',{input:'请立即刷新「日常」订阅'})
+  assert.equal(p.transition.state,'ready_to_execute')
+})

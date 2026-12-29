@@ -175,8 +175,11 @@ class NativeUpdateTest < Minitest::Test
     ENV['PATH'] = @dir + ':' + prior
     result = @router.perform('verify_download', @expected, nil, nil)
     assert_equal Digest::SHA256.hexdigest('config'), result['download_digest']
+    assert_equal Time.now.utc_offset, result['utc_offset']
     refute_includes result.to_s, @url
     assert_nil @router.requested
+    File.write(bin, "#!/bin/sh\nread -r line\nexit 1\n")
+    assert_equal({'reason'=>'download_failed'}, @router.perform('verify_download', @expected, nil, nil))
     @data['viawisp_sync.address'] = @url + 'other'
     assert_equal 'different', @router.perform('verify_download', @expected, nil, nil)['reason']
   ensure

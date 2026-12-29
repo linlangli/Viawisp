@@ -549,8 +549,9 @@ class OpenClashSync
     if action == 'verify_download'
       return {'reason'=>'unverified'} unless state['record']=='matching'
       value = download_digest
-      return {'reason'=>'unverified'} unless value
-      return state.merge('download_digest'=>value,'same_sections'=>compare_source)
+      return {'reason'=>'changed'} unless matches?(@key)
+      return {'reason'=>'download_failed'} unless value
+      return state.merge('download_digest'=>value,'same_sections'=>compare_source,'utc_offset'=>Time.now.utc_offset)
     end
     return {'reason' => 'changed'} unless state['stamp'] == stamp && backup.match?(/\A[a-f0-9]{24}\z/)
     if %w[align align_timer].include?(action) && @meta && @meta['backup']==backup && @address.match?(/\A[a-f0-9]{64}\z/)

@@ -55,6 +55,55 @@ function fixture(t) {
   return env
 }
 
+test('read-only subscription diagnosis separates test download, file version, timer and runtime',async t=>{
+  const env=fixture(t)
+  const plan=await env.flow('plan',{ssh})
+  const {connection_id}=await env.flow('save',{...plan.next.arguments,confirm:true})
+  const now=Math.floor(Date.now()/1000)
+  const updated_at=new Date((now-7200)*1000).toISOString()
+  let live=report,publication=fingerprint,checked={download_digest:fingerprint}
+  const task=taskManager({home:env.home,inspect:async()=>live,
+    request:async goal=>{
+      assert.equal(goal,'policy_plan')
+      return {status:'absent',service:auth.url,subscription_id:subscription.id}
+    },
+    exchange:async (_ssh,[action])=>{assert.equal(action,'verify_download');return checked},
+    run:async (cmd,{data})=>{
+      const key=cmd.join(' ')
+      const responses={'auth status':auth,doctor:{api:2,router_history:1},'subscription list':[{...subscription,updated_at}],
+        'subscription probe':{digest:publication,nodes:['private-node']},
+        'subscription router':{matched:true,digest:fingerprint,count:1,version:2},
+        'subscription url first':{url:auth.url+'/subscriptions/'+'X'.repeat(43)+'.yaml'}}
+      assert.ok(Object.hasOwn(responses,key),key)
+      if(key==='subscription router')assert.equal(data.action,'match')
+      return {structuredContent:{result:responses[key]}}
+    }})
+  const read=async state=>{
+    const r=await task('diagnose',{connection_id,verify_subscription:true})
+    assert.doesNotMatch(JSON.stringify(r),/private-node|\.yaml|download_digest|source_digest/)
+    assert.equal(r.data?.sync?.state,state,JSON.stringify(r))
+    return r
+  }
+  assert.equal((await read('current')).data.matches_source,true)
+  for(const reason of ['download_failed','transformed']){
+    checked={reason}
+    assert.equal((await read(reason)).status,'blocked')
+  }
+  live={...report,runtime_modified:950,runtime:{...report.runtime,aligned_nodes:0}}
+  await read('not_loaded')
+  live.runtime_modified=1050
+  await read('runtime_mismatch')
+  live=report
+  publication='b'.repeat(64)
+  checked={download_digest:publication,enabled:true,scoped:true,minute:45,minutes:60,utc_offset:0,
+    timer:{service_enabled:true,service_running:true,running:1,owner:true,tab_dir:true,pending:false,clock:now,since:now-10000}}
+  const overdue=await read('overdue')
+  assert.equal(overdue.data.matches_source,false)
+  assert.ok(overdue.data.sync.next_refresh_at>now)
+  checked.timer.pending=true
+  assert.equal((await read('unknown')).data.sync.next_refresh_at,null)
+})
+
 test('live selections follow hidden groups to source positions and stop on cycles or broken snapshots', () => {
   const result = JSON.parse(execFileSync('ruby', ['-rjson', '-r./agent/openclash', '-e', `
     nodes = %w[private-A private-B].map { |n| {'type'=>'http','name'=>n,'server'=>'private.test','port'=>80} }

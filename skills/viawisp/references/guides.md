@@ -1,6 +1,6 @@
 # 本机工作流分项说明
 
-通过 viawisp_discover 指定 intent 为 help 查看目录，按需查询单个 help.* 主题。以下仅用于本机协议 2。
+以下用于 Viawisp 默认本机向导。返回字段 `protocol=2` 是 Viawisp 的工作流版本号。用 `viawisp_discover({"intent":"help"})` 查目录，按需查询单个 `help.*` 主题。
 
 ## 向导与纠错
 
@@ -37,18 +37,27 @@
 
 ## 订阅与机场
 
-1. 高级模式先用 `viawisp_discover({"request":"验证订阅下载"})` 传简短目标，保留用户排除项，去掉链接、凭证和私密编号。按 candidates 和原话核对范围。唯一匹配按 next 查询或预览。needs_target 时先确认目标。推荐不会授权操作。无匹配或需要完整环境时用 `viawisp_discover({})`。只查格式时传 `{"intent":"server.upgrade"}`。按需查[自动生成的参数表](intents.md)和[示例](management.md#意图工作流)。指定名称或 ID 必须原样传入。未指定时可省略唯一目标，有歧义请用户选择。
+只问刷新周期用 `viawisp_status({"intent":"subscription.schedule","input":{"subscription_name":"日常"}})`，按实际名称替换。interval_hours 为 0 表示未开启定时刷新。
+
+询问订阅健康、定时刷新是否正常、缓存或版本同步，用 viawisp_status 的 subscription.health。按名称或 ID 定位。先看 download.state、publication、schedule，再看 sources、routers、findings 和 actions。区分已发布内容与最近尝试，级别 unknown 时说明缺少哪些证据。仅预览保留 next 中的 preview_only，收到终态 preview_only=true 就停下。只有用户明确要求变更时才发起新的操作。
+
+只需推荐入口或不确定用哪个意图时，可用 `viawisp_discover({"request":"验证订阅下载"})`。保留条件和排除项，去掉链接、凭证和私密编号。按 candidates 和原话核对范围。唯一匹配按 next 查询或预览。needs_target 时先确认目标。推荐不会授权操作。无匹配或需要完整环境时用 `viawisp_discover({})`。只查格式时传 `{"intent":"server.upgrade"}`。按需查[参数表](intents.md)和[示例](management.md#意图工作流)。指定名称或 ID 必须原样传入。未指定时可省略唯一目标，有歧义请用户选择。
 
 名称含标点或动词时用「」标明。收到 target_required 时，有 choices 就由用户明确选择当前页编号，再按原 next 补 choice。没有 choices 时用只读 subscription 查清单，带准确名称、条件和限制重新提问。即使只剩一个目标或刚查询过其他目标也不能替代。一次出现多个不同名称时请用户核对操作范围。
 
-接入并创建订阅用 subscription.setup。已有来源用 source.add 追加，source.detach 解绑。新增机场先传简称并省略 handle，无桌面时才接受本人通过 `viawisp import-source` 取得的一次性编号，不能传原始链接。订阅改名或暂停用 subscription.edit。订阅验证用 subscription.verify，刷新用 subscription.refresh。管理连接与订阅下载链接用途不同。
+接入并创建订阅用 subscription.setup。订阅改名或暂停用 subscription.edit，验证下载用 subscription.verify，刷新用 subscription.refresh。管理连接与订阅下载链接用途不同。
+
+向已有订阅追加新机场或已有来源均用 source.add，不能拆成导入和修改策略。新机场先传简称，省略 handle，让用户在私密窗口输入原始链接。无桌面时才接受本人通过 `viawisp import-source` 取得的一次性编号。不要把链接或编号写进自然语言请求。预检、激活和下载结果见 help.recovery。解绑用 source.detach，须通过服务端预检。
+
+例如用户已明确目标和新机场简称时，高级模式用 `viawisp_plan({"intent":"workflow.run","input":{"subscription_name":"日常","steps":["source.add"],"addition":"new","source_name":"副线路"}})`。私密窗口由向导调用。直接调用 `intent=source.add` 时，已有来源用 values.source_id，新来源须按参数表提供完整的 values，不能只传简称。两种方式选其一。
 
 ## 条件与连续任务
 
 - 将原话中的“才”“如果”“成功后”“不要”等条件和限制一起交给向导或 discover，核对 next 是否完整保留。按 transition.allowed_tool 及 next 原样继续。terminal=true 时停止当前流程。遇到 constraint_conflict、unsupported_condition、incomplete_request 或条件缺失先澄清，禁止拆成无条件任务或移除 forbid 重试。
-- “下载不行再重新发一下”和“失败才刷新”仅在确认链接失效或内容无效时预览刷新，超时和结果未知时停止。不要把条件分支改写成普通步骤。详见[条件、约束与状态](management.md#条件约束与状态)。
+- “下载失败才刷新”的 failure 包含链接失效和配置内容无效。用户仅允许其中一种时，先只读验证。若结果无法区分原因，停下澄清，不得扩大条件。超时和结果未知时停止。详见[条件、约束与状态](management.md#条件约束与状态)。
 - 用户说“刚才那条”或“这台”时，按 discover 的 next 复用 context_id。目标冲突、过期或切换实例时重新查询核对。云端登记与本机关联分开使用，禁止互换。
-- 多步请求优先用 workflow.run，先核对 steps 和订阅，逐步按 next 继续。逐步核对风险。清理仅解绑符合条件的唯一候选或用户指定的候选，拉取失败可能是临时故障。合并刷新后不要再次发布。失败或未核实即停。
+- 多步请求用 workflow.run，核对订阅和 steps 后逐步按 next 继续，每步核对风险。按需组合 source.add、source.cleanup、subscription.autoname、subscription.verify。自动命名按机场绑定顺序用短横线连接。合并刷新后不要再次发布。失败或未核实即停。
+- 清理候选须在连续两次发布中均拉取失败、无可用缓存且候选节点为零，并有其他在线来源。只解绑唯一合格或用户选定的候选，仍需服务端预检。健康诊断的异常标签不授权解绑。
 - 分组配置用 policy.wizard，按 field 和 choices 逐项确认，新增组显式传 create=true。只读检查仍用 policy.compile。详见[连续操作示例](management.md#连续操作与分组向导)。
 - 按 diff.changes、impact 说明预期变化，用 diff.phase 和 verification 核实完成情况。恢复建议见 diff.recovery，需要单独预览授权。缺少记录时说明未知。
 
@@ -56,9 +65,13 @@
 
 单独部署用 server.setup 优先复用，server.connect 接入。server.upgrade 只升级服务端。软路由另行授权。变更用 viawisp_plan，恢复用 viawisp_recover。只查版本用 versions。不要从指纹差异推断版本新旧。
 
+签发证书前向用户说明并确认订户协议。测试弹窗仅在用户要求时用 `viawisp_status({"intent":"interaction.check","input":{"test":true}})`，不会批准任何变更。discover 的 data.interaction 只说明客户端声明和本机窗口工具可用性，不能保证弹窗可见。approval_unavailable 时保留 workflow_id，交互恢复后先查原计划。
+
 needs_input 或 needs_selection 按字段提问，将答案填入 next.arguments.input。needs_confirmation 表示计划已生成。用户只要求预览或要求等确认时，在预览处停止。用户明确要求执行、目标唯一且所有限制均满足时，risk=standard 且 transition.state=ready_to_execute 按原 next 直接执行，不重复询问。risk=high 先说明目标、差异、可能中断、备份及数据损失，再按 next 调用 execute 请求本人通过客户端或系统弹窗确认。拒绝、取消或无法显示时停止，不要求用户执行批准命令。
 
 ## 采集与软路由
+
+subscription.health 和 network 的 sync 只依据云端记录。需要核对实际加载时，在可访问已关联设备的电脑通过 viawisp_diagnose 的 router.diagnose 传 connection_id 和 verify_subscription=true。测试下载不刷新文件。读 data.sync，分开说明版本匹配、定时等待或逾期、下载失败、转换覆写、未加载和运行节点不一致。没有可靠计划时不推算刷新时间，不能拿心跳或采样周期替代。禁止自动修复。
 
 查询用 viawisp_status。只查更新用 versions，查上次任务用 workflow.latest，再按原编号查结果。故障用 viawisp_diagnose 的 network，分开报告 diagnosis 中的证据、待核实原因和建议。缺测不等于失败。服务器测量不能代表家庭延迟，网络连通不能证明播放画质。管理电脑无需常驻，不擅自开启测速、监控或切换。
 
@@ -82,7 +95,7 @@ needs_input 或 needs_selection 按字段提问，将答案填入 next.arguments
 
 - 构建失败先核对原 workflow_id，或用 status 的 receipt、job 查原编号。定时任务可按准确名称用 subscription 查询 data.subscription.last_build_failure。仅在该绑定最近一次刷新失败时返回此字段。读取成功不代表发布成功。diagnostic 的 stage、code、message 和 advice 描述失败环节与排查建议。source_index 从 1 起算，表示构建时的来源顺序，不能按当前顺序直接删除或替换。缺少阶段信息时保留未知。
 - 给现有订阅追加机场使用 source.add。检查预览的 preflight=true，向用户说明新机场会先加密入库，失败时保留库记录。旧服务缺少预检时单独预览升级，不能拆分写入。计划涵盖预检、原策略检测、激活、发布和只读验收。
-- pending 代表仍在验证。not_activated 表示这次没有切换绑定，核对 diagnostic 和 source_report 后可以重新预览后选择库中已有来源，不重复导入，也不用刷新旧配置来激活它。发布失败不自动解绑或回滚。
+- 查看 data.admission。pending 时只查原任务。not_activated 表示没有切换绑定，核对 diagnostic 和 source_report 后可从机场库选择已有来源重新预览。不要重复导入或刷新旧配置来激活它。发布失败不自动解绑或回滚。
 - published 且 download_verified=true 才表示已核对机场贡献、发布版本及下载内容。按 source.passed 和 download.nodes 分别说明贡献和下载节点数，提醒用户刷新客户端。refreshed_after_admission=true 说明当前版本由同配置的后续任务发布。已发布但下载待核实时只查原 workflow_id，不能用旧链接可下载代替验收。
 - 老回执没有预检字段。只读核对 profile、subscription 的 summary.sources 和原链接，不假定已绑定或已生效。
 - 发布成功时，核对回执的 isolated 和 passed，再查 subscription 的 summary.sources。isolated 指本轮由内核确认配置无效并跳过的数量，不计为测速失败。来源的 candidates 是去重前数量，passed 是实际通过数量。旧版本没有分来源统计时保留未知。隔离不解绑机场，下次刷新会重新校验。

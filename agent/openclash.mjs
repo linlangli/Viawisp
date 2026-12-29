@@ -80,7 +80,7 @@ const summary = z.object({
   router_collector: z.boolean().optional(),
   observation: observation.optional(),
   openclash: version, core: version, memory_kib: count, available_kib: count.nullable(), core_rss_kib: count.nullable(),
-  source_digest: z.string().regex(/^[a-f0-9]{64}$/).nullable(), source_modified: count, store_selected: flag,
+  source_digest: z.string().regex(/^[a-f0-9]{64}$/).nullable(), source_modified: count, runtime_modified: count.optional(), store_selected: flag,
   flags: z.object({
     enable: flag, enable_udp_proxy: flag, disable_udp_quic: flag, ipv6_enable: flag, router_self_proxy: flag,
     enable_custom_clash_rules: flag, auto_update: flag, stream_auto_select: flag
