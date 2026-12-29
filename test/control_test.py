@@ -155,6 +155,37 @@ class Migration(unittest.TestCase):
         self.assertEqual(dict(old, google_access=True), self.call("GET", "/profiles/personal"))
         self.call("POST", "/profiles/validate", dict(self.spec, google_access="true"), 422)
 
+    def test_incremental_domain_patches(self):
+        initial = dict(self.spec, google_access=True, overrides=[
+            dict(kind="DOMAIN", value="keep.example.org", target="DIRECT")],
+            routing={"exact":{"other.example.org":"Final"}},
+            route_templates={"work":{"suffix":{"work.example.org":"Ai"}}})
+        self.call("PUT", "/profiles/personal", initial)
+        host = "accounts.google.com"
+        preview, approval = self.task_plan("profile.patch", self.id, {
+            "routing":{"exact":{host:"Ai"}, "dns":{"+.example.org":"Proxies"}}})
+        self.assertEqual(preview["changed"], ["routing"])
+        self.assertEqual(preview["after"]["routing"]["exact"], {host:"Ai","other.example.org":"Final"})
+        result = self.call("POST", "/tasks/execute", approval)
+        self.run_job(result)
+        current = self.call("GET", "/profiles/personal")
+        self.assertEqual(current["overrides"], initial["overrides"])
+        self.assertTrue(current["google_access"])
+        self.assertIn("work", current["route_templates"])
+        if os.getenv("MIHOMO_CORE"):
+            from worker import validate
+            validate(current, check_groups=True)
+        after, _ = self.task_plan("profile.patch", self.id, {
+            "routing":{"exact":{host:None}}, "route_templates":{"work":None}})
+        self.assertEqual(after["after"]["routing"]["exact"], initial["routing"]["exact"])
+        self.assertNotIn("route_templates", after["after"])
+        self.assertEqual(after["after"]["routing"]["dns"], {"+.example.org":"Proxies"})
+        for invalid in [{"dns":{"foo.example":"DIRECT"}}, {"exact":{"bad.example":"missing"}},
+                        {"suffix":{"https://example.org":"Ai"}}, {"exact":{"*.google.com":"Ai"}}]:
+            self.call("POST", "/profiles/validate", dict(initial, routing=invalid), 422)
+        self.call("POST", "/profiles/validate", dict(initial, route_templates={
+            "one":{"suffix":{"work.org":"Ai"}}, "two":{"suffix":{"work.org":"Final"}}}), 422)
+
     def test_management_shared_profile_and_undo(self):
         other = self.store.create("other", self.original)["id"]
         self.call("PUT", "/subscriptions/"+other+"/binding", {"profile":"personal"})

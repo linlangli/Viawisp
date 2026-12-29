@@ -20,9 +20,13 @@
 
 可让 Agent “列出家庭设备并检查上报是否正常”“查看 YouTube 的网络排名和实播成绩”“预览暂停采集”。远程工具范围和输入见[任务协议](../skills/viawisp/references/tasks.md)。首次安装、升级、订阅源编辑、真实浏览器校准及局域网应急操作仍需完整插件。日常视频排名可只靠家庭网络样本，主动探测须另行开启。PS5 专项下发仍需实战校准。
 
-## Google 登录与 Gmail
+## 域名分流与 DNS
 
-可让 Agent 给指定订阅开启 Google 分流与加密 DNS。默认关闭，开启后登录、邮箱和静态资源优先走主代理组。Google 相关域名经该组使用 Google 和 Cloudflare 的 DNS over HTTPS。YouTube 保留原分组。客户端更新订阅后生效，系统 DNS 设置不变。关闭开关并更新订阅即可恢复。详见[作用范围](../server/README.md#google-分流与加密-dns)。
+已有分组可以直接按名称使用。例如告诉 Agent「把『日常』里的 accounts.google.com 交给 Ai，保留 Gmail、静态资源和 DNS」。核对预览中的订阅、域名和目标组，批准发布后让 Agent 验证下载，再更新客户端订阅。这只匹配登录主机，其他网站使用 Google 登录时访问该主机也会走 Ai。
+
+也可以让 Agent 先创建「办公」组，再把 login.example.org 和 docs.example.org 的所有子域交给它。多个域名可以组织成一个命名模板，之后按名称调整或移除。临时例外用精确域名覆盖，删除例外即可恢复模板。
+
+如需 Google 专项分流，可单独启用登录、邮箱与静态资源预设，或仅启用 Google 和 Cloudflare 加密 DNS。DNS 和网页流量可以使用不同分组。详见[规则顺序与作用范围](../server/README.md#google-分流与加密-dns)。
 
 ## 用服务器应急
 

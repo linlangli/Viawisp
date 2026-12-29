@@ -11,14 +11,42 @@ module PilotProfile
                 'url-test' => '自动测速 · 优先低延迟节点',
                 'select' => '手动选择 · 在 ClashX 中切换节点'}.freeze
 
+  def domain_policy(specs)
+    DomainPolicy.resolve(@policy || {}, rule_target(specs, 'proxy'), specs.map { |g| g.fetch('name') }) do |domain|
+      normalize_proxy_domain(domain)
+    end
+  end
+
   def configured_rules(specs = custom_groups)
     proxy = rule_target(specs, 'proxy')
     youtube = rule_target(specs, 'youtube', proxy)
-    explicit_rules = domain_overrides.sort_by { |r| [r['kind'] == 'DOMAIN-KEYWORD' ? 1 : 0, -r['value'].length] }.map do |r|
-      [r['kind'], r['value'], r['target']].join(',')
-    end
-    explicit_rules = GoogleAccess.rules(proxy) | explicit_rules if @policy && @policy['google_access']
+    user, presets = domain_policy(specs)
+    # DNS alone must not reorder existing private, AI or custom domain rules.
+    custom = specs.flat_map { |g| g.fetch('domains').map { |d| [d, g.fetch('name')] } }
+    custom.sort_by! { |domain, _| -domain.length }
+    custom_rules = custom.map { |domain, group| "DOMAIN-SUFFIX,#{domain},#{group}" }
     domain_rules = proxy_domains.map { |domain| "DOMAIN-SUFFIX,#{domain},#{proxy}" }
+    # Preserve existing explicit bindings when adding a single new host.
+    exact, suffix, keywords = {}, {}, []
+    domain_overrides.each do |rule|
+      key, target = rule.values_at('value', 'target')
+      case rule['kind']
+      when 'DOMAIN' then exact[key.downcase] ||= target
+      when 'DOMAIN-SUFFIX' then suffix[key.downcase] ||= target
+      when 'DOMAIN-KEYWORD' then keywords << "DOMAIN-KEYWORD,#{key},#{target}"
+      end
+    end
+    exact.merge!(user.fetch('exact', {}))
+    suffix.merge!(user.fetch('suffix', {}))
+    # No duplicate or unreachable template rule after an explicit override.
+    %w[exact suffix].each do |kind|
+      presets[kind].delete_if do |domain, _|
+        (kind == 'exact' && exact.key?(domain)) ||
+          suffix.keys.any? { |d| domain == d || domain.end_with?(".#{d}") }
+      end
+    end
+    explicit_rules = DomainPolicy.render('exact' => exact, 'suffix' => suffix) +
+                     DomainPolicy.render(presets) + keywords.sort_by { |s| -s.split(',')[1].length }
     direct_rules = %w[private_ip private_domain google-cn_domain microsoft-update_domain bilibili_domain game_cn cn_domain cn_ip].map do |provider|
       suffix = provider == 'private_ip' ? ',no-resolve' : ''
       "RULE-SET,#{provider},DIRECT#{suffix}"
@@ -26,10 +54,8 @@ module PilotProfile
     overseas = %w[github_domain youtube_domain google_domain microsoft_domain apple_domain tiktok_domain telegram_domain netflix_domain bahamut_domain disney_domain hbomax_domain spotify_domain steam_domain paypal_domain google_ip telegram_ip netflix_ip apple_ip gfw].map do |provider|
       "RULE-SET,#{provider},#{provider == 'youtube_domain' ? youtube : proxy}"
     end
-    custom = specs.flat_map { |g| g.fetch('domains').map { |d| [d, g.fetch('name')] } }
-    custom.sort_by! { |domain, _| -domain.length }
-    custom_rules = custom.map { |domain, group| "DOMAIN-SUFFIX,#{domain},#{group}" }
-    explicit_rules + direct_rules.first(2) + custom_rules + ["RULE-SET,ai,#{rule_target(specs, 'ai')}"] + domain_rules + direct_rules.drop(2) + overseas + ["MATCH,#{rule_target(specs, 'final')}"]
+    explicit_rules + direct_rules.first(2) + custom_rules + ["RULE-SET,ai,#{rule_target(specs, 'ai')}"] +
+      domain_rules + direct_rules.drop(2) + overseas + ["MATCH,#{rule_target(specs, 'final')}"]
   end
 
   def normalize_proxy_domain(value)

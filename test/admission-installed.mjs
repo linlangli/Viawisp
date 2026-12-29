@@ -29,6 +29,12 @@ try{
   assert.equal(health.data.read_only,true)
   assert.equal(health.data.probe_started,false)
   assert.doesNotMatch(JSON.stringify(health),/private-|delivery_sha256|expected_edition|\.yaml\b/)
+  const routing=await call('plan',{intent:'profile.patch',input:{id,values:{
+    google_access:true,routing:{exact:{'accounts.google.com':'Ai'}}}}})
+  assert.equal(routing.status,'needs_confirmation',routing.message)
+  assert.equal(routing.risk,'high')
+  assert.equal(routing.data.preview.after.routing.exact['accounts.google.com'],'Ai')
+  assert.match(routing.diff.description,/accounts\.google\.com/)
   const label=await call('plan',{intent:'profile.patch',input:{id,values:{quota_label:{mode:'days'}}}})
   assert.equal(label.risk,'standard',label.reason)
   assert.equal(label.data.preview.after.quota_label.mode,'days')

@@ -11,7 +11,7 @@ module SubscriptionCheck
   FAILURE = '订阅下载或 YAML 内容验证失败，请核对原链接与发布状态。'
   module_function
 
-  def download(origin, token, expected: nil)
+  def download(origin, token, expected: nil, route: nil)
     raise '订阅令牌无效' unless token.is_a?(String) && token.match?(/\A[A-Za-z0-9_-]{43}\z/)
     http = Net::HTTP.new(origin.host, origin.port, nil)
     http.use_ssl = origin.scheme == 'https'
@@ -22,7 +22,7 @@ module SubscriptionCheck
     # distinguishable from transport, authentication and service failures.
     raise InvalidContent, FAILURE if %w[404 410].include?(response.code)
     raise '下载失败' unless response.code == '200'
-    result = validate(response)
+    result = validate(response, route: route)
     if expected
       raise InvalidContent, FAILURE unless expected.is_a?(String) && expected.match?(/\A[0-9a-f]{64}\z/) &&
                                            Digest::SHA256.hexdigest(response.body) == expected
@@ -35,7 +35,27 @@ module SubscriptionCheck
     raise FAILURE
   end
 
-  def validate(response)
+  # Verify the first applicable explicit host rule; never infer rule-set
+  # contents or return the downloaded YAML / domain list to the agent.
+  def route_match?(config, host, target)
+    return false unless %w[DIRECT REJECT].include?(target) ||
+                        config.fetch('proxy-groups', []).any? { |g| g['name'] == target }
+    config.fetch('rules', []).each do |line|
+      kind, value, group = line.split(',', 3)
+      return false unless value && group
+      value = value.downcase
+      match = case kind
+              when 'DOMAIN' then host == value
+              when 'DOMAIN-SUFFIX' then host == value || host.end_with?(".#{value}")
+              when 'DOMAIN-KEYWORD' then host.include?(value)
+              else return false
+              end
+      return group == target if match
+    end
+    false
+  end
+
+  def validate(response, route: nil)
     config = YAML.safe_load(response.body, permitted_classes: [], permitted_symbols: [], aliases: true)
     nodes = config.fetch('proxies')
     raise '节点列表无效' unless nodes.is_a?(Array) && !nodes.empty? && nodes.all? do |n|
@@ -53,6 +73,10 @@ module SubscriptionCheck
     end
     result['emergency_nodes'] = emergency if emergency.positive?
     result['google_access'] = true if GoogleAccess.verified?(config)
+    if route
+      host = route.fetch('domain').downcase
+      result['route_match'] = route_match?(config, host, route.fetch('target'))
+    end
     result
   rescue StandardError
     raise InvalidContent, FAILURE

@@ -122,10 +122,18 @@ export function recommend(request,env,lookup,repair){
     return {reason:'incomplete_request',message:'批量分组和其他操作需要分别核对目标与先后条件，尚未发起操作。',candidates:[]}
   const uncovered=!prior&&!readonly&&checkCoverage(joined,task,excluded)
   if(uncovered)return {...uncovered,candidates:[]}
+  // Only parse a complete, single host binding. Never infer a suffix from
+  // a bare host or drop a trailing condition when constructing a patch.
+  const routeEdit=/^(?:请|帮我|给|为|把|将|\s)*(?:(「[^」]+」)(?:订阅)?的?)?(?:把|让|将)?\s*(域名后缀|精确域名|域名)?\s*((?:[a-z0-9][a-z0-9-]*\.)+[a-z][a-z0-9-]*)\s*(?:走|改走|指向)\s*([a-z0-9_\-\p{Script=Han}]+?)(?:分组)?$/iu.exec(selected)
   const quotaEdit=/^(?:请|帮我|给|为)*(?:(「[^」]+」)(?:订阅)?的?)?((?:把)?套餐信息放到节点名称(?:前面|后面)|开启套餐显示|关闭套餐显示|关闭节点上的套餐余额显示|只显示剩余流量|只显示剩余天数|到期前\s*\d+\s*天提醒|剩余流量低于\s*\d+%提醒)$/.exec(selected)
   if(readonly&&healthQuestion(request)){
     // Keep explicit names intact, including unknown and ambiguous targets.
     add('subscription.health',resolve(healthSubject(selected)))
+  }else if(routeEdit&&!readonly&&!excluded&&!changeQuestion.test(selected)&&!request.includes('://')){
+    const [,subject,mode,host,groupName]=routeEdit
+    const target=resolve(subject??'')
+    const kind=mode==='域名后缀'?'suffix':'exact'
+    add('profile.patch',target&&{...target,values:{routing:{[kind]:{[host.toLowerCase()]:groupName}}}})
   }else if(quotaEdit&&!readonly){
     const [,subject,option]=quotaEdit
     const n=Number(option.match(/\d+/)?.[0])
@@ -304,6 +312,7 @@ export function summarize(result,tool,intent){
       outcome='已核对当前发布和下载，新增机场通过 '+data.source.passed+' 个节点，下载共 '+data.download.nodes+' 个节点'
     else if(data.verified===true&&[data.nodes,data.groups,data.rules].every(count))
       outcome='下载和解析通过，'+data.nodes+' 个节点，'+data.groups+' 个分组，'+data.rules+' 条规则。'+
+        (data.route_match?'已核对目标域名的首条匹配规则。':'')+
         (data.google_access?'已核实 Google 分流与专用加密 DNS。':'')+'未测试节点连通性'
     else if(data.reused)outcome=action==='subscription.setup'?'已找到现有订阅，无需重复创建':'已复用当前服务，无需部署'
     else if(data.connected===false)outcome='尚未连接目标服务'

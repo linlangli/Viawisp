@@ -65,10 +65,39 @@ def visible(spec):
     # Named providers and checks can contain URLs. Never return those values here.
     result = {k: v for k, v in spec.items() if k in (
         "id", "name", "sources", "interval_hours", "ranking", "minimum_purity", "allowed_countries",
-        "ai_monitor", "auto_monitor", "auto_monitor_ms", "min_retained_percent", "exclude_keywords", "google_access", "quota_label")}
+        "ai_monitor", "auto_monitor", "auto_monitor_ms", "min_retained_percent", "exclude_keywords", "google_access", "google_dns", "routing", "route_templates", "quota_label")}
     result["groups"] = [{k: g[k] for k in ("name", "type", "source", "strategy") if k in g}
                         for g in spec.get("groups") or []]
     return result
+
+
+def patch_routes(spec, old, fields):
+    # Edit only named entries; null removes a single override or named template.
+    for key in ("routing", "route_templates"):
+        if key not in fields:
+            continue
+        patch = fields[key]
+        check(isinstance(patch, dict) and patch)
+        current = dict(old.get(key) or {})
+        if key == "route_templates":
+            updates = [(current, patch)]
+        else:
+            check(patch.keys() <= {"exact", "suffix", "dns"})
+            updates = []
+            for section, entries in patch.items():
+                check(isinstance(entries, dict) and entries)
+                current[section] = dict(current.get(section, {}))
+                updates.append((current[section], entries))
+        for dest, entries in updates:
+            for domain, value in entries.items():
+                if value is None:
+                    check(domain in dest, "missing_route")
+                    del dest[domain]
+                else:
+                    dest[domain] = value
+        if key == "routing":
+            current = {kind: entries for kind, entries in current.items() if entries}
+        spec[key] = current or None
 
 
 def prepare(store, db, change, imports, now, *, preview_only=False):
@@ -207,6 +236,8 @@ def prepare(store, db, change, imports, now, *, preview_only=False):
                             importing=bool(addition))
                 fields = dict(sources=members)
             spec = {**(old or {}), **fields, "id": pid}
+            if action == "profile.patch":
+                patch_routes(spec, old, fields)
             if old and isinstance(fields.get("quota_label"), dict):
                 spec["quota_label"] = {**old.get("quota_label", {}), **fields["quota_label"]}
             if old and isinstance(fields.get("ranking"), dict):

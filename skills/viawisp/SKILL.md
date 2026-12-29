@@ -53,4 +53,4 @@ description: 通过 Viawisp MCP 复用、部署、升级和备份自托管的 Mi
 | 采集与同步 | `help.router`。先查已有证据，云端心跳不能证明设备已加载。 |
 | 构建失败与验收 | `help.recovery`。查原回执的 `diagnostic`，定时任务查 `last_build_failure`。追加机场须 `data.admission=published` 且 `data.download_verified=true` 才通过验收。 |
 
-涉及[套餐与到期](references/management.md#套餐显示)、[Google 登录与 Gmail](references/management.md#google-登录和-gmail)、[服务器应急节点与网关](references/management.md#服务器应急节点)时，先读对应章节。应急节点影响全部受管订阅，变更须单独批准。独立导出文件含凭据，不读取或转发。
+涉及[套餐与到期](references/management.md#套餐显示)、[域名分流、业务模板与 DNS](references/management.md#域名分流与-dns)、[服务器应急节点与网关](references/management.md#服务器应急节点)时，先读对应章节。应急节点影响全部受管订阅，变更须单独批准。独立导出文件含凭据，不读取或转发。

@@ -663,7 +663,7 @@ class PilotRemote < PilotMenu
       isolated = summary['isolated']
       lines << "配置校验  已隔离 #{isolated} 个配置无效的节点，未参与测速" if isolated.is_a?(Integer) && isolated.positive?
     end
-    lines << 'Google  登录与静态资源走代理 · 专用加密 DNS 已发布' if summary['google_access'] == true
+    lines << 'Google 分流规则与专用加密 DNS 已发布' if summary['google_access'] == true
     sources = Array(summary['sources'])
     unless sources.empty?
       online = sources.count { |source| source['state'] == 'online' }
@@ -1055,7 +1055,7 @@ class PilotRemote < PilotMenu
                                       route: "subscriptions/#{identifier(id)}")
                raise '订阅不匹配' unless entry.fetch('id') == id
                begin
-                 SubscriptionCheck.download(origin, entry.fetch('token'), expected: data['expected_edition']).merge('id' => id)
+                 SubscriptionCheck.download(origin, entry.fetch('token'), expected: data['expected_edition'], route: data['route']).merge('id' => id)
                rescue SubscriptionCheck::InvalidContent
                  raise unless data['report_failure'] == true
                  {'id' => id, 'verified' => false, 'reason' => 'invalid_content'}

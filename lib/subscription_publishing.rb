@@ -143,8 +143,9 @@ module PilotSubscriptionPublishing
 
   def published_profile(config)
     profile = config.select { |key, _| %w[proxies proxy-groups rules rule-providers].include?(key) }
-    if @policy && @policy['google_access']
-      profile['dns'] = GoogleAccess.dns(rule_target(custom_groups, 'proxy'))
+    if @policy
+      dns = domain_policy(custom_groups).last
+      profile['dns'] = dns if dns
     end
     profile.fetch('rule-providers', {}).each do |name, provider|
       next if provider['type'] == 'inline'

@@ -155,9 +155,16 @@ Agent 通过完整本机 MCP 管理实例，也可通过可选的远程 MCP 查�
 
 ## Google 分流与加密 DNS
 
-对单条订阅用 `profile.patch` 设置 `google_access`，默认关闭。开启后在原规则之前添加 accounts.google.com、mail.google.com 两条精确匹配及 gstatic.com、googleapis.com、googleusercontent.com 三条后缀匹配，使用 proxy 角色的分组。其余规则按原顺序保留，关闭后五条规则不再生成。
+支持 `domain_routing: 1` 的服务通过 `profile.patch` 增量修改策略。下例只覆盖登录主机，其他流量及 DNS 保留原配置。
 
-Mihomo 的 nameserver-policy 仅为 google.com、gmail.com 和上述三个后缀及其子域指定 Google 和 Cloudflare 的 DoH，经同一代理组连接。节点地址和其他域名使用系统解析。订阅不绑定 DNS 端口，不导出本机 hosts 或本地 DNS 配置。使用方如另有 DNS 覆写，应核对客户端实际加载结果。管理端下载验证会核对分流与加密解析是否同时存在。
+```json
+{"routing":{"exact":{"accounts.google.com":"Ai"}}}
+```
+
+- `routing.exact`、`routing.suffix` 和 `routing.dns` 各最多 256 项，按域名合并，值为 null 删除单项。前两项可指向现有分组、DIRECT 或 REJECT。DNS 只接受分组，键为精确主机或 `+.example.org`。
+- `route_templates` 最多 32 个命名模板，内容与 routing 同结构。按模板名整体替换，null 删除。同类同域的自定义模板冲突会阻止发布。自定义模板同键覆盖内置预设，显式 routing 同键覆盖模板。
+- 路由先匹配用户精确域名和后缀（含原 overrides），再匹配模板精确域名和后缀，同层长后缀优先。之后依次处理关键词、私网、分组自带域名、AI 规则集、proxy_domains、其他规则集和最终兜底。DNS 独立使用 Mihomo nameserver-policy。
+- `google_access` 默认关闭，开启后预设 accounts.google.com、mail.google.com 和 gstatic.com、googleapis.com、googleusercontent.com 三个后缀走 proxy 角色分组。`google_dns` 缺省跟随该开关，可独立开关。对 google.com、gmail.com 和上述三个后缀使用 Google 与 Cloudflare DoH。其他未指定域名和节点地址使用系统解析。不绑定 DNS 端口，不导出本机 hosts。客户端另有覆写时请检查实际加载结果。
 
 ## 应急节点
 

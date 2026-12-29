@@ -284,7 +284,10 @@ class PolicyTest < Minitest::Test
     refute build.call.key?('dns')
     @policy = {'google_access' => true}
     doc = build.call
-    assert_equal GoogleAccess.rules('线路选择') + initial, doc['rules']
+    assert_equal initial, doc['rules'] - GoogleAccess.rules('线路选择')
+    assert_equal GoogleAccess.rules('线路选择').sort, (doc['rules'] - initial).sort
+    assert_operator doc['rules'].index('RULE-SET,ai,Ai'), :<,
+                    doc['rules'].index('DOMAIN-SUFFIX,example.org,线路选择')
     assert_includes doc['rules'], 'RULE-SET,youtube_domain,YouTube'
     refute doc['dns'].key?('listen')
     assert_equal ['system'], doc['dns']['nameserver']
@@ -305,6 +308,43 @@ class PolicyTest < Minitest::Test
     @policy = {'google_access' => false}
     assert_equal initial, configured_rules
     refute build.call.key?('dns')
+  end
+
+  def test_domain_routing_and_dns_are_independent
+    specs = default_groups
+    specs << {'name'=>'工作', 'type'=>'select', 'source'=>'all', 'domains'=>['docs.example.com']}
+    File.write(group_path, JSON.generate(specs))
+    @policy = {'google_access'=>true,
+               'routing'=>{'exact'=>{'accounts.google.com'=>'Ai', 'login.example.com'=>'工作'},
+                           'suffix'=>{'example.com'=>'Proxies', 'docs.example.com'=>'工作'},
+                           'dns'=>{'+.example.com'=>'工作'}},
+               'route_templates'=>{'office'=>{'suffix'=>{'work.org'=>'工作'}}}}
+    doc = published_profile('rules'=>configured_rules, 'proxy-groups'=>specs,
+                            'proxies'=>[{'name'=>'example','type'=>'direct'}])
+    assert_equal ['DOMAIN,accounts.google.com,Ai'], doc['rules'].grep(/,accounts\.google\.com,/)
+    assert SubscriptionCheck.route_match?(doc, 'accounts.google.com', 'Ai')
+    assert SubscriptionCheck.route_match?(doc, 'mail.google.com', 'Proxies')
+    assert SubscriptionCheck.route_match?(doc, 'login.example.com', '工作')
+    assert SubscriptionCheck.route_match?(doc, 'docs.example.com', '工作')
+    assert SubscriptionCheck.route_match?(doc, 'sub.work.org', '工作')
+    refute SubscriptionCheck.route_match?(doc, 'x.login.example.com', '工作')
+    assert_equal GoogleAccess.dns('Proxies')['nameserver-policy']['+.google.com'],
+                 doc['dns']['nameserver-policy']['+.google.com']
+    assert doc['dns']['nameserver-policy']['+.example.com'].all? { |url| url.end_with?('#工作') }
+    assert GoogleAccess.verified?(doc)
+    result = SubscriptionCheck.validate(Struct.new(:body).new(YAML.dump(doc)),
+                                        route: {'domain'=>'accounts.google.com','target'=>'Ai'})
+    assert_equal true, result['route_match']
+    refute_includes result.to_json, 'accounts.google.com'
+    @policy = {'google_access'=>true,'google_dns'=>false}
+    refute published_profile({}).key?('dns')
+    assert_includes configured_rules, 'DOMAIN,accounts.google.com,Proxies'
+    @policy = {'google_dns'=>true}
+    assert_equal GoogleAccess.dns('Proxies'), published_profile({})['dns']
+    refute_includes configured_rules, 'DOMAIN,accounts.google.com,Proxies'
+    @policy = {'google_access'=>true,'routing'=>{'suffix'=>{'google.com'=>'Ai'}}}
+    assert_empty configured_rules.grep(/,accounts\.google\.com,/)
+    assert_includes configured_rules, 'DOMAIN-SUFFIX,google.com,Ai'
   end
 
   def test_dynamic_members_and_default_routes

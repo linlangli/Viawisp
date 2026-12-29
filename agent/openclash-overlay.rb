@@ -7,10 +7,7 @@ module ViawispOverlay
   GROUP = 'Viawisp service'
   BASE = '/etc/viawisp-network'
   def google_system?(dns)
-    return false unless defined?(GoogleAccess) && dns['proxy-server-nameserver']==['system'] && dns['nameserver']==['system']
-    policy = dns['nameserver-policy']
-    proxy = Array(policy && policy['+.google.com']).first.to_s.split('#',2).last
-    proxy && GoogleAccess.dns(proxy)['nameserver-policy']==policy
+    defined?(DomainPolicy) && DomainPolicy.generated_dns?(dns)
   end
 
   def transform(config, state, remove = false)

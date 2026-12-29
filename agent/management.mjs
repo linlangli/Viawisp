@@ -27,7 +27,7 @@ const bySubscription = {id:id.optional(),subscription_name:name.optional()}
 const snapshot = z.string().regex(/^[a-f0-9]{24}$/)
 const operation = (action, fields) => z.strictObject({action:z.literal(action), ...fields})
 const server = {domain:endpoint,ssh}
-const patch = z.record(z.string(),z.unknown()).describe('只传变化的策略字段。对象按字段更新，列表整体替换。')
+const patch = z.record(z.string(),z.unknown()).describe('只传变化字段。routing.exact / suffix / dns 为域名到分组的增量映射，null 移除单项。route_templates 按名称替换模板。google_dns 独立覆盖 google_access 的 DNS 开关。列表整体替换。')
 export const changes = z.discriminatedUnion('action', [
   operation('device.probe',{...bySubscription,mode:z.enum(['network','download','youtube','both']),
     node:z.string().min(1).max(512).optional(),video:z.string().regex(/^[a-zA-Z0-9_-]{11}$/).optional()}),
@@ -65,7 +65,10 @@ export const queries = z.discriminatedUnion('action',[
   operation('policy.compile',{...bySubscription,groups:templateGroups}),
   operation('subscription.health',{...bySubscription}),
   operation('subscription.quota',{...bySubscription}),
-  operation('subscription.verify',{...bySubscription}),
+  operation('subscription.verify',{...bySubscription,route:z.strictObject({
+    domain:z.string().max(253).regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,62}$/i),
+    target:name
+  }).optional()}),
   operation('network',{...bySubscription,router_id:z.string().regex(/^[a-f0-9]{32}$/).optional()}),
   operation('receipt',{id:handle}),operation('job',{id}),operation('client',{}),
   operation('server',{domain:endpoint.optional(),ssh:ssh.optional()})
@@ -163,8 +166,8 @@ function placement(entry,routers) {
   return {mode:candidates.length?'home':'basic',local_background_required:false,
     latency_source:candidates.length?'router':'client',routers:candidates}
 }
-const safeProfile = ({id,name,sources,groups,interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access,quota_label})=>
-  ({id,name,sources,groups:groups?.map(g=>g.name),interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access,quota_label})
+const safeProfile = ({id,name,sources,groups,interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access,google_dns,routing,route_templates,quota_label})=>
+  ({id,name,sources,groups:groups?.map(g=>g.name),interval_hours,ranking,ai_monitor,auto_monitor,auto_monitor_ms,google_access,google_dns,routing,route_templates,quota_label})
 
 export function management({run,services,mode='full',clock=Date.now,versions=fingerprints,dependencies=()=>scheduler().capabilities()}) {
   const loaded = versions()
@@ -363,6 +366,9 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         return stop('upgrade_required','服务端尚不支持原子变更来源，请预览升级，不要拆分执行。')
       if(action==='source.add'&&health.source_preflight!==1)
         return stop('upgrade_required','服务端缺少机场预检和发布验收，请单独预览升级。未导入或修改绑定。')
+      if(['profile.create','profile.patch'].includes(action)&&health.domain_routing!==1&&
+          ['routing','route_templates','google_dns'].some(key=>Object.hasOwn(task.values,key)))
+        return stop('upgrade_required','当前服务不支持独立域名与 DNS 策略。请单独预览服务升级，保留原配置。')
       if(area==='policy'&&health.policy_templates!==1)
         return stop('upgrade_required','服务未提供模板编译，请先单独预览服务升级。')
       const subscriptionTarget=['policy.compile','policy.apply','source.add','source.detach','profile.patch','monitor.patch','monitor','history','device','network','subscription'].includes(action)
@@ -408,9 +414,10 @@ export function management({run,services,mode='full',clock=Date.now,versions=fin
         }
         if(action==='subscription.verify'){
           if(entry.paused)return stop('paused','订阅已暂停，跳过下载。')
-          const report=await verifyDownload(run,auth.url,entry.id,signal,mode==='workflow')
+          const report=await verifyDownload(run,auth.url,entry.id,signal,mode==='workflow',undefined,task.route)
           if(report?.verified===false)return stop('download_unverified','已确认链接失效或下载内容无效。',{id:entry.id,invalid_content:true})
           if(!report)return stop('download_unverified','下载或 YAML 检查未通过，请核对发布和订阅状态。',mode==='workflow'?{id:entry.id}:{})
+          if(task.route&&report.route_match!==true)return stop('route_unverified','下载成功，但未确认该域名首先匹配指定分组。请检查当前发布与规则顺序。',{id:entry.id})
           return done(report,'已下载并解析订阅，未启动节点测速。')
         }
         if(area==='policy'&&!executing){

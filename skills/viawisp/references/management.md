@@ -169,12 +169,14 @@ routers[].sync.last_match_at 为最近匹配记录，next_refresh_at 仅在设�
 - transition 描述当前状态。awaiting_input 和 awaiting_selection 按提示澄清，ready_to_execute 在用户已要求执行时直接按 next 继续，awaiting_approval 需触发交互确认。polling 只查原编号，continuing 按 next 进入下一步，review 仅进行指示的核对或独立恢复预览。completed 表示该流程完成，stopped 表示停止。terminal=true 时不要继续该流程。
 - 续接步骤须照抄 next.arguments，保留 anchor、订阅、条件、限制和顺序。只读步骤产生的续接引用在当前进程保留五分钟。写步骤的后续入口仅在原任务核验成功后开放，有效期随本机任务记录。transition_used 时查询原任务，禁止重建写操作。恢复或重试仍须遵守原要求并单独授权。
 
-## Google 登录和 Gmail
+## 域名分流与 DNS
 
-- 仅在用户明确要求时修改目标订阅。说明 DNS 提供商、代理分组和发布影响，单独授权。保留现有 overrides 和 YouTube 分组。关闭时只传 `values.google_access=false`。客户端更新后再实测，不读取登录信息。
-- 用 `viawisp_plan({"intent":"profile.patch","input":{"subscription_name":"日常","values":{"google_access":true}}})`。按实际订阅替换示例名称。仅更新此字段，开启时五条规则优先于已有规则，关闭时还原原规则次序。共享策略按预览核对副本、绑定与历史影响。旧服务需先核对版本并单独升级。
-- Google 登录、Gmail 主机及三类静态资源交给承担 proxy 角色的分组。Google 相关域名经该组使用 Google 和 Cloudflare 的 HTTPS 加密解析。其余域名和代理节点地址沿用系统解析，不更改系统 DNS、YouTube 分流或软路由设置。
-- 发布完成后核对 `subscription.verify` 返回的 `data.google_access=true`。这只说明下载内容包含相应规则和 DNS，不代表客户端已加载或帐号已登录。
+- 先核对订阅、当前策略和实际组名，区分单个主机和整个后缀。新分组先用 [分组向导](#连续操作与分组向导) 创建并验收。已有分组直接用 profile.patch，避免重传整份 groups 或 overrides。涉及共享策略时说明副本、绑定、历史和重新发布影响，按预览单独授权。服务缺少能力时单独预览升级。
+- 只改一个主机可用 `viawisp_plan({"intent":"profile.patch","input":{"subscription_name":"日常","values":{"routing":{"exact":{"accounts.google.com":"Ai"}}}}})`。不自动开启 Google 预设，不改 Gmail、YouTube 或 DNS。按实际组名替换 Ai。
+- routing.exact 精确匹配，routing.suffix 包含根域及子域。填写小写域名，不带协议、通配符、端口或路径。目标是已有分组、DIRECT 或 REJECT。按键合并，值设为 null 只移除该项并恢复下层规则。优先级为显式精确、显式后缀、业务模板、关键词和后续规则集。同层后缀优先匹配更具体的域名。
+- 同一业务多个域名可用 `values.route_templates={"office":{"exact":{"login.example.org":"办公"},"suffix":{"docs.example.org":"办公"}}}`。模板名用 1–64 位英数字、下划线或连字符。按名称整体替换，先核对旧内容，删除用 `{"office":null}`。模板间不得重复定义同类同域规则。
+- 仅在明确要求时改 DNS。routing.dns 用主机名或 +.example.org 指定代理分组，经 Google 和 Cloudflare 加密解析。google_access 控制 Google 登录、Gmail 和静态资源预设，google_dns 独立控制对应 DNS，未指定或设回 null 时跟随 google_access。说明提供商和出口，保留其他设置。
+- 发布后用 `viawisp_status({"intent":"subscription.verify","input":{"subscription_name":"日常","route":{"domain":"accounts.google.com","target":"Ai"}}})`，只在 data.route_match 为 true 时报告该主机首条显式匹配已核实。data.google_access 仅表示五条 Google 分流及对应加密 DNS 均存在。客户端更新后再实测，不读取登录信息。
 
 ## 服务器应急节点
 

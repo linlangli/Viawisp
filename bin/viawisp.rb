@@ -261,6 +261,7 @@ def run_pipeline(command, output, dry, backup_digest = nil)
       raise '没有可用节点，已保留服务器上的配置。'
     end
     config = published_profile(config)
+    @cli_run['google_access'] = true if @cli_run && GoogleAccess.verified?(config)
   end
   data = YAML.dump(config)
   candidate = File.join(mihomo_root, ".viawisp-#{Process.pid}.yaml")
@@ -450,7 +451,6 @@ begin
       write_private(File.join(STATE, 'result.yaml'), data)
       preferred = @cli_run.fetch('details').find { |n| n['ai_status'].to_s.include?('首选') }
       summary = @cli_run.reject { |key, _| key == 'details' }
-      summary['google_access'] = true if @policy['google_access']
       summary['preferred'] = preferred.slice('name', 'purity') if preferred
       write_private(File.join(STATE, 'summary.json'), JSON.generate(summary))
     end

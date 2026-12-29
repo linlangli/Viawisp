@@ -1,13 +1,13 @@
-// Only counts leave the download client. The URL and YAML stay in Ruby.
+// Only counts and verification flags leave the download client. The URL and YAML stay in Ruby.
 import {z} from 'zod'
 import {digest} from './workflow-state.mjs'
 
 const download=z.object({verified:z.literal(true),id:z.string(),nodes:z.int().positive(),
   emergency_nodes:z.int().positive().optional(),
-  groups:z.int().nonnegative(),rules:z.int().nonnegative(),google_access:z.literal(true).optional()})
-export async function verifyDownload(run,origin,id,signal,reportFailure=false,expectedEdition){
+  groups:z.int().nonnegative(),rules:z.int().nonnegative(),google_access:z.literal(true).optional(),route_match:z.boolean().optional()})
+export async function verifyDownload(run,origin,id,signal,reportFailure=false,expectedEdition,route){
   try{
-    const reply=await run(['subscription','verify',id],{data:{origin,...(reportFailure&&{report_failure:true}),
+    const reply=await run(['subscription','verify',id],{data:{origin,...(route&&{route}),...(reportFailure&&{report_failure:true}),
       ...(expectedEdition&&{expected_edition:expectedEdition})}},signal)
     const result=reply.structuredContent.result
     if(expectedEdition&&result?.edition_match!==true)return

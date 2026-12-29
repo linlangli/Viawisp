@@ -58,7 +58,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `subscription.health` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.quota` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.schedule` | `id? string, subscription_name? string, context_id? string` |
-| `subscription.verify` | `id? string, subscription_name? string, context_id? string` |
+| `subscription.verify` | `id? string, subscription_name? string, route? {domain string, target string}, context_id? string` |
 | `versions` | `scope? server / router / all, context_id? string` |
 | `workflow.detail` | `detail_id string` |
 | `workflow.latest` | `scope? server / router / all, upgrade? boolean` |
@@ -92,7 +92,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `subscription.health` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.quota` | `id? string, subscription_name? string, context_id? string` |
 | `subscription.schedule` | `id? string, subscription_name? string, context_id? string` |
-| `subscription.verify` | `id? string, subscription_name? string, context_id? string` |
+| `subscription.verify` | `id? string, subscription_name? string, route? {domain string, target string}, context_id? string` |
 | `versions` | `scope? server / router / all, context_id? string` |
 | `workflow.detail` | `detail_id string` |
 | `workflow.latest` | `scope? server / router / all, upgrade? boolean` |

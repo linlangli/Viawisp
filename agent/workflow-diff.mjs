@@ -4,7 +4,8 @@ import {z} from 'zod'
 
 const labels={
   quota_mode:'套餐显示',quota_position:'套餐位置',quota_warn_days:'到期提醒（天）',quota_warn_percent:'流量提醒（%）',
-  google_access:'Google 登录、Gmail 与资源分流及专用加密 DNS',
+  google_access:'Google 预设分流',google_dns:'Google 专用加密 DNS',
+  exact:'精确域名',suffix:'域名后缀',dns:'加密 DNS 出口',route_templates:'业务模板',
   name:'名称',paused:'暂停',profile:'策略绑定',version:'版本',build:'构建',sources:'机场数',groups:'分组',
   interval_hours:'更新间隔（小时）',ai_monitor:'AI 监控',auto_monitor:'自动切换监控',auto_monitor_ms:'监控阈值（毫秒）',
   allowed_countries:'地区',minimum_purity:'纯净度下限',min_retained_percent:'最低保留比例',ranking:'排名条件',
@@ -80,6 +81,23 @@ export function reportPlan(intent,data){
         add('quota_'+key,before.quota_label?.[key]??fallback,after.quota_label?.[key]??fallback)
     }
     if(p.changed?.includes('google_access'))add('google_access',!!before.google_access,!!after.google_access)
+    if(p.changed?.some(k=>k==='google_dns'||k==='google_access'))
+      add('google_dns',before.google_dns??!!before.google_access,after.google_dns??!!after.google_access)
+    for(const field of ['exact','suffix','dns']){
+      const a=before.routing?.[field]??{},b=after.routing?.[field]??{}
+      for(const key of new Set([...Object.keys(a),...Object.keys(b)]))
+        add(field,a[key],b[key],{group:safe(key)})
+    }
+    const oldTemplates=before.route_templates??{},newTemplates=after.route_templates??{}
+    for(const name of new Set([...Object.keys(oldTemplates),...Object.keys(newTemplates)])){
+      if(!different(oldTemplates[name],newTemplates[name]))continue
+      changes.push({field:'route_templates',group:safe(name)})
+      for(const kind of ['exact','suffix','dns']){
+        const a=oldTemplates[name]?.[kind]??{},b=newTemplates[name]?.[kind]??{}
+        for(const host of new Set([...Object.keys(a),...Object.keys(b)]))
+          add(kind,a[host],b[host],{group:safe(host)})
+      }
+    }
     for(const k of ['name','paused','interval_hours','minimum_purity','min_retained_percent','ai_monitor','auto_monitor','auto_monitor_ms']){
       if(after[k]!==undefined||p.changed?.includes(k)||action.endsWith('.remove'))add(k,before[k],after[k])
     }
