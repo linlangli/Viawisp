@@ -10,8 +10,9 @@ const id=process.argv[2]
 assert.equal(process.cwd(),'/opt/installed')
 assert.match(process.env.HOME,/^\/tmp\//)
 let approvals=0
-client.setRequestHandler(ElicitRequestSchema,async()=>{
+client.setRequestHandler(ElicitRequestSchema,async request=>{
   approvals++
+  if(request.params.message.includes('source.diagnose'))return {action:'accept',content:{approve:true}}
   return {action:'decline'}
 })
 await client.connect(new StdioClientTransport({command:resolve('bin/viawisp'),args:['mcp'],env:process.env,stderr:'ignore'}))
@@ -29,6 +30,18 @@ try{
   assert.equal(health.data.read_only,true)
   assert.equal(health.data.probe_started,false)
   assert.doesNotMatch(JSON.stringify(health),/private-|delivery_sha256|expected_edition|\.yaml\b/)
+  const diagnosis=await call('plan',{intent:'source.diagnose',input:{id,source_id:'nice'}})
+  assert.equal(diagnosis.status,'needs_confirmation',JSON.stringify(diagnosis))
+  assert.equal(diagnosis.risk,'high')
+  assert.doesNotMatch(JSON.stringify(diagnosis),/private-|url_digest|revision|127\.0\.0\.1.*\/source/)
+  // The isolated loopback fixture deliberately uses HTTP: active diagnostics
+  // must reject that destination and still return a sanitized outcome.
+  const inspected=await call('execute',diagnosis.next.arguments)
+  assert.equal(inspected.status,'succeeded',JSON.stringify(inspected))
+  assert.equal(inspected.data.server.error,'source_unavailable')
+  assert.equal(inspected.data.server.usable_format,false)
+  assert.doesNotMatch(JSON.stringify(inspected),/private-|url_digest|127\.0\.0\.1.*\/source/)
+  assert.equal(health.data.sources[0].request_trace.http_status,200)
   const routing=await call('plan',{intent:'profile.patch',input:{id,values:{
     google_access:true,routing:{exact:{'accounts.google.com':'Ai'}}}}})
   assert.equal(routing.status,'needs_confirmation',routing.message)
@@ -67,7 +80,7 @@ try{
   assert.equal(mixed.success_pct_24h,100)
   assert.equal(mixed.contribution_pct,50)
   assert.equal(updated.next,undefined)
-  assert.equal(approvals,0)
+  assert.equal(approvals,1)
   assert.doesNotMatch(JSON.stringify([plan,execute,current]),/private-|delivery_sha256|expected_edition|\.yaml\b/)
   process.stdout.write(JSON.stringify({receipt:current.receipt}))
 }finally{await client.close()}

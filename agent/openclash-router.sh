@@ -46,6 +46,16 @@ unchanged_policy() {
 }
 
 case "$1" in
+source-check)
+    IFS= read -r owner
+    owned && [ "$(cat "$dir/owner")" = "$owner" ] && running || exit 1
+    command -v curl >/dev/null || exit 1
+    # The remaining stdin is a validated in-memory curl config. Never log,
+    # store, follow redirects or expose the URL in the process list.
+    curl -q --config - --silent --noproxy '*' --globoff --proto '=https' \
+        --max-time 12 --max-filesize 20971520 --header 'Accept-Encoding: identity' \
+        --output /dev/null --write-out '%{http_code}'
+    ;;
 upgrade)
     IFS= read -r owner
     IFS= read -r previous

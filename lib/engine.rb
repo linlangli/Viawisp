@@ -20,50 +20,14 @@ def build_stage(code, source_index = nil)
   @build_diagnostic['source_index'] = source_index if source_index
 end
 
-def source_failure_code(error)
-  case error
-  when Timeout::Error, Errno::ETIMEDOUT then 'source_timeout'
-  when OpenSSL::SSL::SSLError then 'source_tls'
-  when Psych::Exception, JSON::GeneratorError then 'source_format'
-  when RuntimeError
-    case error.message
-    when /\A订阅返回 HTTP (401|403)\z/ then 'source_access'
-    when /\A订阅返回 HTTP / then 'source_http'
-    when /\A订阅(未返回|没有有效节点|内容过大)/ then 'source_format'
-    else 'source_unavailable'
-    end
-  else 'source_unavailable'
-  end
-end
+require_relative 'source_request'
+include SourceRequest
 
 def proxy_domains
   return [] unless File.exist?(proxy_domains_path)
   domains = JSON.parse(File.read(proxy_domains_path))
   raise 'proxy-domains.json 必须是域名数组' unless domains.is_a?(Array)
   domains.map { |domain| normalize_proxy_domain(domain) }.uniq
-end
-
-def subscription_user_agent
-  (@subscription_user_agents ||= {})[mihomo_core] ||= begin
-    version_output, status = Open3.capture2e(mihomo_core, '-v')
-    version = version_output[/\bMihomo Meta v([0-9][^\s]*)/, 1]
-    raise '无法读取 Mihomo 内核版本' unless status.success? && version
-    "mihomo/#{version}"
-  end
-end
-
-def request(uri, user_agent, redirects = 4)
-  raise '订阅重定向次数过多' if redirects < 0
-  raise '订阅地址必须使用 HTTP 或 HTTPS' unless %w[http https].include?(uri.scheme)
-  http = Net::HTTP.new(uri.host, uri.port, nil)
-  http.use_ssl = uri.scheme == 'https'
-  http.open_timeout = 15
-  http.read_timeout = 30
-  response = http.get(uri.request_uri, {'User-Agent' => user_agent, 'Accept-Encoding' => 'identity'})
-  return request(URI.join(uri, response['location']), user_agent, redirects - 1) if response.is_a?(Net::HTTPRedirection) && response['location']
-  raise "订阅返回 HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
-  raise '订阅内容过大' if response.body.bytesize > 20 * 1024 * 1024
-  response
 end
 
 def api(port, method, path, body = nil, secret = nil)
@@ -88,10 +52,10 @@ def validate(path)
 end
 
 def subscription_proxies(uri, user_agent)
-  response = request(uri, user_agent)
-  doc = YAML.safe_load(response.body, permitted_classes: [], permitted_symbols: [], aliases: true)
-  return unless doc.is_a?(Hash) && doc['proxies'].is_a?(Array)
-  [doc['proxies'], collect_capability(:quota, header: response['subscription-userinfo'])]
+  result = source_document(uri, user_agent)
+  return unless result
+  proxies, response = result
+  [proxies, collect_capability(:quota, header: response['subscription-userinfo'])]
 end
 
 def synced_nodes(items)
@@ -104,6 +68,7 @@ def synced_nodes(items)
     received = nil
     build_stage('candidates_invalid', index + 1)
     observation = {'name' => sub.fetch('name'), 'state' => 'missing'}
+    observation['request_trace'] = start_source_trace
     @observations['sources'] << observation
     cache = File.join(profile_state, 'cache', Digest::SHA256.hexdigest(sub.fetch('url')) + '.json')
     begin

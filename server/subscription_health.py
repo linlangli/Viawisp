@@ -3,6 +3,7 @@ from collections import defaultdict
 import json
 
 from build_diagnostics import count, source_stats
+from source_diagnosis import safe_trace
 from measurements import recent_samples, MAX_RUNS
 
 
@@ -31,7 +32,8 @@ def fetch_history(rows, now):
             if row.get("fetch_error") != error:
                 break
             same += 1
-    return dict(observed_at=rows[0][0] if rows else None, latest_state=latest.get("state"),
+    return dict(request_trace=safe_trace(latest.get("request_trace")) or None,
+                observed_at=rows[0][0] if rows else None, latest_state=latest.get("state"),
                 fetch_error=error, last_success_at=last, same_error_failures=same,
                 cache_fetched_at=fetched(latest) if latest.get("state") == "cache" else None,
                 consecutive_failures=failures if rows else None,

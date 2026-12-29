@@ -25,7 +25,7 @@ export const safeName = value => typeof value === 'string' && name.safeParse(val
   !/(:\/\/|@|[a-zA-Z0-9_-]{32,})/.test(value) ? value : '名称已隐藏'
 
 // Exclusive creation prevents a second Agent from silently replacing an existing association.
-function connections(home, service) {
+export function connections(home, service) {
   const dir = join(home, '.config', 'viawisp', 'openclash')
   const filename = code => join(dir, key.parse(code) + '.json')
   const codeFor = ssh => digest([service, ssh])

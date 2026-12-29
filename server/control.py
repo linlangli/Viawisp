@@ -53,6 +53,14 @@ class ClientAccess(RemoteAccess):
     revision: router_metrics.Digest | None = None
 
 
+class SourceDiagnosis(Model):
+    source_id: Id
+    confirm: bool = False
+    revision: router_metrics.Digest | None = None
+    router_id: router_metrics.RouterId | None = None
+    url_digest: router_metrics.Digest | None = None
+
+
 class Source(Model):
     id: Id
     name: Name
@@ -469,7 +477,7 @@ def create_app(store=None, admin=None, operator=None):
             pending = db.execute("SELECT COUNT(*) FROM jobs WHERE state IN ('queued','running')").fetchone()[0]
         return {"api": 2, "emergency": int(bool(store.gateway.host)), "task_protocol": 1, "source_workflows": 1, "policy_templates": 1, "domain_routing": 1, "remote_clients": 1, "server_version": metadata.get("version"), "pending": pending, "server_digest": digest, "device_metrics": 1, "extension_catalog": 1,
                 "router_diagnostics": 1, "router_metrics": 1, "router_collection": 1, "router_download": 1, "video_network": 1, "router_history": 1, "router_snapshot_names": 1,
-                "router_scenes": 1, "router_observe": 1, "source_preflight": 1, "detach_preflight": 1, "subscription_health": 1,
+                "router_scenes": 1, "router_observe": 1, "source_preflight": 1, "detach_preflight": 1, "subscription_health": 1, "source_diagnosis": 1,
                 "home_priority": 1, "scene_priority": 1, "scene_layout": 1, "video_cost": 1}
 
     @app.get(base + "/routers/{rid}/priority", dependencies=private)
@@ -709,6 +717,11 @@ def create_app(store=None, admin=None, operator=None):
                      "ai_monitor": checks.get(r["id"]), "auto_monitor": auto.get(r["id"])} for r in db.execute(
                 """SELECT id,name,paused,updated_at,pid,summary FROM subscriptions
                    LEFT JOIN bindings ON id=sid ORDER BY name""")]
+
+    @app.post(links + "/{id}/source-diagnosis", dependencies=private)
+    def diagnose_source(id: Id, data: SourceDiagnosis):
+        from source_diagnosis import diagnose
+        return diagnose(store, id, data)
 
     @app.get(links + "/{id}/health", dependencies=private)
     def subscription_health(id: Id):

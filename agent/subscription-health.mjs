@@ -6,11 +6,13 @@ import {verifyDownload} from './workflow-checks.mjs'
 import {buildFailure} from './build-diagnostics.mjs'
 import {safeName} from './openclash-setup.mjs'
 
+import {requestTrace,httpReason} from './source-trace.mjs'
 const count=z.int().nonnegative()
 const percent=z.number().min(0).max(100).nullable()
 const sourceState=z.enum(['online','cache','missing'])
 const failure=z.enum(['source_access','source_timeout','source_tls','source_http','source_format','source_unavailable'])
 const stats=z.object({
+  request_trace:requestTrace.nullish().catch(null),
   name:z.string().max(80),observed_at:count.nullable(),latest_state:sourceState.nullable(),
   last_success_at:count.nullable(),fetch_error:failure.nullable().catch(null),
   cache_fetched_at:count.nullable(),same_error_failures:count,
@@ -41,7 +43,7 @@ function sourceRow(name,published,record,now){
   else if(latest)status='transient'
   const fetched=record?.cache_fetched_at
   return {...record,name,status,label:labels[status],state,latest_state:latest,fetch_error:error,
-    cause:reasons[error]??null,passed,tested:number(published?.tested),isolated:number(published?.isolated),
+    cause:httpReason(record?.request_trace?.http_status)??reasons[error]??null,passed,tested:number(published?.tested),isolated:number(published?.isolated),
     cache_age_seconds:latest==='cache'&&fetched!=null&&fetched<=now?now-fetched:null}
 }
 

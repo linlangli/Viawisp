@@ -47,6 +47,7 @@ description: 通过 Viawisp MCP 复用、部署、升级和备份自托管的 Mi
 |---|---|
 | 向导与分组 | `help.wizard` 处理问答和草稿，`help.policy` 区分编译与修改。 |
 | 订阅与机场 | `help.subscription`。用 `viawisp_status` 查刷新周期选 `subscription.schedule`，健康、缓存与同步选 `subscription.health`。缺测保留未知，不刷新或解绑。 |
+| 单机场诊断 | 先查健康记录。用户明确要主动检查时用 `viawisp_plan` 的 `source.diagnose`，指定订阅和机场简称。默认只查服务器。家庭对照须本人指定已关联设备，见[诊断步骤](references/guides.md#订阅与机场)。 |
 | 追加机场 | 新机场走向导的 `source.add` 步骤，按提示给简称，链接由本人在私密窗口输入。无桌面时才用 `viawisp import-source`。不拆分写入。见[追加示例](references/guides.md#订阅与机场)。 |
 | 组合操作 | `help.sequence`。用 `workflow.run` 保留步骤与条件，不重复发布。 |
 | 部署与升级 | `help.server`。接入失败不能据此重新部署。 |

@@ -30,6 +30,7 @@ import {choicePage,chooseTarget,originalOperation,shortView} from './workflow-ch
 import {simpleWizard} from './workflow-simple.mjs'
 import {conversation,dialogControl} from './workflow-dialog.mjs'
 import {rememberDraft,restoreDraft,resumeStep,selectionKey,targetKey} from './workflow-drafts.mjs'
+import {sourceDiagnosis,diagnosisInput} from './source-diagnosis.mjs'
 
 const catalog=new Map()
 function add(tool,intent,schema,handler) {
@@ -47,6 +48,7 @@ for(const [tool,union] of [['status',queries],['plan',changes],['recover',recove
     else add(tool,action,schema,(ctx,input)=>ctx.manage({action,...input}))
   }
 }
+add('plan','source.diagnose',diagnosisInput,sourceDiagnosis)
 add('plan','workflow.run',sequenceInput,businessFlow)
 add('plan','policy.wizard',wizardInput,policyWizard)
 for(const [tool,intent] of [['status','policy.batch.compile'],['plan','policy.batch']])
@@ -744,7 +746,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       return block('migration_required','请单独预览 auth.migrate，先核实原服务。')
     const denied=conflict(intent,input)
     if(denied)return block(denied.reason,denied.message,{effect:denied.effect})
-    if(intent==='workflow.run'||intent.startsWith('policy.')&&intent!=='policy.templates'){
+    if(intent==='source.diagnose'||intent==='workflow.run'||intent.startsWith('policy.')&&intent!=='policy.templates'){
       if(!auth.admin||auth.v1)return block('admin_required','请先核对当前管理员连接。')
       if(input.anchor){
         const invalid=checkFollow(origin,input)
@@ -786,7 +788,7 @@ export function workflows({run,services,clock=Date.now,store=journal(undefined,c
       installed=local.data?.installed
       if(local.status!=='done'||local.data.restart_required)return block('restart_required','请检查本机插件并重启 Agent。')
     }
-    const ctx={auth,call,service,run,block,ask,done,stage,origin,item,questionGuard,editing,
+    const ctx={auth,call,service,run,block,ask,done,stage,origin,item,signal,questionGuard,editing,
       checkInteraction:async test=>{
         const info=interactionStatus(client)
         if(!test)return done(info,'已检查客户端声明和桌面工具，未测试弹窗。')

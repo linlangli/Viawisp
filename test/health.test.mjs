@@ -138,3 +138,13 @@ test('only verified, running single-file schedules provide the next expected ref
   assert.equal(check({matchesSource:true,runtime:'not_loaded'}).state,'not_loaded')
   assert.equal(check({runtime:'mismatch'}).state,'runtime_mismatch')
 })
+
+test('health distinguishes 401 and 403 while accepting legacy observations and stripping raw headers',async()=>{
+  for(const http_status of [401,403,429,503]){
+    const request_trace={stage:'http',client:'mihomo',response:'html',attempts:1,redirects:0,http_status,header:'private-key'}
+    const {data}=await subscriptionHealth(options({invoke:async()=>({...history,sources:[{...stats,request_trace}]})}))
+    assert.equal(data.sources[1].request_trace.http_status,http_status)
+    assert.match(data.sources[1].cause,new RegExp(String(http_status)))
+    assert.doesNotMatch(JSON.stringify(data),/private-key/)
+  }
+})

@@ -45,6 +45,10 @@ export function conflict(intent,input,preview){
   const effects=new Set()
   for(const op of actions){
     if(op==='subscription.verify')continue
+    if(op==='source.diagnose'){
+      if(input.connection_id)effects.add('router')
+      continue
+    }
     effects.add('write')
     if(op.startsWith('router.'))effects.add('router')
     if(op.startsWith('server.')&&op!=='server.connect')effects.add('server')

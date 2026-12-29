@@ -155,6 +155,45 @@ class Migration(unittest.TestCase):
         self.assertEqual(dict(old, google_access=True), self.call("GET", "/profiles/personal"))
         self.call("POST", "/profiles/validate", dict(self.spec, google_access="true"), 422)
 
+    def test_diagnose_source_is_bound_private_and_isolated(self):
+        from unittest.mock import patch
+        import hashlib
+        from source_diagnosis import safe_trace
+        from subscription_health import fetch_history
+        route = self.link + "/source-diagnosis"
+        spec = {"source_id": "nice"}
+        self.call("POST", route, spec, 403, self.operator)
+        self.call("POST", route, dict(source_id="other"), 409)
+        self.call("POST", route, dict(spec, url=self.source["url"]), 422)
+        self.call("POST", route, dict(spec, router_id="a"*32), 409)
+        with patch("source_diagnosis.probe") as probe:
+            before = self.call("POST", route, spec)
+            req = dict(spec, confirm=True, revision=before["revision"])
+            self.call("POST", route, dict(req, revision="a"*64), 409)
+            with self.store.transaction() as db:
+                db.execute("INSERT INTO router_agents VALUES(?,?,?,?,NULL)", ("a"*32,self.id,"b"*64,1))
+            home = dict(req, router_id="a"*32, url_digest="0"*64)
+            self.call("POST", route, home, 409)
+            probe.assert_not_called()
+            probe.return_value = dict(http_status=403, error="source_access", usable_format=False)
+            home["url_digest"] = hashlib.sha256(self.source["url"].encode()).hexdigest()
+            result = self.call("POST", route, home)
+            probe.assert_called_once_with(self.source["url"].encode())
+            self.assertEqual(result["server"]["http_status"], 403)
+            self.assertNotIn("private-key", json.dumps(result))
+            self.call("PUT", "/sources/nice", dict(self.source,url="https://example.org/replaced"))
+            self.call("POST", route, req, 409)
+            probe.assert_called_once()
+        self.assertEqual(self.download(), self.original)
+        with self.store.transaction(False) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0], 0)
+            self.assertFalse(db.execute("SELECT 1 FROM control_meta WHERE name LIKE 'source:%'").fetchone())
+        trace = dict(stage="http", http_status=403, headers="private-key", client="bad", response="html")
+        row = dict(state="cache", fetch_error="source_access", request_trace=trace)
+        self.assertEqual(fetch_history([(1,row)],2)["request_trace"], dict(stage="http",http_status=403,response="html"))
+        self.assertIsNone(fetch_history([], 2)["request_trace"])
+        self.assertEqual(safe_trace({"http_status":True,"stage":"private-key"}), {})
+
     def test_incremental_domain_patches(self):
         initial = dict(self.spec, google_access=True, overrides=[
             dict(kind="DOMAIN", value="keep.example.org", target="DIRECT")],

@@ -986,6 +986,10 @@ class PilotRemote < PilotMenu
            end
     return stage_private_source if [resource, action] == ['source', 'stage']
     result = case [resource, action]
+             when ['source', 'diagnosis']
+               raise '服务目标已变化' unless data.fetch('origin') == publishing_origin(publishing_settings.fetch('url')).to_s
+               v2('POST', "subscriptions/#{identifier(data.fetch('id'))}/source-diagnosis",
+                  data.slice('source_id', 'confirm', 'revision', 'router_id', 'url_digest'))
              when ['source', 'window'] then private_source_window(data)
              when ['server', 'emergency'] then emergency_request(data)
              when ['server', 'binding']

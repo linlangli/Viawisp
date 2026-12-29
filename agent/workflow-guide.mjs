@@ -8,6 +8,7 @@ import {stepName} from './workflow-rules.mjs'
 import {declined,healthQuestion,healthSubject,inquiry,progressQuestion,querySubject,scheduleQuestion} from './workflow-intake.mjs'
 
 const labels={
+  'source.diagnose':'单机场拉取诊断',
   'interaction.check':'检查确认弹窗','subscription.schedule':'查询订阅刷新周期','workflow.resume':'恢复向导草稿',
   'server.emergency_gateway':'检查并修复应急网关',
   'server.emergency':'配置服务器应急节点','emergency.status':'查看应急节点',
@@ -126,7 +127,13 @@ export function recommend(request,env,lookup,repair){
   // a bare host or drop a trailing condition when constructing a patch.
   const routeEdit=/^(?:请|帮我|给|为|把|将|\s)*(?:(「[^」]+」)(?:订阅)?的?)?(?:把|让|将)?\s*(域名后缀|精确域名|域名)?\s*((?:[a-z0-9][a-z0-9-]*\.)+[a-z][a-z0-9-]*)\s*(?:走|改走|指向)\s*([a-z0-9_\-\p{Script=Han}]+?)(?:分组)?$/iu.exec(selected)
   const quotaEdit=/^(?:请|帮我|给|为)*(?:(「[^」]+」)(?:订阅)?的?)?((?:把)?套餐信息放到节点名称(?:前面|后面)|开启套餐显示|关闭套餐显示|关闭节点上的套餐余额显示|只显示剩余流量|只显示剩余天数|到期前\s*\d+\s*天提醒|剩余流量低于\s*\d+%提醒)$/.exec(selected)
-  if(readonly&&healthQuestion(request)){
+  const sourceCheck=/^(?:请|帮我|只预览|预览|\s)*(?:单独|主动)诊断(?:「([^」]+)」(?:订阅)?的)?机场\s*(?:「([^」]+)」|([A-Za-z0-9_.-]{1,64}))$/.exec(selected)
+  if(sourceCheck&&!readonly&&!excluded&&!request.includes('://')){
+    const [,subject,quoted,plain]=sourceCheck
+    const source_name=masked.labels.get(quoted)??quoted??plain
+    const target=resolve(subject?'「'+subject+'」':'')
+    if(!/[:/?#@\\]/.test(source_name))add('source.diagnose',target&&{...target,source_name})
+  }else if(readonly&&healthQuestion(request)){
     // Keep explicit names intact, including unknown and ambiguous targets.
     add('subscription.health',resolve(healthSubject(selected)))
   }else if(routeEdit&&!readonly&&!excluded&&!changeQuestion.test(selected)&&!request.includes('://')){
@@ -294,6 +301,10 @@ export function summarize(result,tool,intent){
   const v=data.verification
   if(v&&[v.total,v.downloads,v.failed,v.skipped].every(count))
     outcome+='。共 '+v.total+' 条订阅，下载通过 '+v.downloads+' 条，失败 '+v.failed+' 条，跳过 '+v.skipped+' 条'
+  if(action==='source.diagnose'){
+    scope='仅检查选定机场的拉取响应，不改缓存、分组或订阅发布。'
+    if(status==='succeeded')outcome=result.message
+  }
   if(status==='succeeded'){
     if(tool==='discover'&&data.intent){
       outcome='已获取参数格式'
