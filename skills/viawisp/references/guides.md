@@ -45,6 +45,8 @@
 
 用户明确要求单独检测时，用 `viawisp_plan({"intent":"source.diagnose","input":{"subscription_name":"日常","source_name":"示例"}})`。只接受已绑定的来源，也可传 source_id。按原 next 申请本人授权。只诊断该来源，不更新正式缓存、测量历史或订阅。不因诊断失败重试、切换标识、解绑或发布。succeeded 说明诊断完成，仍需读 data.server.usable_format、error、first_status、http_status、stage、client、response 和 redirects。HTTP 200 也可能收到网页，403 不能推断封禁 IP。缺少服务能力时单独预览升级。
 
+用户明确要求用本机网络时，使用 `viawisp_plan({"intent":"source.diagnose","input":{"subscription_name":"日常","source_name":"示例","local":true}})`。不能同时传 connection_id。先说明只在本机用安装包指定的 Mihomo 客户端标识做一次 HTTPS GET，不跟随跳转、不代用软路由。本人批准后在私密窗口粘贴机场原链接，不要发到聊天中。查看 data.local.http_status、response、usable_format、error 和 user_agent。状态码未知时说明缺测，不自动重试。address_verified=false 表示无法自动比对服务器保存的链接。比较时须说明原链接、时间、客户端实现及实际出口的差异，不能据此断定封 IP。
+
 仅在用户明确要求家庭对照时，先用 router.discover 核对并让本人选定同一订阅的本机关联，在同一诊断 input 增加 connection_id。说明会向所选设备传递私密链接，需桌面私密窗口、可信 SSH 关联和路由器 curl。由用户在窗口粘贴同一链接，不索取聊天链接或导入编号。核对一致后软路由仅做一次 HTTPS GET，丢弃正文且不跟随重定向。比较 data.server.first_status、data.home.first_status 和 data.comparison，只能说明首跳 HTTP 响应差异。unknown 表示证据不足，不能认定家庭可用或受限。没有关联时不代选其他设备或用电脑代测。
 
 只需推荐入口或不确定用哪个意图时，可用 `viawisp_discover({"request":"验证订阅下载"})`。保留条件和排除项，去掉链接、凭证和私密编号。按 candidates 和原话核对范围。唯一匹配按 next 查询或预览。needs_target 时先确认目标。推荐不会授权操作。无匹配或需要完整环境时用 `viawisp_discover({})`。只查格式时传 `{"intent":"server.upgrade"}`。按需查[参数表](intents.md)和[示例](management.md#意图工作流)。指定名称或 ID 必须原样传入。未指定时可省略唯一目标，有歧义请用户选择。

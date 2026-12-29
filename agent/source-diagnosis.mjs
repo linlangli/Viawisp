@@ -8,12 +8,14 @@ import {hash} from './openclash-history.mjs'
 import {routerScript} from './openclash-router.mjs'
 import {execute} from './ssh.mjs'
 import {requestTrace,httpReason} from './source-trace.mjs'
+import {localAgent,localCheck} from './source-local.mjs'
 
 const id=z.string().regex(/^[a-zA-Z0-9_-]{1,64}$/)
 const label=z.string().trim().min(1).max(80).regex(/^[^:/\\?#@\x00-\x1f]+$/)
 export const diagnosisInput=z.strictObject({
   id:id.optional(),subscription_name:label.optional(),source_id:id.optional(),
   source_name:label.optional().describe('当前订阅已绑定的机场简称，不接受链接。'),
+  local:z.literal(true).optional().describe('仅用户明确要求用本机网络测试时传 true。仅从本机请求，须本人在私密窗口输入原链接，不能与 connection_id 合用。'),
   connection_id:z.string().regex(/^[a-f0-9]{24}$/).optional().describe('仅本人明确要求家庭对照时指定本机关联，默认只查服务端。')
 })
 const preview=z.object({name:z.string(),revision:z.string().regex(/^[a-f0-9]{64}$/)})
@@ -22,8 +24,9 @@ const result=z.object({checked_at:z.int().positive(),server:requestTrace.extend(
   usable_format:z.boolean(),user_agent:z.string().regex(/^mihomo\/[0-9][a-zA-Z0-9._-]{0,48}$/).optional()
 }).or(z.object({error:z.literal('source_timeout'),usable_format:z.literal(false)}))})
 
-async function privateUrl(signal){
-  const prompt='Viawisp · 仅用于本次家庭对照。请粘贴同一机场的 HTTPS 链接，核对一致后经加密通道交给已确认的软路由。'
+async function privateUrl(signal,local=false){
+  const prompt=local?'Viawisp · 仅本机测试。请确认并粘贴刚才选定的机场原始 HTTPS 订阅链接。不会保存或上传到 Viawisp。':
+    'Viawisp · 仅用于本次家庭对照。请粘贴同一机场的 HTTPS 链接，核对一致后经加密通道交给已确认的软路由。'
   const mac=process.platform==='darwin'
   const run=promisify(execFile)
   const {stdout}=await run(mac?'/usr/bin/osascript':'/usr/bin/zenity',mac?
@@ -60,8 +63,9 @@ export function comparison(server,home){
   return 'different_status'
 }
 
-export async function sourceDiagnosis(ctx,input,{link=associated,read=privateUrl,check=routerCheck}={}){
+export async function sourceDiagnosis(ctx,input,{link=associated,read=privateUrl,check=routerCheck,local=localCheck}={}){
   const {auth,item,call,block,done,stage,ask}=ctx
+  if(input.local&&input.connection_id)return block('constraint_conflict','本机测试和软路由对照请分别操作。')
   if(!item.pid)return block('binding_required','订阅未绑定策略。')
   if((await call('doctor')).source_diagnosis!==1)return block('upgrade_required','服务尚不支持单机场诊断，请单独核对升级。')
   const profile=(await call('profile list')).find(p=>p.id===item.pid)
@@ -89,6 +93,22 @@ export async function sourceDiagnosis(ctx,input,{link=associated,read=privateUrl
   if(!before.success||before.data.name!==source.name)return block('context_changed','来源或设备绑定未核实。')
   const target=safeName(item.name)+' / '+safeName(source.name)
   const info={service:origin,id:item.id,source_id:source.id,source_name:safeName(source.name),...route}
+  if(input.local){
+    if(!localAgent)return block('client_unknown','未核实安装包的客户端版本，未发起请求。')
+    return stage(target+' · 仅从本机用 '+localAgent+' 请求一次。请在私密窗口粘贴同一原链接，无法自动比对服务器保存的地址。不跟随跳转，不操作软路由，不写缓存、不发布、不重启，无需备份。',
+      {...info,local_only:true},async signal=>{
+        let url
+        try{url=await read(signal,true)}catch{return block('private_input_unavailable','私密窗口取消或不可用，未发起机场请求。')}
+        if(!validUrl(url))return block('invalid_source','需要有效的 HTTPS 原链接，请勿在聊天中发送。')
+        let trace
+        try{trace=await local(url,signal)}catch{return block('local_unverified','未取得本机诊断结果，未改动订阅。')}
+        const status=trace.http_status
+        const message=httpReason(status)??(trace.error?'未能完整检查响应，原因码为 '+trace.error:
+          status>=300?'首跳返回 HTTP '+status+'，未跟随重定向。':
+          'HTTP '+status+(trace.usable_format?'，已解析出节点列表。':'，未确认有效节点列表。'))
+        return done({...info,local:trace,address_verified:false},'仅本机测试。'+message+' 未核实服务器地址一致性或公网出口。')
+      })
+  }
   const notice=router?'，对照已关联软路由 '+router.ssh.host+'。需在私密窗口输入同一链接，将通过 SSH 交给该设备做一次首跳 GET，不跟随重定向':'，仅在服务器上检查'
   return stage(target+' · 诊断机场拉取'+notice+'。消耗少量流量，不写缓存、不测速、不发布、不重启，无需备份。',info,async signal=>{
     let url

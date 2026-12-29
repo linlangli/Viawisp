@@ -149,7 +149,7 @@ request 只推荐入口，保留条件，去除链接或凭证。空参数发现
 | `server.upgrade` | `domain? string, ssh? {host string, user? string, port? integer, sudo? boolean}, when? needed, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `source.add` | `id? string, subscription_name? string, values? {source_id string} 或 {source_id string, name string, handle string}, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `source.detach` | `id? string, subscription_name? string, values? {source_id string}, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
-| `source.diagnose` | `id? string, subscription_name? string, source_id? string, source_name? string, connection_id? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
+| `source.diagnose` | `id? string, subscription_name? string, source_id? string, source_name? string, local? true, connection_id? string, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |
 | `source.import` | `id string, values {name string, handle string}, forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `source.remove` | `id string, forbid? [restart / publish / router / server / write / other_subscriptions]` |
 | `subscription.bind` | `id? string, subscription_name? string, values? {profile string}, forbid? [restart / publish / router / server / write / other_subscriptions], context_id? string` |

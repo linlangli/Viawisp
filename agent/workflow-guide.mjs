@@ -127,12 +127,12 @@ export function recommend(request,env,lookup,repair){
   // a bare host or drop a trailing condition when constructing a patch.
   const routeEdit=/^(?:请|帮我|给|为|把|将|\s)*(?:(「[^」]+」)(?:订阅)?的?)?(?:把|让|将)?\s*(域名后缀|精确域名|域名)?\s*((?:[a-z0-9][a-z0-9-]*\.)+[a-z][a-z0-9-]*)\s*(?:走|改走|指向)\s*([a-z0-9_\-\p{Script=Han}]+?)(?:分组)?$/iu.exec(selected)
   const quotaEdit=/^(?:请|帮我|给|为)*(?:(「[^」]+」)(?:订阅)?的?)?((?:把)?套餐信息放到节点名称(?:前面|后面)|开启套餐显示|关闭套餐显示|关闭节点上的套餐余额显示|只显示剩余流量|只显示剩余天数|到期前\s*\d+\s*天提醒|剩余流量低于\s*\d+%提醒)$/.exec(selected)
-  const sourceCheck=/^(?:请|帮我|只预览|预览|\s)*(?:单独|主动)诊断(?:「([^」]+)」(?:订阅)?的)?机场\s*(?:「([^」]+)」|([A-Za-z0-9_.-]{1,64}))$/.exec(selected)
+  const sourceCheck=/^(?:请|帮我|只预览|预览|\s)*((?:用|在)?本机(?:网络)?(?:单独|主动)?|单独|主动)诊断(?:「([^」]+)」(?:订阅)?的)?机场\s*(?:「([^」]+)」|([A-Za-z0-9_.-]{1,64}))$/.exec(selected)
   if(sourceCheck&&!readonly&&!excluded&&!request.includes('://')){
-    const [,subject,quoted,plain]=sourceCheck
+    const [,mode,subject,quoted,plain]=sourceCheck
     const source_name=masked.labels.get(quoted)??quoted??plain
     const target=resolve(subject?'「'+subject+'」':'')
-    if(!/[:/?#@\\]/.test(source_name))add('source.diagnose',target&&{...target,source_name})
+    if(!/[:/?#@\\]/.test(source_name))add('source.diagnose',target&&{...target,source_name,...(mode.includes('本机')&&{local:true})})
   }else if(readonly&&healthQuestion(request)){
     // Keep explicit names intact, including unknown and ambiguous targets.
     add('subscription.health',resolve(healthSubject(selected)))

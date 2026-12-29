@@ -1,3 +1,5 @@
+import {Readable} from "node:stream"
+import {localCheck,localAgent} from "../agent/source-local.mjs"
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {comparison,routerCheck,sourceDiagnosis,diagnosisInput} from '../agent/source-diagnosis.mjs'
@@ -116,4 +118,59 @@ test('an unmatched private link is never sent to the home device',async()=>{
   const response=await plan.apply(signal)
   assert.equal(response.reason,'source_mismatch')
   assert.doesNotMatch(JSON.stringify(response),/private-key/)
+})
+
+test('local diagnosis only requests the privately supplied address, never invokes a server probe or SSH',async()=>{
+  const {ctx,calls}=fixture()
+  const action={source_name:'demo',local:true}
+  const choice=recommend('用本机网络诊断「日常」的机场「demo」',
+    {service:true,permission:'admin',subscriptions:[{id:'one',name:'日常'}]},()=> 'plan').candidates[0]
+  assert.deepEqual(choice.input,{id:'one',...action})
+  let count=0
+  const deps={
+    read:async(s,local)=>{assert.ok(local);return address},
+    link:async()=>assert.fail('no router'),
+    local:async url=>{assert.equal(url,address);count++;return {http_status:403,response:'html'}}
+  }
+  assert.equal((await sourceDiagnosis(ctx,{...input,local:true},deps)).reason,'constraint_conflict')
+  const plan=await sourceDiagnosis(ctx,action,deps)
+  assert.equal(count,0)
+  assert.equal(plan.data.local_only,true)
+  assert.equal(requiresApproval('source.diagnose',{},action),true)
+  const answer=await plan.apply(signal)
+  assert.equal(count,1)
+  assert.equal(answer.data.local.http_status,403)
+  assert.equal(answer.data.address_verified,false)
+  assert.equal(calls.length,1)
+  assert.ok(!calls[0].confirm)
+  assert.doesNotMatch(JSON.stringify([plan,calls,answer]),/private-key/)
+  const cancelled=await sourceDiagnosis(ctx,action,{...deps,read:async()=>{throw Error()}})
+  assert.equal((await cancelled.apply(signal)).reason,'private_input_unavailable')
+  assert.equal(count,1)
+})
+
+test('local GET validates YAML without exposing the URL, headers, fixtures or following redirects',async()=>{
+  assert.match(localAgent,/^mihomo\/[0-9.]+$/)
+  for(const [code,content,body,expected] of [
+    [200,'text/plain','proxies: [{name: private-node, type: direct}]',true],
+    [200,'text/html','<html>private-block</html>',false],
+    [403,'text/html','denied',undefined],[302,'text/plain','',undefined]
+  ]){
+    let requests=0
+    const trace=await localCheck(address,signal,(url,options,callback)=>{
+      requests++
+      assert.equal(options.headers['User-Agent'],localAgent)
+      assert.equal(options.rejectUnauthorized,true)
+      assert.equal(options.agent,false)
+      const stream=Readable.from([Buffer.from(body)])
+      callback(Object.assign(stream,{statusCode:code,headers:{'content-type':content,location:address}}))
+      return stream
+    })
+    assert.equal(requests,1)
+    assert.equal(trace.http_status,code)
+    assert.equal(trace.usable_format,expected)
+    assert.doesNotMatch(JSON.stringify(trace),/private-|example.org/)
+  }
+  for(const target of ['https://127.0.0.1','https://[::1]','http://example.org','https://10.0.0.1'])
+    await assert.rejects(localCheck(target,signal,()=>assert.fail('non-public address')))
 })
